@@ -35,7 +35,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static void report(const char *label, HWND hwnd)
 {
-    RECT r = {0};
+    RECT r = {};
     LONG style;
 
     if (!hwnd)
@@ -69,7 +69,7 @@ static void pump(int ms)
 int main(void)
 {
     HINSTANCE inst = GetModuleHandleA(NULL);
-    WNDCLASSA wc = {0};
+    WNDCLASSA wc = {};
     HWND a, b, c;
 
     wc.lpfnWndProc = wnd_proc;

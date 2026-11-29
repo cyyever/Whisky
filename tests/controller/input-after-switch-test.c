@@ -66,7 +66,7 @@ int main(int argc, char **argv)
 
     setvbuf(stdout, NULL, _IONBF, 0);
 
-    WNDCLASSA wc = { 0 };
+    WNDCLASSA wc = {};
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleA(NULL);
     wc.lpszClassName = "inputswitch";
@@ -110,7 +110,7 @@ int main(int argc, char **argv)
         if (!InterlockedCompareExchange(&g_active, 0, 0))
             was_deactivated = 1;
 
-        XINPUT_STATE xs = { 0 };
+        XINPUT_STATE xs = {};
         if (XInputGetState(0, &xs) == ERROR_SUCCESS) {
             if (xs.dwPacketNumber != xi_pkt) {
                 xi_pkt = xs.dwPacketNumber;
@@ -121,7 +121,7 @@ int main(int argc, char **argv)
         }
 
         if (g_pad) {
-            DIJOYSTATE2 js = { 0 };
+            DIJOYSTATE2 js = {};
             hr = IDirectInputDevice8_GetDeviceState(g_pad, sizeof(js), &js);
             if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED) {
                 di_lost++;

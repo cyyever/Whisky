@@ -265,7 +265,7 @@ index b9c6e705..25cce2ea 100644
 + * timer and render producer threads schedule in the same deadline workgroup as
 + * CoreAudio's RT I/O thread on Apple Silicon. Caller owns returned reference
 + * via os_release(). */
-+static os_workgroup_t ca_copy_audio_workgroup(struct coreaudio_stream *stream)
++[[nodiscard]] static os_workgroup_t ca_copy_audio_workgroup(struct coreaudio_stream *stream)
 +{
 +    os_workgroup_t wg = NULL;
 +    UInt32 size = sizeof(wg);

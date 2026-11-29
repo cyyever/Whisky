@@ -41,10 +41,10 @@ PE_CC64=""
 PE_CC32=""
 if [ -x "$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang" ]; then
     PE_CC64="$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang"
-    PE_OPT_FLAGS=(-std=gnu23 -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=undefined)
+    PE_OPT_FLAGS=(-std=gnu23 -O1 -g -Wall -Wextra -ftrivial-auto-var-init=zero -fsanitize=undefined -fsanitize-trap=undefined)
 elif command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
     PE_CC64="$(command -v x86_64-w64-mingw32-gcc)"
-    PE_OPT_FLAGS=(-std=gnu23 -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-undefined-trap-on-error)
+    PE_OPT_FLAGS=(-std=gnu23 -O1 -g -Wall -Wextra -ftrivial-auto-var-init=zero -fsanitize=undefined -fsanitize-undefined-trap-on-error)
 fi
 if [ -x "$PROJECT_DIR/vendor/llvm-mingw23/bin/i686-w64-mingw32-clang" ]; then
     PE_CC32="$PROJECT_DIR/vendor/llvm-mingw23/bin/i686-w64-mingw32-clang"
@@ -66,7 +66,7 @@ if [ -d "$PROJECT_DIR/vendor/proton-wine/build/include" ] && [ -x "$WINE" ]; the
     mkdir -p "$TMPDIR_SAN/ws-obj"
     for f in "$PROJECT_DIR"/vendor/proton-wine/server/*.c; do
         base="$(basename "$f" .c)"
-        "$SAN_CC" -arch arm64 -isysroot "$SDK" -std=gnu23 -O1 -g -fno-omit-frame-pointer \
+        "$SAN_CC" -arch arm64 -isysroot "$SDK" -std=gnu23 -O1 -g -fno-omit-frame-pointer -ftrivial-auto-var-init=zero \
             -fsanitize=address,undefined,local-bounds,float-divide-by-zero -fno-sanitize-recover=undefined \
             -c -o "$TMPDIR_SAN/ws-obj/${base}.o" "$f" \
             -I"$PROJECT_DIR/vendor/proton-wine/build/server" -I"$PROJECT_DIR/vendor/proton-wine/server" \
@@ -119,6 +119,7 @@ run_case() {
 
 # 1. Host & script-based regression suites
 run_case "env-contract"           bash "$PROJECT_DIR/tests/env-contract-test.sh"
+run_case "c23-zero-init-lint"     bash "$PROJECT_DIR/tests/c23-zero-init-lint.sh"
 run_case "libfuzzer-smoke"        bash "$PROJECT_DIR/tests/fuzz/run-fuzz.sh"
 run_case "mullion-host-sanitizers" bash "$PROJECT_DIR/tests/mullion-host-sanitizers.sh"
 run_case "gstreamer-videotoolbox" bash "$PROJECT_DIR/tests/gstreamer/videotoolbox-test.sh"

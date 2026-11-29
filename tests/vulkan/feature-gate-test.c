@@ -45,7 +45,7 @@ int main(void)
     VkInstance inst;
     VkPhysicalDevice phys[8];
     uint32_t count = 8;
-    char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE] = { 0 };
+    char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE] = {};
 
     VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
     app.apiVersion = VK_API_VERSION_1_3;

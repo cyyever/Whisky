@@ -26,7 +26,7 @@ PE_CC64=""
 PE_CC32=""
 if [ -x "$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang" ]; then
     PE_CC64="$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang"
-    PE_FLAGS=(-std=gnu23 -O2 -Wall -Wextra -fsanitize=undefined -fsanitize-trap=undefined)
+    PE_FLAGS=(-std=gnu23 -O2 -Wall -Wextra -ftrivial-auto-var-init=zero -fsanitize=undefined -fsanitize-trap=undefined)
 elif command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
     PE_CC64="$(command -v x86_64-w64-mingw32-gcc)"
     PE_FLAGS=(-std=gnu23 -O2 -Wall -Wextra)
@@ -58,7 +58,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "=== 1. Build silent CoreAudio Process Tap probe & Wine acoustic PEs ==="
-xcrun clang -fobjc-arc -O2 -Wall -Wextra \
+xcrun clang -std=gnu23 -fobjc-arc -O2 -Wall -Wextra -ftrivial-auto-var-init=zero \
     -framework CoreAudio -framework Foundation \
     "$PROJECT_DIR/tests/audio/process-tap-probe.m" -o "$WORK/process-tap-probe"
 

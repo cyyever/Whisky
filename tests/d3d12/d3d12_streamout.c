@@ -32,7 +32,7 @@ static ID3D12Resource *buffer(ID3D12Device *dev, D3D12_HEAP_TYPE type, UINT64 si
                               D3D12_RESOURCE_STATES state)
 {
     D3D12_HEAP_PROPERTIES hp = { type, 0, 0, 0, 0 };
-    D3D12_RESOURCE_DESC rd = { 0 };
+    D3D12_RESOURCE_DESC rd = {};
     rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     rd.Width = size;
     rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
@@ -60,7 +60,7 @@ int main(void)
         return 1;
     }
 
-    D3D12_ROOT_SIGNATURE_DESC rsd = { 0 };
+    D3D12_ROOT_SIGNATURE_DESC rsd = {};
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_STREAM_OUTPUT;
     ID3DBlob *rsBlob = NULL;
     hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &rsBlob, &err);
@@ -73,7 +73,7 @@ int main(void)
 
     D3D12_SO_DECLARATION_ENTRY so = { 0, "TEXCOORD", 0, 0, 4, 0 };
     UINT stride = STRIDE;
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = { 0 };
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
     pso.pRootSignature = rootSig;
     pso.VS.pShaderBytecode = ID3D10Blob_GetBufferPointer(vs);
     pso.VS.BytecodeLength = ID3D10Blob_GetBufferSize(vs);
@@ -131,7 +131,7 @@ int main(void)
     ID3D12GraphicsCommandList_ResolveQueryData(cl, qheap, D3D12_QUERY_TYPE_SO_STATISTICS_STREAM0,
         0, 1, queryOut, 0);
 
-    D3D12_RESOURCE_BARRIER bar = { 0 };
+    D3D12_RESOURCE_BARRIER bar = {};
     bar.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     bar.Transition.pResource = soBuf;
     bar.Transition.StateBefore = D3D12_RESOURCE_STATE_STREAM_OUT;

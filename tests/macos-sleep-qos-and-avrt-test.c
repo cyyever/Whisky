@@ -151,7 +151,7 @@ static int test_kqueue_socket_churn(void)
     }
 
     SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    struct sockaddr_in addr = { 0 };
+    struct sockaddr_in addr = {};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = 0;
@@ -186,7 +186,7 @@ static int test_kqueue_socket_churn(void)
             return 1;
         }
         char msg[16] = "kq-batch-ping!";
-        char buf[16] = { 0 };
+        char buf[16] = {};
         if (send(c, msg, sizeof(msg), 0) != sizeof(msg)) {
             printf("FAIL: send iter=%d err=%d\n", i, WSAGetLastError());
             return 1;

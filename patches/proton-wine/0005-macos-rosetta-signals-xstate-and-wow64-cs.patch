@@ -88,7 +88,7 @@ index 52b87652..2b448d69 100644
 +            const M128A *ymmh = YMMH_sig( sigcontext );
 +            unsigned int i;
 +
-+            memset( &xcontext->xstate, 0, sizeof(xcontext->xstate) );
++            xcontext->xstate = (typeof(xcontext->xstate)){};
 +            if (user_shared_data->XState.CompactionEnabled)
 +                xcontext->xstate.CompactionMask = 0x8000000000000000 | XSTATE_MASK_LEGACY | XSTATE_MASK_AVX;
 +            xcontext->xstate.Mask = XSTATE_MASK_LEGACY;

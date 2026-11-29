@@ -26,7 +26,7 @@
 
 static void describe(HWND h, char *out, size_t n)
 {
-    char cls[96] = { 0 }, txt[128] = { 0 };
+    char cls[96] = {}, txt[128] = {};
     DWORD pid = 0;
 
     if (!h) { snprintf(out, n, "(none)"); return; }

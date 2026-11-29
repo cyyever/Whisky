@@ -53,7 +53,7 @@ int main(int argc, char **argv)
     printf("D3DCompile vs/ps: OK\n");
 
     /* Empty root signature. */
-    D3D12_ROOT_SIGNATURE_DESC rsd = { 0 };
+    D3D12_ROOT_SIGNATURE_DESC rsd = {};
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     ID3DBlob *rsBlob = NULL, *err = NULL;
     hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &rsBlob, &err);
@@ -63,7 +63,7 @@ int main(int argc, char **argv)
         ID3D10Blob_GetBufferSize(rsBlob), &IID_ID3D12RootSignature, (void **)&rootSig);
     CHECK(hr, "CreateRootSignature");
 
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = { 0 };
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
     pso.pRootSignature = rootSig;
     pso.VS.pShaderBytecode = ID3D10Blob_GetBufferPointer(vs);
     pso.VS.BytecodeLength = ID3D10Blob_GetBufferSize(vs);
@@ -109,7 +109,7 @@ int main(int argc, char **argv)
     /* Render target (default heap) + RTV heap + readback buffer. */
     D3D12_HEAP_PROPERTIES hpDefault = { D3D12_HEAP_TYPE_DEFAULT, 0, 0, 0, 0 };
     D3D12_HEAP_PROPERTIES hpReadback = { D3D12_HEAP_TYPE_READBACK, 0, 0, 0, 0 };
-    D3D12_RESOURCE_DESC td = { 0 };
+    D3D12_RESOURCE_DESC td = {};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     td.Width = W; td.Height = H; td.DepthOrArraySize = 1; td.MipLevels = 1;
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -132,11 +132,11 @@ int main(int argc, char **argv)
     }
     ID3D12Resource *ds = NULL;
     ID3D12DescriptorHeap *dsHeap = NULL;
-    D3D12_CPU_DESCRIPTOR_HANDLE dsv = { 0 };
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv = {};
     if (depth || stencil) {
         td.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
         td.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-        D3D12_CLEAR_VALUE dsClear = { 0 };
+        D3D12_CLEAR_VALUE dsClear = {};
         dsClear.Format = td.Format;
         dsClear.DepthStencil.Depth = 1.0f;
         dsClear.DepthStencil.Stencil = 1;
@@ -151,7 +151,7 @@ int main(int argc, char **argv)
     }
 
     UINT rowPitch = (W * 4 + 255) & ~255u;   /* 256-aligned */
-    D3D12_RESOURCE_DESC bd = { 0 };
+    D3D12_RESOURCE_DESC bd = {};
     bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     bd.Width = rowPitch * H * targets; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
     bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -197,7 +197,7 @@ int main(int argc, char **argv)
     }
 
     for (unsigned i = 0; i < targets; ++i) {
-        D3D12_RESOURCE_BARRIER bar = { 0 };
+        D3D12_RESOURCE_BARRIER bar = {};
         bar.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         bar.Transition.pResource = rt[i];
         bar.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -205,7 +205,7 @@ int main(int argc, char **argv)
         bar.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         ID3D12GraphicsCommandList_ResourceBarrier(cl, 1, &bar);
 
-        D3D12_TEXTURE_COPY_LOCATION dst = { 0 }, src = { 0 };
+        D3D12_TEXTURE_COPY_LOCATION dst = {}, src = {};
         dst.pResource = readback;
         dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         dst.PlacedFootprint.Offset = (UINT64)i * rowPitch * H;

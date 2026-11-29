@@ -237,11 +237,11 @@ echo "=== Building native arm64 wineserver (Clang 23) ==="
 WS_OBJ="$WINE_SRC/build/server-arm64"
 rm -rf "$WS_OBJ" && mkdir -p "$WS_OBJ"
 WS_CC="$(whisky_clang23_macos_dir)/clang23-macos-arm64"
-WS_CFLAGS="-std=gnu23 -O2 -flto=thin"
+WS_CFLAGS="-std=gnu23 -O2 -flto=thin -ftrivial-auto-var-init=zero"
 WS_LDFLAGS="-flto=thin"
 if [ "${WHISKY_WINE_ASAN:-0}" = "1" ]; then
     echo "=== Enabling ASan + UBSan + LSan (Clang 23) on arm64 wineserver ==="
-    WS_CFLAGS="-std=gnu23 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+    WS_CFLAGS="-std=gnu23 -O1 -g -fno-omit-frame-pointer -ftrivial-auto-var-init=zero -fsanitize=address,undefined -fno-sanitize-recover=undefined"
     WS_LDFLAGS="-fsanitize=address,undefined"
 fi
 WS_PREFIX=()

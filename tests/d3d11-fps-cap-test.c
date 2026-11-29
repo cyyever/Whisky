@@ -18,7 +18,7 @@ int main(int argc, char **argv) {
     double max_ms = argc > 3 ? atof(argv[3]) : 10000.0;
     UINT sync_interval = argc > 4 ? (UINT)atoi(argv[4]) : 0;
 
-    WNDCLASSA wc = {0};
+    WNDCLASSA wc = {};
     wc.lpfnWndProc = DefWindowProcA;
     wc.hInstance = GetModuleHandleA(NULL);
     wc.lpszClassName = "MullionFpsCapTest";
@@ -27,7 +27,7 @@ int main(int argc, char **argv) {
                               0, 0, 256, 256, NULL, NULL, wc.hInstance, NULL);
     if (!hwnd) { fprintf(stderr, "FAIL: CreateWindowA\n"); return 1; }
 
-    DXGI_SWAP_CHAIN_DESC sd = {0};
+    DXGI_SWAP_CHAIN_DESC sd = {};
     sd.BufferCount = 2;
     sd.BufferDesc.Width = 256;
     sd.BufferDesc.Height = 256;

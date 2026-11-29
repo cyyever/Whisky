@@ -46,11 +46,11 @@ int main(void)
     printf("D3DCompile cs_5_0: OK (%zu bytes)\n", (size_t)ID3D10Blob_GetBufferSize(cs));
 
     /* Root signature: a single root UAV at u0 (no descriptor heap needed). */
-    D3D12_ROOT_PARAMETER rp = { 0 };
+    D3D12_ROOT_PARAMETER rp = {};
     rp.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     rp.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     rp.Descriptor.ShaderRegister = 0;
-    D3D12_ROOT_SIGNATURE_DESC rsd = { 0 };
+    D3D12_ROOT_SIGNATURE_DESC rsd = {};
     rsd.NumParameters = 1;
     rsd.pParameters = &rp;
     ID3DBlob *rsBlob = NULL;
@@ -62,7 +62,7 @@ int main(void)
         &IID_ID3D12RootSignature, (void **)&rootSig);
     CHECK(hr, "CreateRootSignature");
 
-    D3D12_COMPUTE_PIPELINE_STATE_DESC pso = { 0 };
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pso = {};
     pso.pRootSignature = rootSig;
     pso.CS.pShaderBytecode = ID3D10Blob_GetBufferPointer(cs);
     pso.CS.BytecodeLength = ID3D10Blob_GetBufferSize(cs);
@@ -74,7 +74,7 @@ int main(void)
     /* UAV buffer (default heap) + readback buffer. */
     D3D12_HEAP_PROPERTIES hpDefault = { D3D12_HEAP_TYPE_DEFAULT, 0, 0, 0, 0 };
     D3D12_HEAP_PROPERTIES hpReadback = { D3D12_HEAP_TYPE_READBACK, 0, 0, 0, 0 };
-    D3D12_RESOURCE_DESC rd = { 0 };
+    D3D12_RESOURCE_DESC rd = {};
     rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     rd.Width = N * sizeof(unsigned);
     rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
@@ -113,7 +113,7 @@ int main(void)
         ID3D12Resource_GetGPUVirtualAddress(buf));
     ID3D12GraphicsCommandList_Dispatch(cl, 1, 1, 1);
 
-    D3D12_RESOURCE_BARRIER bar = { 0 };
+    D3D12_RESOURCE_BARRIER bar = {};
     bar.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     bar.Transition.pResource = buf;
     bar.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;

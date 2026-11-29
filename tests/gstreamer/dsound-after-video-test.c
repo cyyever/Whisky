@@ -66,7 +66,7 @@ static DWORD play_tone(const char *label)
     hr = IDirectSound8_SetCooperativeLevel(ds, g_win, DSSCL_PRIORITY);
     if (FAILED(hr)) { printf("   %s: SetCooperativeLevel = 0x%08lx\n", label, (unsigned long)hr); goto done; }
 
-    WAVEFORMATEX wf = { 0 };
+    WAVEFORMATEX wf = {};
     wf.wFormatTag = WAVE_FORMAT_PCM;
     wf.nChannels = 1;
     wf.nSamplesPerSec = SAMPLE_RATE;
@@ -75,7 +75,7 @@ static DWORD play_tone(const char *label)
     wf.nAvgBytesPerSec = wf.nSamplesPerSec * wf.nBlockAlign;
 
     DWORD bytes = wf.nAvgBytesPerSec * TONE_MS / 1000;
-    DSBUFFERDESC desc = { 0 };
+    DSBUFFERDESC desc = {};
     desc.dwSize = sizeof(desc);
     desc.dwFlags = DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS;
     desc.dwBufferBytes = bytes;
@@ -157,7 +157,7 @@ int main(int argc, char **argv)
 
     /* DirectSound wants a window for SetCooperativeLevel. It never has to be
      * shown -- the buffer is DSBCAPS_GLOBALFOCUS, so it plays regardless. */
-    WNDCLASSA wc = { 0 };
+    WNDCLASSA wc = {};
     wc.lpfnWndProc = DefWindowProcA;
     wc.hInstance = GetModuleHandleA(NULL);
     wc.lpszClassName = "dsafter";

@@ -322,7 +322,7 @@ whisky_clang23_macos_dir() {
         local dst="$out_dir/$name" tmp="$out_dir/.$name.tmp.$$"
         cat > "$tmp" <<EOF
 #!/bin/sh
-exec "$llvm_bin/$bin" -arch $arch -mmacosx-version-min=$WHISKY_MACOS_DEPLOYMENT_TARGET -isysroot "$sdk" -Qunused-arguments "\$@"
+exec "$llvm_bin/$bin" -arch $arch -mmacosx-version-min=$WHISKY_MACOS_DEPLOYMENT_TARGET -isysroot "$sdk" -ftrivial-auto-var-init=zero -Qunused-arguments "\$@"
 EOF
         chmod +x "$tmp"
         if [ -f "$dst" ] && cmp -s "$tmp" "$dst"; then
@@ -382,7 +382,7 @@ wine_clean_path() {
 wine_cc_cmd() {
     local cc
     cc="$(whisky_clang23_macos_dir)/clang23-macos-x86_64"
-    if whisky_ccache_on; then echo "ccache $cc"; else echo "$cc"; fi
+    if whisky_ccache_on; then echo "ccache $cc -std=gnu23"; else echo "$cc -std=gnu23"; fi
 }
 wine_cxx_cmd() {
     local cxx
@@ -410,9 +410,9 @@ wine_configure() {
     # stay readable at -O2. On the 32-bit PE side, -mfpmath=sse eliminates x87
     # scalar float codegen (which Rosetta 2 emulates in software, ~30-50x slower
     # than ARM64 FP); Clang handles 32-byte dynamic stack realignment natively.
-    unix_cflags="-O2 -fno-omit-frame-pointer $WHISKY_X86_64_ARCH_FLAGS -I$X86_DEPS/include -I$X86_DEPS/include/freetype2"
-    i386_pe_cflags="-g -O2 $WHISKY_I386_ARCH_FLAGS"
-    x86_64_pe_cflags="-g -O2 $WHISKY_X86_64_ARCH_FLAGS"
+    unix_cflags="-O2 -fno-omit-frame-pointer -ftrivial-auto-var-init=zero $WHISKY_X86_64_ARCH_FLAGS -I$X86_DEPS/include -I$X86_DEPS/include/freetype2"
+    i386_pe_cflags="-g -O2 -ftrivial-auto-var-init=zero $WHISKY_I386_ARCH_FLAGS"
+    x86_64_pe_cflags="-g -O2 -ftrivial-auto-var-init=zero $WHISKY_X86_64_ARCH_FLAGS"
     if [ "${WHISKY_WINE_UBSAN_TRAP:-0}" = "1" ]; then
         unix_cflags="$unix_cflags -fsanitize=undefined -fsanitize-trap=undefined"
         i386_pe_cflags="$i386_pe_cflags -fsanitize=undefined -fsanitize-trap=undefined"

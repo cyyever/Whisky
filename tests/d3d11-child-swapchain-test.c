@@ -40,7 +40,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
  * creation alone does not exercise the path that needs the view to be visible. */
 static void check_swapchain(const char *name, HWND hwnd)
 {
-    DXGI_SWAP_CHAIN_DESC1 desc = {0};
+    DXGI_SWAP_CHAIN_DESC1 desc = {};
     IDXGISwapChain1 *swapchain = NULL;
     HRESULT hr;
 
@@ -85,9 +85,9 @@ static void check_swapchain(const char *name, HWND hwnd)
  * corruption, so success only means presentation completed without API errors. */
 static int continuous_present(int children, UINT interval)
 {
-    HWND host = NULL, windows[2] = {0};
-    IDXGISwapChain1 *chains[2] = {0};
-    ID3D11RenderTargetView *targets[2] = {0};
+    HWND host = NULL, windows[2] = {};
+    IDXGISwapChain1 *chains[2] = {};
+    ID3D11RenderTargetView *targets[2] = {};
     ID3D11DeviceContext *context = NULL;
     const FLOAT colors[2][4] = {{0.1f, 0.5f, 0.8f, 1}, {0.8f, 0.35f, 0.1f, 1}};
     int count = children ? 2 : 1, result = 1;
@@ -103,7 +103,7 @@ static int continuous_present(int children, UINT interval)
     ID3D11Device_GetImmediateContext(device, &context);
     for (int i = 0; i < count; ++i)
     {
-        DXGI_SWAP_CHAIN_DESC1 desc = {0};
+        DXGI_SWAP_CHAIN_DESC1 desc = {};
         ID3D11Texture2D *buffer = NULL;
         HRESULT hr;
         windows[i] = children ? CreateWindowExA(0, "D3d11ChildSwapchainTest", "child",
@@ -155,7 +155,7 @@ done:
 int main(int argc, char **argv)
 {
     D3D_FEATURE_LEVEL level = 0;
-    WNDCLASSA wc = {0};
+    WNDCLASSA wc = {};
     HWND toplevel, child, host, grandchild, hidden;
     IDXGIDevice *dxgi_device = NULL;
     IDXGIAdapter *adapter = NULL;
@@ -223,7 +223,7 @@ int main(int argc, char **argv)
      * browser holds one per composited widget, and a shim that tracks a single
      * surface releases the first while D3D11 is still rendering into it. */
     {
-        DXGI_SWAP_CHAIN_DESC1 desc = {0};
+        DXGI_SWAP_CHAIN_DESC1 desc = {};
         IDXGISwapChain1 *a = NULL, *b = NULL;
         HWND ca = WIN(WS_CHILD | WS_VISIBLE, host), cb = WIN(WS_CHILD | WS_VISIBLE, host);
 

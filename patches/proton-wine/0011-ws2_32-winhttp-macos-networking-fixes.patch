@@ -115,7 +115,7 @@ index 3e91ab80..2fd275ca 100644
  /***********************************************************************
   *      getaddrinfo   (ws2_32.@)
   */
-@@ -219,6 +304,28 @@ int WINAPI getaddrinfo( const char *node, const char *service,
+@@ -219,6 +304,26 @@ int WINAPI getaddrinfo( const char *node, const char *service,
          }
      }
  
@@ -125,10 +125,8 @@ index 3e91ab80..2fd275ca 100644
 +
 +        if (hosts_file_lookup( node, hints, hostip, sizeof(hostip) ))
 +        {
-+            struct addrinfo numeric;
++            struct addrinfo numeric = hints ? *hints : (struct addrinfo){};
 +
-+            if (hints) numeric = *hints;
-+            else memset( &numeric, 0, sizeof(numeric) );
 +            numeric.ai_flags |= AI_NUMERICHOST;
 +            TRACE( "resolved %s from hosts file to %s\n", debugstr_a(node), debugstr_a(hostip) );
 +            ret = do_getaddrinfo( hostip, service, &numeric, info );

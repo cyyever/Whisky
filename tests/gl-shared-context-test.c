@@ -43,14 +43,14 @@ static HGLRC ctx_versioned(HDC hdc, PFN_crarb f, HGLRC share, int major, int min
 
 int main(void) {
     HINSTANCE hi = GetModuleHandleA(NULL);
-    WNDCLASSA wc = {0};
+    WNDCLASSA wc = {};
     wc.lpfnWndProc = WndProc; wc.lpszClassName = "glsharertest"; wc.hInstance = hi;
     RegisterClassA(&wc);
     HWND hwnd = CreateWindowExA(0, "glsharertest", "GL render test -- close to stop",
                                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                                 100, 100, 640, 480, NULL, NULL, hi, NULL);
     HDC hdc = GetDC(hwnd);
-    PIXELFORMATDESCRIPTOR pfd = {0};
+    PIXELFORMATDESCRIPTOR pfd = {};
     pfd.nSize = sizeof(pfd); pfd.nVersion = 1;
     pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
     pfd.iPixelType = PFD_TYPE_RGBA; pfd.cColorBits = 24; pfd.cDepthBits = 24;

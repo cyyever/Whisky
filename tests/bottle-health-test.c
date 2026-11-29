@@ -42,7 +42,7 @@ static void bad(const char *name, const char *detail)
 static DWORD WINAPI connect_back(LPVOID port)
 {
     SOCKET c = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in a = {0};
+    struct sockaddr_in a = {};
 
     a.sin_family = AF_INET;
     a.sin_port = htons((u_short)(UINT_PTR)port);
@@ -54,9 +54,9 @@ static DWORD WINAPI connect_back(LPVOID port)
 
 static void test_loopback(void)
 {
-    struct sockaddr_in a = {0};
+    struct sockaddr_in a = {};
     int len = sizeof(a);
-    char buf[8] = {0}, msg[128];
+    char buf[8] = {}, msg[128];
     SOCKET lsock, s;
     HANDLE th;
 
@@ -103,7 +103,7 @@ static void test_loopback(void)
  * the guess. */
 static void test_resolve(const char *host)
 {
-    struct addrinfo hints = {0}, *res = NULL;
+    struct addrinfo hints = {}, *res = NULL;
     char msg[160], addr[64] = "";
     int err;
 
@@ -172,7 +172,7 @@ static void test_https(void)
 static void test_helper_runs(const char *path)
 {
     STARTUPINFOA si = { sizeof(si) };
-    PROCESS_INFORMATION pi = {0};
+    PROCESS_INFORMATION pi = {};
     DWORD code = 0;
     char cmd[512], msg[600];
     const char *leaf = strrchr(path, '\\');

@@ -105,7 +105,7 @@ static void check(const char *name, DWORD style, int x, int y, int cx, int cy,
 
 int main(void)
 {
-    WNDCLASSA wc = {0};
+    WNDCLASSA wc = {};
     MONITORINFO mi = { sizeof(mi) };
     int mon_w, mon_h;
 

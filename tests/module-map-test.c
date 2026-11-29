@@ -52,7 +52,7 @@ int main( int argc, char **argv )
     for (i = 0; i < count; i++)
     {
         MODULEINFO mi;
-        WCHAR name[MAX_PATH] = {0};
+        WCHAR name[MAX_PATH] = {};
         ULONG_PTR base;
 
         if (!GetModuleInformation( GetCurrentProcess(), mods[i], &mi, sizeof(mi) )) continue;

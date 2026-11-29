@@ -34,7 +34,7 @@ struct scan
 static BOOL CALLBACK visit( HWND hwnd, LPARAM param )
 {
     struct scan *scan = (struct scan *)param;
-    WCHAR title[256] = {0}, class_name[128] = {0};
+    WCHAR title[256] = {}, class_name[128] = {};
     DWORD_PTR result = 0;
     DWORD pid = 0, tid;
     LRESULT ok;
@@ -64,7 +64,7 @@ static BOOL CALLBACK visit( HWND hwnd, LPARAM param )
 
 int main( void )
 {
-    struct scan scan = {0};
+    struct scan scan = {};
 
     printf( "Probing every visible top-level window with WM_NULL (%d ms timeout).\n",
             PUMP_TIMEOUT_MS );

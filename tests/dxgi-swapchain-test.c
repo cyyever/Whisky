@@ -17,7 +17,7 @@ static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 int main(void) {
     HINSTANCE inst = GetModuleHandleA(NULL);
-    WNDCLASSA wc = {0};
+    WNDCLASSA wc = {};
     wc.lpfnWndProc = wp; wc.hInstance = inst; wc.lpszClassName = "dxgitest";
     RegisterClassA(&wc);
     HWND hwnd = CreateWindowExA(0, "dxgitest", "dxgi swapchain test",
@@ -41,7 +41,7 @@ int main(void) {
     fprintf(stderr, "factory=%p\n", factory);
     if (!factory) return 1;
 
-    DXGI_SWAP_CHAIN_DESC sd = {0};
+    DXGI_SWAP_CHAIN_DESC sd = {};
     sd.BufferCount = 1;
     sd.BufferDesc.Width = 640; sd.BufferDesc.Height = 480;
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -63,7 +63,7 @@ int main(void) {
     factory->lpVtbl->QueryInterface(factory, &IID_IDXGIFactory2, (void **)&f2);
     fprintf(stderr, "IDXGIFactory2=%p  %s\n", f2, f2 ? "available" : "NOT AVAILABLE");
     if (f2) {
-        DXGI_SWAP_CHAIN_DESC1 d1 = {0};
+        DXGI_SWAP_CHAIN_DESC1 d1 = {};
         d1.Width = 640; d1.Height = 480;
         d1.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         d1.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -85,7 +85,7 @@ int main(void) {
         }
     }
 
-    D3D11_TEXTURE2D_DESC td = {0};
+    D3D11_TEXTURE2D_DESC td = {};
     td.Width = 640; td.Height = 480; td.MipLevels = 1; td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;

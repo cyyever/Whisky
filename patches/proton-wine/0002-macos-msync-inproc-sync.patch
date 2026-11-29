@@ -1974,7 +1974,7 @@ index 00000000..235a3b89
 +    int offset = (int)(((size_t)idx * MSYNC_SHM_SLOT_SIZE) % (size_t)map->pagesize);
 +    void *page;
 +
-+    memset( info, 0, sizeof(*info) );
++    *info = (struct msync_shm_map_info){};
 +    info->entry = entry;
 +
 +    if (entry < 0 || entry >= map->addrs_size)

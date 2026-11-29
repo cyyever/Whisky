@@ -54,7 +54,7 @@ index e5870063..6bd0a4fa 100644
  
      closesocket(listener);
 +
-+    memset( &invalid_addr, 0, sizeof(invalid_addr) );
++    invalid_addr = (struct sockaddr_in){};
 +    invalid_addr.sin_family = AF_INET;
 +    invalid_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 +    invalid_addr.sin_port = htons(255);

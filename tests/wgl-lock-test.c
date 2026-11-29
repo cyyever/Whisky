@@ -45,8 +45,8 @@ static LONG record_exception(EXCEPTION_POINTERS *e)
 
 int main(int argc, char **argv)
 {
-    WNDCLASSA wc = {0};
-    PIXELFORMATDESCRIPTOR pfd = {0};
+    WNDCLASSA wc = {};
+    PIXELFORMATDESCRIPTOR pfd = {};
     HWND window;
     HDC dc;
     HGLRC context = NULL;

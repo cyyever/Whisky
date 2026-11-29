@@ -56,7 +56,7 @@ index 3efac71e..a974299c 100644
      }
      else
      {
-@@ -7404,7 +7410,33 @@ NTSTATUS WINAPI NtSetInformationVirtualMemory( HANDLE process,
+@@ -7404,7 +7410,32 @@ NTSTATUS WINAPI NtSetInformationVirtualMemory( HANDLE process,
   */
  NTSTATUS WINAPI NtFlushInstructionCache( HANDLE handle, const void *addr, SIZE_T size )
  {
@@ -66,11 +66,10 @@ index 3efac71e..a974299c 100644
 +
 +    if (handle != NtCurrentProcess())
 +    {
-+        union apc_call call;
++        union apc_call call = {};
 +        union apc_result result;
 +        unsigned int status;
 +
-+        memset( &call, 0, sizeof(call) );
 +        call.flush_icache.type = APC_FLUSH_ICACHE;
 +        call.flush_icache.addr = wine_server_client_ptr( addr );
 +        call.flush_icache.size = size;
@@ -150,7 +149,7 @@ index 0f75d892..c1e415df 100644
 +    if (is_rosetta_process( thread->process ))
 +    {
 +        /* getting debug registers of a translated process is not supported cross-process, return all zeroes */
-+        memset( &context->debug, 0, sizeof(context->debug) );
++        context->debug = (typeof(context->debug)){};
 +        context->flags |= SERVER_CTX_DEBUG_REGISTERS;
 +        return;
 +    }

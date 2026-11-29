@@ -14,7 +14,7 @@ int main(void)
     printf("D3D12CreateDevice(FL11_0): 0x%08lx\n", (unsigned long)hr);
     if (FAILED(hr)) return 1;
 
-    D3D12_FEATURE_DATA_ARCHITECTURE arch = { 0 };
+    D3D12_FEATURE_DATA_ARCHITECTURE arch = {};
     ID3D12Device_CheckFeatureSupport(dev, D3D12_FEATURE_ARCHITECTURE, &arch, sizeof(arch));
     printf("UMA: %d, CacheCoherentUMA: %d\n", arch.UMA, arch.CacheCoherentUMA);
 

@@ -367,7 +367,7 @@ static __attribute__((noinline)) void avx_fault_probe(
 
 static int test_avx_veh_xstate(void)
 {
-    uint64_t out0[4] = {0}, out7[4] = {0}, out15[4] = {0};
+    uint64_t out0[4] = {}, out7[4] = {}, out15[4] = {};
     void *veh;
 
     g_avx_veh_seen = 0;

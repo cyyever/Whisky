@@ -111,7 +111,7 @@ int main(void)
 {
     MONITORINFOEXW mi;
     DEVMODEW orig_mode = {}, target_mode, cur_mode = {};
-    WNDCLASSW wc = {0};
+    WNDCLASSW wc = {};
     HWND hwnd = NULL;
     LONG status;
     BOOL mode_changed = FALSE;
@@ -188,7 +188,7 @@ int main(void)
             SUCCEEDED(dxdev->lpVtbl->GetAdapter(dxdev, &adapter)) &&
             SUCCEEDED(adapter->lpVtbl->GetParent(adapter, &IID_IDXGIFactory2, (void **)&f2)))
         {
-            DXGI_SWAP_CHAIN_DESC1 d1 = {0};
+            DXGI_SWAP_CHAIN_DESC1 d1 = {};
             d1.Width = target_mode.dmPelsWidth;
             d1.Height = target_mode.dmPelsHeight;
             d1.Format = DXGI_FORMAT_R8G8B8A8_UNORM;

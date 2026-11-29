@@ -128,7 +128,7 @@ int main(void) {
     GET(eglGetError);
     GET(eglQueryString);
 
-    WNDCLASSA wc = {0};
+    WNDCLASSA wc = {};
     wc.lpfnWndProc = WndProc; wc.lpszClassName = "angletest"; wc.hInstance = GetModuleHandleA(NULL);
     RegisterClassA(&wc);
     g_hwnd = CreateWindowExA(0, "angletest", "angle test", WS_OVERLAPPEDWINDOW,

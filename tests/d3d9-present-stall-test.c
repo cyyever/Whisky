@@ -106,7 +106,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 
-    WNDCLASSA wc = { 0 };
+    WNDCLASSA wc = {};
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleA(NULL);
     wc.lpszClassName = "d3d9stall";
@@ -121,7 +121,7 @@ int main(int argc, char **argv)
     IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
     if (!d3d) { printf("FAIL  Direct3DCreate9 (is DXVK's d3d9 in the load order?)\n"); return 1; }
 
-    D3DPRESENT_PARAMETERS pp = { 0 };
+    D3DPRESENT_PARAMETERS pp = {};
     pp.Windowed = TRUE;
     pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
     pp.BackBufferFormat = D3DFMT_UNKNOWN;

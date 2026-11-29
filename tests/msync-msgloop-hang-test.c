@@ -221,7 +221,7 @@ static DWORD WINAPI worker_thread( void *arg )
 /* Returns the number of stalls observed. */
 static int run_case( int n_events, int alertable, int timeout_ms, int seconds )
 {
-    struct scenario s = { 0 };
+    struct scenario s = {};
     HANDLE pump, workers[WORKERS];
     DWORD_PTR res = 0;
     ULONGLONG start, last_ok;

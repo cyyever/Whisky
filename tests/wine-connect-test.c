@@ -7,7 +7,7 @@ int main(void){
     const char* ips[]={"199.232.211.82","8.8.8.8","1.1.1.1"};
     for(int i=0;i<3;i++){
         SOCKET s=socket(AF_INET,SOCK_STREAM,0);
-        struct sockaddr_in a={0}; a.sin_family=AF_INET; a.sin_port=htons(443);
+        struct sockaddr_in a= {}; a.sin_family=AF_INET; a.sin_port=htons(443);
         a.sin_addr.s_addr=inet_addr(ips[i]);
         u_long nb=1; ioctlsocket(s,FIONBIO,&nb); /* non-blocking */
         int r=connect(s,(struct sockaddr*)&a,sizeof(a));

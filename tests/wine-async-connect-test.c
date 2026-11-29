@@ -13,7 +13,7 @@ int main(void){
     for(int i=0;i<2;i++){
         /* --- blocking connect --- */
         SOCKET b=socket(AF_INET,SOCK_STREAM,0);
-        struct sockaddr_in a={0}; a.sin_family=AF_INET; a.sin_port=htons(443);
+        struct sockaddr_in a= {}; a.sin_family=AF_INET; a.sin_port=htons(443);
         a.sin_addr.s_addr=inet_addr(ips[i]);
         int rb=connect(b,(struct sockaddr*)&a,sizeof(a));
         fprintf(stderr,"%-16s blocking connect: %s (err %d)\n", ips[i],
@@ -22,7 +22,7 @@ int main(void){
 
         /* --- overlapped ConnectEx (what Chromium uses) --- */
         SOCKET s=WSASocketW(AF_INET,SOCK_STREAM,0,NULL,0,WSA_FLAG_OVERLAPPED);
-        struct sockaddr_in la={0}; la.sin_family=AF_INET; la.sin_addr.s_addr=INADDR_ANY;
+        struct sockaddr_in la= {}; la.sin_family=AF_INET; la.sin_addr.s_addr=INADDR_ANY;
         bind(s,(struct sockaddr*)&la,sizeof(la));  /* ConnectEx requires a bound socket */
         LPFN_CONNECTEX pConnectEx=NULL; GUID g=WSAID_CONNECTEX; DWORD nb=0;
         if(WSAIoctl(s,SIO_GET_EXTENSION_FUNCTION_POINTER,&g,sizeof(g),
@@ -30,7 +30,7 @@ int main(void){
             fprintf(stderr,"%-16s ConnectEx ptr: FAILED (err %d)\n",ips[i],WSAGetLastError());
             closesocket(s); continue;
         }
-        OVERLAPPED ov={0}; ov.hEvent=WSACreateEvent();
+        OVERLAPPED ov= {}; ov.hEvent=WSACreateEvent();
         BOOL ok=pConnectEx(s,(struct sockaddr*)&a,sizeof(a),NULL,0,NULL,&ov);
         int err=WSAGetLastError();
         if(!ok && err==ERROR_IO_PENDING){

@@ -5,7 +5,7 @@ typedef DWORD (WINAPI *GS_t)(DWORD, XI_STATE *);
 int main(void) {
     HMODULE xi = LoadLibraryA("xinput1_4.dll");
     GS_t GetState = (GS_t)GetProcAddress(xi, "XInputGetState");
-    XI_STATE st, prev = {0};
+    XI_STATE st, prev = {};
     DWORD t0 = GetTickCount();
     int reports = 0;
     while (GetTickCount() - t0 < 8000) {

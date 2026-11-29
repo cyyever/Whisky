@@ -74,7 +74,7 @@ static void pump_peek_only(DWORD ms)
 
 static void test_qs_driver_after_msgwait(void)
 {
-    WNDCLASSW wc = {0};
+    WNDCLASSW wc = {};
     HWND hwnd;
     HANDLE ev, thr;
     DWORD r;

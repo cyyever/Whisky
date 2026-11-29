@@ -155,7 +155,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static void register_class(void)
 {
-    WNDCLASSA wc = {0};
+    WNDCLASSA wc = {};
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = GetModuleHandleA(NULL);
     wc.lpszClassName = "AngleSurfaceTest";
@@ -429,7 +429,7 @@ int main(int argc, char **argv)
                        backends[b].name, window_kinds[w].name, GetLastError());
                 continue;
             }
-            RECT rc = {0};
+            RECT rc = {};
             GetClientRect(hwnd, &rc);
             try_backend(&backends[b], hwnd, window_kinds[w].name);
             printf("  (client rect %ldx%ld, visible=%d)\n",
