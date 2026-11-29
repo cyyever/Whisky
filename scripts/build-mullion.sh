@@ -60,7 +60,7 @@ WINE_LIB="$INSTALL_DIR/Wine/lib/wine"
     exit 1
 }
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 STRIP_OPT=true
 if [ "${WHISKY_WINE_BUILD:-release}" = debug ]; then
     STRIP_OPT=false
