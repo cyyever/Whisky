@@ -51,9 +51,8 @@ static void print_ascii(const WCHAR *w)
 static int g_dsound_devices;
 static int g_dsound_unnamed;
 
-static BOOL CALLBACK enum_cb(LPGUID guid, LPCSTR desc, LPCSTR mod, void *ctx)
+static BOOL CALLBACK enum_cb(LPGUID, LPCSTR desc, LPCSTR mod, void *)
 {
-    (void)guid; (void)ctx;
     g_dsound_devices++;
     /* A primary-device entry with a NULL guid is normal; an empty description
      * is not -- that is the string an engine shows and sometimes matches on. */

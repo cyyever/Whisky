@@ -34,7 +34,10 @@ EXE="$PROJECT_DIR/tests/vulkan/vk-present-probe"
 [ -f "$ICD" ] || { echo "SKIP: no KosmicKrisp ICD (scripts/build-kosmickrisp-x86.sh)"; exit 0; }
 
 if [ ! -x "$EXE" ] || [ "$SRC" -nt "$EXE" ]; then
-    clang -arch x86_64 -std=gnu23 -fobjc-arc -ftrivial-auto-var-init=zero -Wno-deprecated-declarations \
+    SDK="$(xcrun --show-sdk-path)"
+    HOST_CC="/opt/homebrew/opt/llvm/bin/clang"
+    [ -x "$HOST_CC" ] || HOST_CC="$(xcrun --find clang)"
+    "$HOST_CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -fobjc-arc -ftrivial-auto-var-init=zero -Wno-deprecated-declarations \
         -framework Cocoa -framework QuartzCore -framework ImageIO \
         -I"$VKH" -o "$EXE" "$SRC" \
         -L"$VKL" -lvulkan -Wl,-rpath,"$VKL" || exit 1

@@ -37,7 +37,10 @@ WIDTH=640; HEIGHT=480
 # The native half must be x86_64: it has to be able to see what a Wine process
 # (x86_64 under Rosetta) puts on screen, and to be a like-for-like control.
 echo "=== building ==="
-clang -arch x86_64 -std=gnu23 -g -fno-omit-frame-pointer -ftrivial-auto-var-init=zero -fsanitize=address,undefined -fobjc-arc -framework Cocoa \
+SDK="$(xcrun --show-sdk-path)"
+HOST_CC="/opt/homebrew/opt/llvm/bin/clang"
+[ -x "$HOST_CC" ] || HOST_CC="$(xcrun --find clang)"
+"$HOST_CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -g -fno-omit-frame-pointer -ftrivial-auto-var-init=zero -fsanitize=address,undefined -fobjc-arc -framework Cocoa \
       -o "$NATIVE" "$TESTS/window-visibility-native.m" || exit 2
 x86_64-w64-mingw32-gcc -std=gnu23 -O1 -g -ftrivial-auto-var-init=zero -fsanitize=undefined -fsanitize-undefined-trap-on-error -o "$WINE_EXE" \
     "$TESTS/win-toplevel-visible-test.c" -mconsole -lgdi32 -luser32 || exit 2

@@ -24,9 +24,8 @@ static volatile LONG syscall_iters = 0;
 static volatile LONG unixcall_iters = 0;
 static volatile LONG neg_fault_caught = 0;
 
-static DWORD WINAPI syscall_worker(void *unused)
+static DWORD WINAPI syscall_worker(void *)
 {
-    (void)unused;
     while (!InterlockedCompareExchange(&stop_flag, 0, 0))
     {
         EnterCriticalSection(&cs);
@@ -37,10 +36,9 @@ static DWORD WINAPI syscall_worker(void *unused)
     return 0;
 }
 
-static DWORD WINAPI unixcall_worker(void *unused)
+static DWORD WINAPI unixcall_worker(void *)
 {
     BYTE buf[16];
-    (void)unused;
     while (!InterlockedCompareExchange(&stop_flag, 0, 0))
     {
         EnterCriticalSection(&cs);

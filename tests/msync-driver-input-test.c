@@ -124,9 +124,8 @@ static void test_qs_driver_after_msgwait(void)
 
 /* ---- Test 2: CancelWaitableTimer must clear alert_sync (no APC spin) ---- */
 static volatile int apc_ran = 0;
-static void CALLBACK timer_apc(void *arg, DWORD lo, DWORD hi)
+static void CALLBACK timer_apc(void *, DWORD, DWORD)
 {
-    (void)arg; (void)lo; (void)hi;
     apc_ran++;
 }
 

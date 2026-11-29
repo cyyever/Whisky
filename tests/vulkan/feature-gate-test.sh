@@ -30,7 +30,10 @@ ICD=$(find "$PROJECT_DIR/vendor/kosmickrisp" -name '*icd*.json' 2>/dev/null | he
 [ -n "$ICD" ] || { echo "SKIP: no KosmicKrisp ICD (scripts/build-kosmickrisp-x86.sh)"; exit 0; }
 
 if [ ! -x "$PROBE" ] || [ "$SRC" -nt "$PROBE" ]; then
-    clang -arch x86_64 -std=gnu23 -O2 -ftrivial-auto-var-init=zero -o "$PROBE" "$SRC" \
+    SDK="$(xcrun --show-sdk-path)"
+    HOST_CC="/opt/homebrew/opt/llvm/bin/clang"
+    [ -x "$HOST_CC" ] || HOST_CC="$(xcrun --find clang)"
+    "$HOST_CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -O2 -ftrivial-auto-var-init=zero -o "$PROBE" "$SRC" \
         -I"$VKH" -L"$VKL" -lvulkan -Wl,-rpath,"$VKL" || exit 1
 fi
 

@@ -237,12 +237,11 @@ cleanup:
     return ok ? 0 : 1;
 }
 
-static DWORD WINAPI get_ctx_dr_worker(void *unused)
+static DWORD WINAPI get_ctx_dr_worker(void *)
 {
     HANDLE hSelf;
     DECLSPEC_ALIGN(16) CONTEXT ctx = {};
 
-    (void)unused;
     hSelf = OpenThread(THREAD_GET_CONTEXT, FALSE, GetCurrentThreadId());
     if (!hSelf)
     {
@@ -305,17 +304,15 @@ static int test_get_ctx_dr(void)
     return (code == 0) ? 0 : 1;
 }
 
-static DWORD WINAPI dummy_worker(void *unused)
+static DWORD WINAPI dummy_worker(void *)
 {
-    (void)unused;
     return 0;
 }
 
-static DWORD WINAPI set_ctx_dr_self_worker(void *unused)
+static DWORD WINAPI set_ctx_dr_self_worker(void *)
 {
     DECLSPEC_ALIGN(16) CONTEXT ctx = {};
 
-    (void)unused;
     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
     ctx.Dr0 = 0x1234ULL;
     ctx.Dr7 = 0x1ULL;

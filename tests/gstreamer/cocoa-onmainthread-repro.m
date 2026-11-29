@@ -42,7 +42,7 @@ static volatile int          iterations = 200;
 static volatile int          completed;
 
 /* winemac's PerformRequest: drain the queue on the main thread. */
-static void PerformRequest(void *info)
+static void PerformRequest(void *)
 {
     @autoreleasepool
     {
@@ -98,7 +98,7 @@ static void OnMainThread(dispatch_block_t block)
     }
 }
 
-static void *worker(void *arg)
+static void *worker(void *)
 {
     /* Let [NSApp run] settle first, as winemac's macdrv_init does. */
     usleep(300 * 1000);
@@ -132,7 +132,7 @@ static void *worker(void *arg)
 
 int main(int argc, char **argv)
 {
-    CFRunLoopSourceContext ctx = { 0 };
+    CFRunLoopSourceContext ctx = {};
     pthread_t t;
 
     setvbuf(stdout, NULL, _IONBF, 0);

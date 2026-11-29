@@ -7,7 +7,8 @@
 #   1. Zero typed memset(..., 0, sizeof(...)) in tests/ and scripts/.
 #   2. Zero typed memset(..., 0, sizeof(...)) in added lines of patches/proton-wine/
 #      (explicitly permitting raw void * register buffers such as YMMH_sig(...)).
-#   3. Zero legacy C99 `= {0}` / `= { 0 }` initializers in tests/**/*.c (use C23 `= {}`).
+#   3. Zero legacy C99 `= {0}` / `= { 0 }` initializers in tests/, scripts/, and
+#      added lines of patches/proton-wine/*.patch (use C23 `= {}`).
 #   4. scripts/lib/common.sh enforces -ftrivial-auto-var-init=zero and -std=gnu23.
 set -euo pipefail
 
@@ -38,15 +39,19 @@ else
     echo "PASS: 0 typed zero-init memset calls in patches/proton-wine/ added lines"
 fi
 
-echo "=== 3. Check tests/**/*.c for legacy C99 = {0} initializers ==="
+echo "=== 3. Check tests/, scripts/, and patches/proton-wine/ for legacy C99 = {0} ==="
 LEGACY_INIT="$(grep -rnE '=[[:space:]]*\{[[:space:]]*0[[:space:]]*\}' \
-    "$PROJECT_DIR/tests" --include='*.c' 2>/dev/null || true)"
-if [ -n "$LEGACY_INIT" ]; then
-    echo "FAIL: found legacy C99 '= {0}' in tests/ (use C23 '= {}'):"
-    echo "$LEGACY_INIT"
+    "$PROJECT_DIR/tests" "$PROJECT_DIR/scripts" \
+    --include='*.c' --include='*.h' --include='*.m' 2>/dev/null || true)"
+PATCH_LEGACY_INIT="$(grep -rnE '^\+.*=[[:space:]]*\{[[:space:]]*0[[:space:]]*\}' \
+    "$PROJECT_DIR/patches/proton-wine" --include='*.patch' 2>/dev/null || true)"
+if [ -n "$LEGACY_INIT" ] || [ -n "$PATCH_LEGACY_INIT" ]; then
+    echo "FAIL: found legacy C99 '= {0}' (use C23 '= {}'):"
+    [ -n "$LEGACY_INIT" ] && echo "$LEGACY_INIT"
+    [ -n "$PATCH_LEGACY_INIT" ] && echo "$PATCH_LEGACY_INIT"
     FAILURES=$((FAILURES + 1))
 else
-    echo "PASS: 0 legacy C99 '= {0}' initializers in tests/"
+    echo "PASS: 0 legacy C99 '= {0}' initializers in tests/, scripts/, and patches/proton-wine/"
 fi
 
 echo "=== 4. Check compiler hardening flags in scripts/lib/common.sh ==="

@@ -17,13 +17,14 @@ struct ws_cmsghdr
     int32_t  cmsg_level;
     int32_t  cmsg_type;
 };
+static_assert(sizeof(struct ws_cmsghdr) == 16);
 
 #define WS_CMSG_ALIGN(len) (((len) + sizeof(uint64_t) - 1) & ~(sizeof(uint64_t) - 1))
-#define WS_CMSG_HDRLEN     WS_CMSG_ALIGN(sizeof(struct ws_cmsghdr))
+static constexpr size_t WS_CMSG_HDRLEN = WS_CMSG_ALIGN(sizeof(struct ws_cmsghdr));
 #define WS_CMSG_LEN(len)   (WS_CMSG_HDRLEN + (len))
 #define WS_CMSG_SPACE(len) (WS_CMSG_HDRLEN + WS_CMSG_ALIGN(len))
-#define WS_IP_TOS          3
-#define WS_IP_TTL          4
+static constexpr int32_t WS_IP_TOS = 3;
+static constexpr int32_t WS_IP_TTL = 4;
 
 static size_t convert_ip_cmsgs(const uint8_t *src, size_t src_len,
                                uint8_t *dst, size_t dst_cap, int *truncated)

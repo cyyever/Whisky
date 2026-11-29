@@ -66,6 +66,6 @@ WarningsAsErrors: ''
 
 # Only diagnose headers that live inside this repo (our patched backend sources),
 # never system, mingw, SDK, or subproject-vendored third-party headers.
-HeaderFilterRegex: 'vendor/(dxvk|dxmt|mesa)/src/.*\.(h|hpp)$|SteamHelper/.*\.h$'
+HeaderFilterRegex: 'vendor/(dxvk|dxmt|mesa)/src/.*\.(h|hpp)$|vendor/proton-wine/(include/wine/msync_abi|dlls/ntdll/unix/msync.*|dlls/winecoreaudio\.drv/volume_scale|server/msync)\.h$|SteamHelper/.*\.h$'
 
 FormatStyle: none

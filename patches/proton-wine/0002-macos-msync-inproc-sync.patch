@@ -73,7 +73,7 @@ new file mode 100644
 index 00000000..e8855e4c
 --- /dev/null
 +++ b/dlls/ntdll/unix/msync_obj.c
-@@ -0,0 +1,420 @@
+@@ -0,0 +1,423 @@
 +/*
 + * mach semaphore-based synchronization objects (inproc_sync client cache & ops)
 + *
@@ -127,12 +127,15 @@ index 00000000..e8855e4c
 +    return idx % MSYNC_LIST_BLOCK_SIZE;
 +}
 +
-+static inline BOOL is_pseudo_handle( HANDLE handle )
++[[nodiscard]] static inline bool is_pseudo_handle( HANDLE handle )
 +{
-+    return ((ULONG)(ULONG_PTR)handle >= 0xfffffffa);
++    return ((ULONG)(ULONG_PTR)handle >= 0xffff'fffau);
 +}
 +
-+static inline uint64_t pack_cache_entry( enum msync_type type, unsigned int shm_idx, unsigned int access )
++static_assert( MSYNC_MANUAL_SERVER <= 0xffu );
++static_assert( MSYNC_MAX_INDEX <= 0x0100'0000u );
++
++[[nodiscard]] static inline uint64_t pack_cache_entry( enum msync_type type, unsigned int shm_idx, unsigned int access )
 +{
 +    assert( (unsigned int)type <= 0xffu );
 +    assert( shm_idx < (1u << 24) );
@@ -142,8 +145,8 @@ index 00000000..e8855e4c
 +static inline void unpack_cache_entry( uint64_t packed, struct msync *out )
 +{
 +    out->type    = (enum msync_type)(packed >> 56);
-+    out->shm_idx = (unsigned int)((packed >> 32) & 0xffffffu);
-+    out->access  = (unsigned int)(packed & 0xffffffffu);
++    out->shm_idx = (unsigned int)((packed >> 32) & 0xff'ffffu);
++    out->access  = (unsigned int)(packed & 0xffff'ffffu);
 +    out->shm     = msync_get_shm( out->shm_idx );
 +}
 +
@@ -168,8 +171,8 @@ index 00000000..e8855e4c
 +        if (!entry) block = msync_list_initial_block;
 +        else
 +        {
-+            void *ptr = anon_mmap_alloc( MSYNC_LIST_BLOCK_SIZE * sizeof(uint64_t),
-+                                         PROT_READ | PROT_WRITE );
++            auto ptr = anon_mmap_alloc( MSYNC_LIST_BLOCK_SIZE * sizeof(uint64_t),
++                                        PROT_READ | PROT_WRITE );
 +            if (ptr == MAP_FAILED) return;
 +            block = ptr;
 +        }
@@ -179,24 +182,24 @@ index 00000000..e8855e4c
 +    __atomic_store_n( &block[idx], pack_cache_entry( type, shm_idx, access ), __ATOMIC_RELEASE );
 +}
 +
-+static BOOL get_cached_object( HANDLE handle, struct msync *out )
++[[nodiscard]] static bool get_cached_object( HANDLE handle, struct msync *out )
 +{
 +    UINT_PTR entry, idx;
 +    uint64_t *block, packed;
 +
-+    if (!handle || is_pseudo_handle( handle )) return FALSE;
++    if (!handle || is_pseudo_handle( handle )) return false;
 +
 +    idx = handle_to_index( handle, &entry );
-+    if (entry >= MSYNC_LIST_ENTRIES) return FALSE;
++    if (entry >= MSYNC_LIST_ENTRIES) return false;
 +
 +    block = __atomic_load_n( &msync_list[entry], __ATOMIC_ACQUIRE );
-+    if (!block) return FALSE;
++    if (!block) return false;
 +
 +    packed = __atomic_load_n( &block[idx], __ATOMIC_ACQUIRE );
-+    if (!packed) return FALSE;
++    if (!packed) return false;
 +
 +    unpack_cache_entry( packed, out );
-+    return out->shm != NULL;
++    return out->shm != nullptr;
 +}
 +
 +NTSTATUS msync_get_object( HANDLE handle, struct msync *out )
@@ -232,7 +235,7 @@ index 00000000..e8855e4c
 +
 +    if (!ret)
 +    {
-+        void *shm = msync_get_shm( shm_idx );
++        auto shm = msync_get_shm( shm_idx );
 +        if (!shm) ret = STATUS_NO_MEMORY;
 +        else
 +        {
@@ -245,7 +248,7 @@ index 00000000..e8855e4c
 +    }
 +    else
 +    {
-+        out->shm     = NULL;
++        out->shm     = nullptr;
 +        out->type    = 0;
 +        out->shm_idx = 0;
 +        out->access  = access;
@@ -291,10 +294,10 @@ index 00000000..e8855e4c
 +               MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, 0 );
 +}
 +
-+static NTSTATUS get_typed_object( HANDLE handle, int (*type_ok)(enum msync_type),
-+                                  ACCESS_MASK required_access, struct msync *out )
++[[nodiscard]] static NTSTATUS get_typed_object( HANDLE handle, bool (*type_ok)(enum msync_type),
++                                                ACCESS_MASK required_access, struct msync *out )
 +{
-+    NTSTATUS ret = msync_get_object( handle, out );
++    auto ret = msync_get_object( handle, out );
 +
 +    if (ret == STATUS_NOT_IMPLEMENTED)
 +        return STATUS_OBJECT_TYPE_MISMATCH;
@@ -482,16 +485,16 @@ index 00000000..e8855e4c
 +
 +#else /* !__APPLE__ */
 +
-+NTSTATUS msync_close( HANDLE handle ) { return STATUS_NOT_IMPLEMENTED; }
-+NTSTATUS msync_get_object( HANDLE handle, struct msync *out ) { return STATUS_NOT_IMPLEMENTED; }
-+NTSTATUS msync_release_semaphore( HANDLE handle, ULONG count, ULONG *prev ) { return STATUS_NOT_IMPLEMENTED; }
-+NTSTATUS msync_query_semaphore( HANDLE handle, void *info ) { return STATUS_NOT_IMPLEMENTED; }
-+NTSTATUS msync_set_event( HANDLE handle, LONG *prev ) { return STATUS_NOT_IMPLEMENTED; }
-+NTSTATUS msync_reset_event( HANDLE handle, LONG *prev ) { return STATUS_NOT_IMPLEMENTED; }
-+NTSTATUS msync_pulse_event( HANDLE handle, LONG *prev ) { return STATUS_NOT_IMPLEMENTED; }
-+NTSTATUS msync_query_event( HANDLE handle, void *info ) { return STATUS_NOT_IMPLEMENTED; }
-+NTSTATUS msync_release_mutex( HANDLE handle, LONG *prev ) { return STATUS_NOT_IMPLEMENTED; }
-+NTSTATUS msync_query_mutex( HANDLE handle, void *info ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_close( HANDLE ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_get_object( HANDLE, struct msync * ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_release_semaphore( HANDLE, ULONG, ULONG * ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_query_semaphore( HANDLE, void * ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_set_event( HANDLE, LONG * ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_reset_event( HANDLE, LONG * ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_pulse_event( HANDLE, LONG * ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_query_event( HANDLE, void * ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_release_mutex( HANDLE, LONG * ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_query_mutex( HANDLE, void * ) { return STATUS_NOT_IMPLEMENTED; }
 +
 +#endif /* __APPLE__ */
 diff --git a/dlls/ntdll/unix/msync_private.h b/dlls/ntdll/unix/msync_private.h
@@ -529,6 +532,7 @@ index 00000000..89d02565
 +#include <fcntl.h>
 +#include <limits.h>
 +#include <stdarg.h>
++#include <stdckdint.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <sys/mman.h>
@@ -564,30 +568,29 @@ index 00000000..89d02565
 +#include "wine/msync_abi.h"
 +
 +/* Verify enum msync_type stays byte-identical to server/protocol.def's FSYNC_* */
-+C_ASSERT( (int)MSYNC_SEMAPHORE     == (int)FSYNC_SEMAPHORE );
-+C_ASSERT( (int)MSYNC_AUTO_EVENT    == (int)FSYNC_AUTO_EVENT );
-+C_ASSERT( (int)MSYNC_MANUAL_EVENT  == (int)FSYNC_MANUAL_EVENT );
-+C_ASSERT( (int)MSYNC_MUTEX         == (int)FSYNC_MUTEX );
-+C_ASSERT( (int)MSYNC_AUTO_SERVER   == (int)FSYNC_AUTO_SERVER );
-+C_ASSERT( (int)MSYNC_MANUAL_SERVER == (int)FSYNC_MANUAL_SERVER );
++static_assert( (int)MSYNC_SEMAPHORE     == (int)FSYNC_SEMAPHORE );
++static_assert( (int)MSYNC_AUTO_EVENT    == (int)FSYNC_AUTO_EVENT );
++static_assert( (int)MSYNC_MANUAL_EVENT  == (int)FSYNC_MANUAL_EVENT );
++static_assert( (int)MSYNC_MUTEX         == (int)FSYNC_MUTEX );
++static_assert( (int)MSYNC_AUTO_SERVER   == (int)FSYNC_AUTO_SERVER );
++static_assert( (int)MSYNC_MANUAL_SERVER == (int)FSYNC_MANUAL_SERVER );
 +
 +extern pthread_mutex_t fd_cache_mutex;
 +extern int get_inproc_alert_fd(void);
 +
 +#ifdef __APPLE__
 +
-+#define ULF_NO_ERRNO 0x01000000
++static constexpr uint32_t ULF_NO_ERRNO = 0x0100'0000u;
 +
 +extern int __ulock_wait2( uint32_t operation, void *addr, uint64_t value,
 +                          uint64_t timeout_ns, uint64_t value2 );
 +
 +static inline mach_msg_return_t mach_msg2( mach_msg_header_t *data, uint64_t option64,
 +    mach_msg_size_t send_size, mach_msg_size_t rcv_size, mach_port_t rcv_name, uint64_t timeout,
-+    uint32_t priority )
++    uint32_t )
 +{
-+    (void)priority;
 +    assert( !(option64 >> 32) );
-+    assert( timeout <= 0xffffffff );
++    assert( timeout <= 0xffff'ffffu );
 +    return mach_msg( data, (mach_msg_option_t)option64, send_size, rcv_size,
 +                     rcv_name, (mach_msg_timeout_t)timeout, MACH_PORT_NULL );
 +}
@@ -607,42 +610,42 @@ index 00000000..89d02565
 +    int count;
 +    int max;
 +};
-+C_ASSERT( sizeof(struct semaphore) == 8 );
-+C_ASSERT( offsetof(struct semaphore, count) == 0 );
++static_assert( sizeof(struct semaphore) == 8 );
++static_assert( offsetof(struct semaphore, count) == 0 );
 +
 +struct event
 +{
 +    int signaled;
 +    int unused;
 +};
-+C_ASSERT( sizeof(struct event) == 8 );
-+C_ASSERT( offsetof(struct event, signaled) == 0 );
++static_assert( sizeof(struct event) == 8 );
++static_assert( offsetof(struct event, signaled) == 0 );
 +
 +struct mutex
 +{
 +    int tid;
 +    int count;
 +};
-+C_ASSERT( sizeof(struct mutex) == 8 );
-+C_ASSERT( offsetof(struct mutex, tid) == 0 );
++static_assert( sizeof(struct mutex) == 8 );
++static_assert( offsetof(struct mutex, tid) == 0 );
 +
-+static inline int msync_type_is_semaphore( enum msync_type type )
++[[nodiscard]] static inline bool msync_type_is_semaphore( enum msync_type type )
 +{
 +    return type == MSYNC_SEMAPHORE;
 +}
 +
-+static inline int msync_type_is_mutex( enum msync_type type )
++[[nodiscard]] static inline bool msync_type_is_mutex( enum msync_type type )
 +{
 +    return type == MSYNC_MUTEX;
 +}
 +
-+static inline int msync_type_is_settable_event( enum msync_type type )
++[[nodiscard]] static inline bool msync_type_is_settable_event( enum msync_type type )
 +{
 +    return type == MSYNC_AUTO_EVENT || type == MSYNC_MANUAL_EVENT;
 +}
 +
-+static inline int *msync_alive( const struct msync *obj )    { return msync_shm_alive( obj->shm ); }
-+static inline int *msync_regcount( const struct msync *obj ) { return msync_shm_regcount( obj->shm ); }
++[[nodiscard]] static inline int *msync_alive( const struct msync *obj )    { return msync_shm_alive( obj->shm ); }
++[[nodiscard]] static inline int *msync_regcount( const struct msync *obj ) { return msync_shm_regcount( obj->shm ); }
 +
 +static inline LONGLONG update_timeout( ULONGLONG end )
 +{
@@ -661,9 +664,9 @@ index 00000000..89d02565
 +    return (!val || val == ~0) ? tid : val;
 +}
 +
-+static inline int msync_ready( const struct msync *obj, int tid )
++[[nodiscard]] static inline bool msync_ready( const struct msync *obj, int tid )
 +{
-+    int val = __atomic_load_n( (const int *)obj->shm, __ATOMIC_SEQ_CST );
++    auto val = __atomic_load_n( (const int *)obj->shm, __ATOMIC_SEQ_CST );
 +
 +    if (obj->type == MSYNC_MUTEX)
 +        return val == 0 || val == ~0 || val == tid;
@@ -671,14 +674,14 @@ index 00000000..89d02565
 +    return val != 0;
 +}
 +
-+static inline NTSTATUS msync_try_grab( struct msync *obj, int tid )
++[[nodiscard]] static inline NTSTATUS msync_try_grab( struct msync *obj, int tid )
 +{
 +    switch (obj->type)
 +    {
 +    case MSYNC_SEMAPHORE:
 +    {
-+        struct semaphore *semaphore = obj->shm;
-+        int current = __atomic_load_n( &semaphore->count, __ATOMIC_ACQUIRE );
++        auto semaphore = (struct semaphore *)obj->shm;
++        auto current = __atomic_load_n( &semaphore->count, __ATOMIC_ACQUIRE );
 +
 +        if (current && __atomic_compare_exchange_n( &semaphore->count, &current,
 +                current - 1, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED ))
@@ -687,7 +690,7 @@ index 00000000..89d02565
 +    }
 +    case MSYNC_MUTEX:
 +    {
-+        struct mutex *mutex = obj->shm;
++        auto mutex = (struct mutex *)obj->shm;
 +        int owner = 0;
 +
 +        if (__atomic_load_n( &mutex->tid, __ATOMIC_ACQUIRE ) == tid)
@@ -712,7 +715,7 @@ index 00000000..89d02565
 +    case MSYNC_AUTO_EVENT:
 +    case MSYNC_AUTO_SERVER:
 +    {
-+        struct event *event = obj->shm;
++        auto event = (struct event *)obj->shm;
 +        int signaled = 1;
 +
 +        if (__atomic_compare_exchange_n( &event->signaled, &signaled, 0, 0,
@@ -723,7 +726,7 @@ index 00000000..89d02565
 +    case MSYNC_MANUAL_EVENT:
 +    case MSYNC_MANUAL_SERVER:
 +    {
-+        struct event *event = obj->shm;
++        auto event = (struct event *)obj->shm;
 +
 +        if (__atomic_load_n( &event->signaled, __ATOMIC_ACQUIRE ))
 +            return STATUS_SUCCESS;
@@ -740,7 +743,7 @@ index 00000000..89d02565
 +    {
 +    case MSYNC_MUTEX:
 +    {
-+        struct mutex *mutex = obj->shm;
++        auto mutex = (struct mutex *)obj->shm;
 +        if (mutex->count > 1)
 +            mutex->count--;
 +        else
@@ -752,14 +755,14 @@ index 00000000..89d02565
 +    }
 +    case MSYNC_SEMAPHORE:
 +    {
-+        struct semaphore *semaphore = obj->shm;
++        auto semaphore = (struct semaphore *)obj->shm;
 +        __atomic_fetch_add( &semaphore->count, 1, __ATOMIC_SEQ_CST );
 +        break;
 +    }
 +    case MSYNC_AUTO_EVENT:
 +    case MSYNC_AUTO_SERVER:
 +    {
-+        struct event *event = obj->shm;
++        auto event = (struct event *)obj->shm;
 +        __atomic_store_n( &event->signaled, 1, __ATOMIC_SEQ_CST );
 +        break;
 +    }
@@ -769,18 +772,18 @@ index 00000000..89d02565
 +}
 +
 +#ifdef __APPLE__
-+static const mach_msg_bits_t msgh_bits_send = MACH_MSGH_BITS_REMOTE( MACH_MSG_TYPE_COPY_SEND );
-+extern semaphore_t *msync_thread_semaphore(void);
++static constexpr mach_msg_bits_t msgh_bits_send = MACH_MSGH_BITS_REMOTE( MACH_MSG_TYPE_COPY_SEND );
++[[nodiscard]] extern semaphore_t *msync_thread_semaphore(void);
 +extern mach_port_t msync_server_port;
 +#endif
 +
-+extern void *msync_get_shm( unsigned int idx );
-+extern NTSTATUS msync_get_object( HANDLE handle, struct msync *out );
++[[nodiscard]] extern void *msync_get_shm( unsigned int idx );
++[[nodiscard]] extern NTSTATUS msync_get_object( HANDLE handle, struct msync *out );
 +extern NTSTATUS msync_run_apcs( BOOLEAN alertable );
-+extern NTSTATUS msync_wait_multiple( struct msync **wait_objs, int count,
-+                                     ULONGLONG *end, int tid );
-+extern NTSTATUS msync_do_single_wait( struct msync *obj, struct msync *apc_obj,
-+                                      ULONGLONG *end, BOOLEAN alertable, int tid );
++[[nodiscard]] extern NTSTATUS msync_wait_multiple( struct msync **wait_objs, int count,
++                                                   ULONGLONG *end, int tid );
++[[nodiscard]] extern NTSTATUS msync_do_single_wait( struct msync *obj, struct msync *apc_obj,
++                                                    ULONGLONG *end, BOOLEAN alertable, int tid );
 +
 +#endif /* __WINE_NTDLL_MSYNC_PRIVATE_H */
 diff --git a/dlls/ntdll/unix/msync_select.c b/dlls/ntdll/unix/msync_select.c
@@ -788,7 +791,7 @@ new file mode 100644
 index 00000000..3f753f7f
 --- /dev/null
 +++ b/dlls/ntdll/unix/msync_select.c
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,328 @@
 +/*
 + * mach semaphore-based synchronization objects (wait-any / wait-all / signal-and-wait)
 + *
@@ -845,7 +848,7 @@ index 00000000..3f753f7f
 +
 +        for (i = 0; i < (int)count; i++)
 +        {
-+            struct msync *obj = objs[i];
++            auto obj = objs[i];
 +            NTSTATUS status;
 +
 +            if (!obj) continue;
@@ -881,7 +884,7 @@ index 00000000..3f753f7f
 +            return STATUS_TIMEOUT;
 +        }
 +
-+        ret = msync_wait_multiple( objs, waitcount, timeout ? &end : NULL, current_tid );
++        ret = msync_wait_multiple( objs, waitcount, timeout ? &end : nullptr, current_tid );
 +        if (ret == STATUS_TIMEOUT)
 +        {
 +            TRACE( "Wait timed out.\n" );
@@ -898,14 +901,14 @@ index 00000000..3f753f7f
 +
 +    while (1)
 +    {
-+        BOOL abandoned = FALSE;
++        bool abandoned = false;
 +
 +        if (alertable && __atomic_load_n( (int *)apc_obj->shm, __ATOMIC_SEQ_CST ))
 +            return msync_wait_user_apc();
 +
 +        for (i = 0; i < (int)count; i++)
 +        {
-+            struct msync *obj = objs[i];
++            auto obj = objs[i];
 +            NTSTATUS status = STATUS_SUCCESS;
 +
 +            if (!obj) continue;
@@ -914,7 +917,7 @@ index 00000000..3f753f7f
 +            {
 +                if (timeout && !timeout->QuadPart)
 +                    return STATUS_TIMEOUT;
-+                status = msync_do_single_wait( obj, apc_obj, timeout ? &end : NULL, alertable, current_tid );
++                status = msync_do_single_wait( obj, apc_obj, timeout ? &end : nullptr, alertable, current_tid );
 +                if (status != STATUS_PENDING)
 +                    break;
 +            }
@@ -934,13 +937,13 @@ index 00000000..3f753f7f
 +
 +        for (i = 0; i < (int)count; i++)
 +        {
-+            struct msync *obj = objs[i];
++            auto obj = objs[i];
 +            NTSTATUS grabbed;
 +
 +            if (!obj) continue;
 +            grabbed = msync_try_grab( obj, current_tid );
 +            if (grabbed == STATUS_ABANDONED)
-+                abandoned = TRUE;
++                abandoned = true;
 +            else if (grabbed != STATUS_SUCCESS)
 +                break;
 +        }
@@ -962,20 +965,20 @@ index 00000000..3f753f7f
 +    }
 +}
 +
-+static BOOL init_apc_obj( struct msync *apc_obj )
++[[nodiscard]] static bool init_apc_obj( struct msync *apc_obj )
 +{
-+    int idx = get_inproc_alert_fd();
++    auto idx = get_inproc_alert_fd();
 +    void *shm;
 +
-+    if (idx <= 0) return FALSE;
++    if (idx <= 0) return false;
 +    shm = msync_get_shm( (unsigned int)idx );
-+    if (!shm) return FALSE;
++    if (!shm) return false;
 +
 +    apc_obj->type    = MSYNC_MANUAL_SERVER;
 +    apc_obj->shm_idx = (unsigned int)idx;
 +    apc_obj->shm     = shm;
 +    apc_obj->access  = SYNCHRONIZE;
-+    return TRUE;
++    return true;
 +}
 +
 +NTSTATUS msync_wait_objects( DWORD count, const HANDLE *handles, BOOLEAN wait_any,
@@ -983,8 +986,8 @@ index 00000000..3f753f7f
 +{
 +    struct msync objs_storage[MAXIMUM_WAIT_OBJECTS + 1];
 +    struct msync *objs[MAXIMUM_WAIT_OBJECTS + 1];
-+    struct msync apc_obj = { 0 };
-+    int current_tid = (int)GetCurrentThreadId();
++    struct msync apc_obj = {};
++    auto current_tid = (int)GetCurrentThreadId();
 +    ULONGLONG end = 0;
 +    DWORD i;
 +    NTSTATUS ret;
@@ -999,7 +1002,7 @@ index 00000000..3f753f7f
 +    if (timeout)
 +    {
 +        if (timeout->QuadPart == TIMEOUT_INFINITE)
-+            timeout = NULL;
++            timeout = nullptr;
 +        else if (timeout->QuadPart > 0)
 +            end = (ULONGLONG)timeout->QuadPart;
 +        else
@@ -1039,7 +1042,7 @@ index 00000000..3f753f7f
 +        if (!timeout) TRACE( ", timeout = INFINITE.\n" );
 +        else
 +        {
-+            LONGLONG timeleft = update_timeout( end );
++            auto timeleft = update_timeout( end );
 +            TRACE( ", timeout = %ld.%07ld sec.\n",
 +                   (long)(timeleft / TICKSPERSEC), (long)(timeleft % TICKSPERSEC) );
 +        }
@@ -1087,14 +1090,14 @@ index 00000000..3f753f7f
 +    switch (sig_obj.type)
 +    {
 +    case MSYNC_SEMAPHORE:
-+        ret = msync_release_semaphore( signal, 1, NULL );
++        ret = msync_release_semaphore( signal, 1, nullptr );
 +        break;
 +    case MSYNC_AUTO_EVENT:
 +    case MSYNC_MANUAL_EVENT:
-+        ret = msync_set_event( signal, NULL );
++        ret = msync_set_event( signal, nullptr );
 +        break;
 +    case MSYNC_MUTEX:
-+        ret = msync_release_mutex( signal, NULL );
++        ret = msync_release_mutex( signal, nullptr );
 +        break;
 +    default:
 +        return STATUS_OBJECT_TYPE_MISMATCH;
@@ -1106,14 +1109,12 @@ index 00000000..3f753f7f
 +
 +#else /* !__APPLE__ */
 +
-+NTSTATUS msync_wait_objects( DWORD count, const HANDLE *handles, BOOLEAN wait_any,
-+                             BOOLEAN alertable, const LARGE_INTEGER *timeout )
++NTSTATUS msync_wait_objects( DWORD, const HANDLE *, BOOLEAN, BOOLEAN, const LARGE_INTEGER * )
 +{
 +    return STATUS_NOT_IMPLEMENTED;
 +}
 +
-+NTSTATUS msync_signal_and_wait( HANDLE signal, HANDLE wait, BOOLEAN alertable,
-+                                const LARGE_INTEGER *timeout )
++NTSTATUS msync_signal_and_wait( HANDLE, HANDLE, BOOLEAN, const LARGE_INTEGER * )
 +{
 +    return STATUS_NOT_IMPLEMENTED;
 +}
@@ -1164,7 +1165,7 @@ index 00000000..8917f307
 +
 +static void msync_sem_destructor( void *ptr )
 +{
-+    semaphore_t *sem = ptr;
++    auto sem = (semaphore_t *)ptr;
 +    if (sem)
 +    {
 +        if (*sem != MACH_PORT_NULL)
@@ -1181,19 +1182,19 @@ index 00000000..8917f307
 +
 +semaphore_t *msync_thread_semaphore(void)
 +{
-+    semaphore_t *sem = pthread_getspecific( msync_sem_key );
++    auto sem = (semaphore_t *)pthread_getspecific( msync_sem_key );
 +    if (!sem)
 +    {
 +        kern_return_t kr;
 +        sem = malloc( sizeof(*sem) );
-+        if (!sem) return NULL;
++        if (!sem) return nullptr;
 +        *sem = MACH_PORT_NULL;
 +        kr = semaphore_create( mach_task_self(), sem, SYNC_POLICY_FIFO, 0 );
 +        if (kr != KERN_SUCCESS)
 +        {
 +            ERR( "Cannot create thread semaphore: %#x %s\n", kr, mach_error_string( kr ) );
 +            free( sem );
-+            return NULL;
++            return nullptr;
 +        }
 +        pthread_setspecific( msync_sem_key, sem );
 +    }
@@ -1207,7 +1208,7 @@ index 00000000..8917f307
 +void *msync_get_shm( unsigned int idx )
 +{
 +    struct msync_shm_map_info info;
-+    void *ret = msync_shm_slot( &shm_map, idx, &info );
++    auto ret = msync_shm_slot( &shm_map, idx, &info );
 +
 +    if (info.mmap_failed)
 +        ERR( "Failed to map page %d (offset %#lx).\n", info.entry, info.entry * shm_map.pagesize );
@@ -1265,7 +1266,7 @@ index 00000000..8917f307
 +
 +#else /* !__APPLE__ */
 +
-+void *msync_get_shm( unsigned int idx ) { return NULL; }
++void *msync_get_shm( unsigned int ) { return nullptr; }
 +void msync_init(void) {}
 +
 +#endif /* __APPLE__ */
@@ -1274,7 +1275,7 @@ new file mode 100644
 index 00000000..584d0ac9
 --- /dev/null
 +++ b/dlls/ntdll/unix/msync_wait.c
-@@ -0,0 +1,390 @@
+@@ -0,0 +1,388 @@
 +/*
 + * mach semaphore-based synchronization objects (blocking wait primitives)
 + *
@@ -1356,8 +1357,8 @@ index 00000000..584d0ac9
 +static constexpr mach_msg_bits_t msgh_bits_complex_send = MACH_MSGH_BITS_SET(
 +    MACH_MSG_TYPE_COPY_SEND, 0, 0, MACH_MSGH_BITS_COMPLEX );
 +
-+static inline mach_msg_return_t server_register_wait( semaphore_t sem, unsigned int msgh_id,
-+                                                      struct msync **wait_objs, const int count )
++[[nodiscard]] static inline mach_msg_return_t server_register_wait( semaphore_t sem, unsigned int msgh_id,
++                                                                    struct msync **wait_objs, const int count )
 +{
 +    int i, is_mutex;
 +    mach_msg_return_t mr;
@@ -1443,13 +1444,13 @@ index 00000000..584d0ac9
 +{
 +    if (end)
 +    {
-+        LONGLONG left = update_timeout( *end );
++        auto left = update_timeout( *end );
 +        if (left > 0)
 +        {
-+            ULONGLONG usecs = (ULONGLONG)left / 10;
++            auto usecs = (ULONGLONG)left / 10;
 +            while (usecs > 0)
 +            {
-+                useconds_t slice = usecs > 1000000u ? 1000000u : (useconds_t)usecs;
++                useconds_t slice = usecs > 1'000'000u ? 1'000'000u : (useconds_t)usecs;
 +                usleep( slice );
 +                left = update_timeout( *end );
 +                if (left <= 0) break;
@@ -1462,31 +1463,31 @@ index 00000000..584d0ac9
 +    return STATUS_PENDING;
 +}
 +
-+static inline int is_destroyed( struct msync **objs, int count )
++[[nodiscard]] static inline bool is_destroyed( struct msync **objs, int count )
 +{
 +    int i;
 +
 +    for (i = 0; i < count; i++)
 +        if (__atomic_load_n( msync_alive( objs[i] ), __ATOMIC_RELAXED ))
-+            return 0;
++            return false;
 +
-+    return 1;
++    return true;
 +}
 +
 +NTSTATUS msync_run_apcs( BOOLEAN alertable )
 +{
-+    static const LARGE_INTEGER zero = {0};
-+    NTSTATUS ret = server_wait( NULL, 0,
-+                                SELECT_INTERRUPTIBLE | (alertable ? SELECT_ALERTABLE : 0), &zero );
++    static constexpr LARGE_INTEGER zero = {};
++    auto ret = server_wait( nullptr, 0,
++                            SELECT_INTERRUPTIBLE | (alertable ? SELECT_ALERTABLE : 0), &zero );
 +
 +    if (alertable && ret == STATUS_TIMEOUT) ret = STATUS_USER_APC;
 +    return ret;
 +}
 +
-+static inline NTSTATUS msync_wait_single( struct msync *wait_obj, ULONGLONG *end, int tid )
++[[nodiscard]] static inline NTSTATUS msync_wait_single( struct msync *wait_obj, ULONGLONG *end, int tid )
 +{
 +    int ret, val;
-+    void *addr = wait_obj->shm;
++    auto addr = wait_obj->shm;
 +    ULONGLONG ns_timeleft = 0;
 +
 +    do
@@ -1498,13 +1499,11 @@ index 00000000..584d0ac9
 +
 +        if (end)
 +        {
-+            LONGLONG left = update_timeout( *end );
++            auto left = update_timeout( *end );
 +            if (left <= 0) return STATUS_TIMEOUT;
 +            /* Clamp far-future deadlines before *100 to prevent ULONGLONG overflow. */
-+            if ((ULONGLONG)left > ULLONG_MAX / 100)
++            if (ckd_mul( &ns_timeleft, (ULONGLONG)left, 100ULL ))
 +                ns_timeleft = 0; /* treat >584y deadline as unbounded slice */
-+            else
-+                ns_timeleft = (ULONGLONG)left * 100;
 +        }
 +        ret = __ulock_wait2( UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, addr, val, ns_timeleft, 0 );
 +        if (ret == -EINTR) msync_run_apcs( FALSE );
@@ -1519,7 +1518,7 @@ index 00000000..584d0ac9
 +    return STATUS_SUCCESS;
 +}
 +
-+static inline int resize_wait_objs( struct msync **wait_objs, struct msync **objs, int count )
++[[nodiscard]] static inline int resize_wait_objs( struct msync **wait_objs, struct msync **objs, int count )
 +{
 +    int read_index, write_index = 0;
 +
@@ -1535,14 +1534,14 @@ index 00000000..584d0ac9
 +    return write_index;
 +}
 +
-+static inline int check_shm_contention( struct msync **wait_objs, int count, int tid )
++[[nodiscard]] static inline bool check_shm_contention( struct msync **wait_objs, int count, int tid )
 +{
 +    int i;
 +
 +    for (i = 0; i < count; i++)
-+        if (msync_ready( wait_objs[i], tid )) return 1;
++        if (msync_ready( wait_objs[i], tid )) return true;
 +
-+    return 0;
++    return false;
 +}
 +
 +NTSTATUS msync_wait_multiple( struct msync **wait_objs, int count, ULONGLONG *end, int tid )
@@ -1565,7 +1564,7 @@ index 00000000..584d0ac9
 +    if (!sem) return STATUS_PENDING;
 +
 +    {
-+        static const mach_timespec_t zero_ts = { 0, 0 };
++        static constexpr mach_timespec_t zero_ts = {};
 +        while (semaphore_timedwait( *sem, zero_ts ) == KERN_SUCCESS) {}
 +    }
 +
@@ -1660,9 +1659,9 @@ index 00000000..584d0ac9
 +
 +#else /* !__APPLE__ */
 +
-+NTSTATUS msync_run_apcs( BOOLEAN alertable ) { return STATUS_NOT_IMPLEMENTED; }
-+NTSTATUS msync_wait_multiple( struct msync **wait_objs, int count, ULONGLONG *end, int tid ) { return STATUS_NOT_IMPLEMENTED; }
-+NTSTATUS msync_do_single_wait( struct msync *obj, struct msync *apc_obj, ULONGLONG *end, BOOLEAN alertable, int tid ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_run_apcs( BOOLEAN ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_wait_multiple( struct msync **, int, ULONGLONG *, int ) { return STATUS_NOT_IMPLEMENTED; }
++NTSTATUS msync_do_single_wait( struct msync *, struct msync *, ULONGLONG *, BOOLEAN, int ) { return STATUS_NOT_IMPLEMENTED; }
 +
 +#endif /* __APPLE__ */
 diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
@@ -1846,7 +1845,7 @@ new file mode 100644
 index 00000000..235a3b89
 --- /dev/null
 +++ b/include/wine/msync_abi.h
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,200 @@
 +/*
 + * msync definitions shared by the ntdll and wineserver halves
 + *
@@ -1882,6 +1881,7 @@ index 00000000..235a3b89
 + * and waiter wake protocol.
 + */
 +
++#include <stdckdint.h>
 +#include <stdint.h>
 +#include <stdlib.h>
 +#include <string.h>
@@ -1895,7 +1895,7 @@ index 00000000..235a3b89
 +
 +/* Matches FSYNC_* values in server/protocol.def so get_inproc_sync_fd's
 + * reply->type carries the exact type without changing server_protocol.h. */
-+enum msync_type
++enum msync_type : uint32_t
 +{
 +    MSYNC_SEMAPHORE     = 1,
 +    MSYNC_AUTO_EVENT    = 2,
@@ -1907,6 +1907,7 @@ index 00000000..235a3b89
 +
 +/* "/wine-" + up to 16 hex digits of inode + "-msync" + NUL, exactly. */
 +static constexpr size_t MSYNC_SHM_NAME_LEN = 29;
++static_assert( MSYNC_SHM_NAME_LEN == sizeof("/wine-0123456789abcdef-msync") );
 +
 +static inline void msync_shm_name( char *name, unsigned long long ino )
 +{
@@ -1918,7 +1919,7 @@ index 00000000..235a3b89
 +}
 +
 +/* Mach bootstrap service name (no leading slash). */
-+static inline const char *msync_bootstrap_name( const char *shm_name )
++[[nodiscard]] static inline const char *msync_bootstrap_name( const char *shm_name )
 +{
 +    return shm_name + 1;
 +}
@@ -1928,16 +1929,18 @@ index 00000000..235a3b89
 + * needs only 1024 page-table pointers (8 KiB) on 16 KiB Apple Silicon pages
 + * (or 4096 pointers = 32 KiB on 4 KiB pages). Pre-allocating the pointer table
 + * completely eliminates realloc() races between threads. */
-+static constexpr unsigned int MSYNC_MAX_INDEX     = 0x100000u;
++static constexpr unsigned int MSYNC_MAX_INDEX     = 0x10'0000u;
 +static constexpr unsigned int MSYNC_SHM_SLOT_SIZE = 16u;
++static_assert( MSYNC_SHM_SLOT_SIZE == 4 * sizeof(int) );
++static_assert( MSYNC_MAX_INDEX <= (1u << 24) );
 +
 +/* One 16-byte slot per object:
 + *   [0..1] type-specific payload; word [0] is always the readiness word
 + *          (__ulock_wait2 parks on it, mach_message_pump re-checks it).
 + *   [2]    alive flag (1 = live, 0 = free/destroyed).
 + *   [3]    registered multi-waiter count on the server's mach message pump. */
-+static inline int *msync_shm_alive( void *shm )    { return (int *)shm + 2; }
-+static inline int *msync_shm_regcount( void *shm ) { return (int *)shm + 3; }
++[[nodiscard]] static inline int *msync_shm_alive( void *shm )    { return (int *)shm + 2; }
++[[nodiscard]] static inline int *msync_shm_regcount( void *shm ) { return (int *)shm + 3; }
 +
 +struct msync_shm_map
 +{
@@ -1951,46 +1954,55 @@ index 00000000..235a3b89
 +{
 +    int   entry;
 +    void *mapped;
-+    int   mmap_failed;
++    bool  mmap_failed;
 +};
 +
-+static inline int msync_shm_map_init( struct msync_shm_map *map, int fd, long pagesize )
++[[nodiscard]] static inline bool msync_shm_map_init( struct msync_shm_map *map, int fd, long pagesize )
 +{
-+    size_t total_bytes = (size_t)MSYNC_MAX_INDEX * MSYNC_SHM_SLOT_SIZE;
-+    int num_pages = (int)((total_bytes + (size_t)pagesize - 1) / (size_t)pagesize);
++    size_t total_bytes = 0, padded_bytes = 0;
++    int num_pages;
++
++    if (pagesize <= 0) return false;
++    if (ckd_mul( &total_bytes, (size_t)MSYNC_MAX_INDEX, (size_t)MSYNC_SHM_SLOT_SIZE )) return false;
++    if (ckd_add( &padded_bytes, total_bytes, (size_t)pagesize - 1 )) return false;
++    num_pages = (int)(padded_bytes / (size_t)pagesize);
 +
 +    map->fd = fd;
 +    map->pagesize = pagesize;
 +    map->addrs_size = num_pages;
 +    map->addrs = calloc( (size_t)num_pages, sizeof(map->addrs[0]) );
-+    return map->addrs != NULL;
++    return map->addrs != nullptr;
 +}
 +
 +/* Lock-free, thread-safe page lookup & lazy mmap. Never reallocates map->addrs. */
-+static inline void *msync_shm_slot( struct msync_shm_map *map, unsigned int idx,
-+                                    struct msync_shm_map_info *info )
++[[nodiscard]] static inline void *msync_shm_slot( struct msync_shm_map *map, unsigned int idx,
++                                                  struct msync_shm_map_info *info )
 +{
-+    int entry  = (int)(((size_t)idx * MSYNC_SHM_SLOT_SIZE) / (size_t)map->pagesize);
-+    int offset = (int)(((size_t)idx * MSYNC_SHM_SLOT_SIZE) % (size_t)map->pagesize);
++    size_t byte_off = 0;
++    int entry, offset;
 +    void *page;
 +
 +    *info = (struct msync_shm_map_info){};
++    if (map->pagesize <= 0 || ckd_mul( &byte_off, (size_t)idx, (size_t)MSYNC_SHM_SLOT_SIZE ))
++        return nullptr;
++    entry  = (int)(byte_off / (size_t)map->pagesize);
++    offset = (int)(byte_off % (size_t)map->pagesize);
 +    info->entry = entry;
 +
 +    if (entry < 0 || entry >= map->addrs_size)
-+        return NULL;
++        return nullptr;
 +
 +    page = __atomic_load_n( &map->addrs[entry], __ATOMIC_ACQUIRE );
 +    if (!page)
 +    {
-+        void *addr = mmap( NULL, (size_t)map->pagesize, PROT_READ | PROT_WRITE, MAP_SHARED,
-+                           map->fd, (off_t)entry * map->pagesize );
-+        void *expected = NULL;
++        auto addr = mmap( nullptr, (size_t)map->pagesize, PROT_READ | PROT_WRITE, MAP_SHARED,
++                          map->fd, (off_t)entry * map->pagesize );
++        void *expected = nullptr;
 +
 +        if (addr == MAP_FAILED)
 +        {
-+            info->mmap_failed = 1;
-+            return NULL;
++            info->mmap_failed = true;
++            return nullptr;
 +        }
 +
 +        if (__atomic_compare_exchange_n( &map->addrs[entry], &expected, addr, 0,
@@ -2011,24 +2023,24 @@ index 00000000..235a3b89
 +
 +#ifdef __APPLE__
 +
-+#define UL_COMPARE_AND_WAIT_SHARED  0x3
-+#define ULF_WAKE_ALL                0x00000100
++static constexpr uint32_t UL_COMPARE_AND_WAIT_SHARED = 0x3u;
++static constexpr uint32_t ULF_WAKE_ALL               = 0x0000'0100u;
 +
 +extern int __ulock_wake( uint32_t operation, void *addr, uint64_t wake_value );
 +
-+static inline int msync_signal_wake( mach_msg_header_t *header, unsigned int shm_idx,
-+                                     void *shm, mach_port_t port )
++[[nodiscard]] static inline bool msync_signal_wake( mach_msg_header_t *header, unsigned int shm_idx,
++                                                    void *shm, mach_port_t port )
 +{
 +    __ulock_wake( UL_COMPARE_AND_WAIT_SHARED | ULF_WAKE_ALL, shm, 0 );
 +
 +    if (!__atomic_load_n( msync_shm_regcount( shm ), __ATOMIC_ACQUIRE ))
-+        return 0;
++        return false;
 +
 +    header->msgh_bits = MACH_MSGH_BITS_REMOTE( MACH_MSG_TYPE_COPY_SEND );
 +    header->msgh_id = shm_idx;
 +    header->msgh_size = sizeof(*header);
 +    header->msgh_remote_port = port;
-+    return 1;
++    return true;
 +}
 +
 +#endif /* __APPLE__ */
@@ -2333,6 +2345,7 @@ index 00000000..6e62de37
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <limits.h>
++#include <stddef.h>
 +#include <stdio.h>
 +#include <stdarg.h>
 +#include <sys/mman.h>
@@ -2369,7 +2382,7 @@ index 00000000..6e62de37
 +
 +static constexpr unsigned int MAX_INDEX = MSYNC_MAX_INDEX;
 +
-+static int is_msync_initialized;
++static bool is_msync_initialized;
 +
 +int do_msync(void)
 +{
@@ -2377,7 +2390,7 @@ index 00000000..6e62de37
 +    static int cached = -1;
 +    if (cached == -1)
 +    {
-+        const char *env = getenv( "WINEMSYNC" );
++        auto env = getenv( "WINEMSYNC" );
 +        cached = env ? atoi( env ) : 1;
 +    }
 +    return cached;
@@ -2388,7 +2401,7 @@ index 00000000..6e62de37
 +
 +int msync_is_ready(void)
 +{
-+    return is_msync_initialized;
++    return is_msync_initialized ? 1 : 0;
 +}
 +
 +#ifdef __APPLE__
@@ -2402,9 +2415,8 @@ index 00000000..6e62de37
 +
 +static inline mach_msg_return_t mach_msg2( mach_msg_header_t *data, uint64_t option64,
 +    mach_msg_size_t send_size, mach_msg_size_t rcv_size, mach_port_t rcv_name, uint64_t timeout,
-+    uint32_t priority )
++    uint32_t )
 +{
-+    (void)priority;
 +    return mach_msg( data, (mach_msg_option_t)option64, send_size, rcv_size,
 +                     rcv_name, (mach_msg_timeout_t)timeout, MACH_PORT_NULL );
 +}
@@ -2417,7 +2429,7 @@ index 00000000..6e62de37
 +{
 +    semaphore_t sem;
 +    unsigned int refcount;
-+    int signaled;
++    bool signaled;
 +    int tid;
 +    struct sem_node *nodes_head;
 +    struct wait_group *active_prev;
@@ -2435,8 +2447,8 @@ index 00000000..6e62de37
 +    int tid;
 +};
 +
-+#define MAX_POOL_NODES  16384
-+#define MAX_POOL_GROUPS 4096
++static constexpr unsigned int MAX_POOL_NODES  = 16'384u;
++static constexpr unsigned int MAX_POOL_GROUPS =  4'096u;
 +
 +struct node_memory_pool
 +{
@@ -2470,7 +2482,7 @@ index 00000000..6e62de37
 +        pool->free_groups[i] = &pool->groups[i];
 +}
 +
-+static inline struct sem_node *pool_alloc(void)
++[[nodiscard]] static inline struct sem_node *pool_alloc(void)
 +{
 +    if (pool->count == 0)
 +        return malloc( sizeof(struct sem_node) );
@@ -2487,7 +2499,7 @@ index 00000000..6e62de37
 +    pool->free_nodes[pool->count++] = node;
 +}
 +
-+static inline struct wait_group *group_pool_alloc(void)
++[[nodiscard]] static inline struct wait_group *group_pool_alloc(void)
 +{
 +    if (pool->group_count == 0)
 +        return malloc( sizeof(struct wait_group) );
@@ -2506,7 +2518,7 @@ index 00000000..6e62de37
 +
 +static inline void active_group_add( struct wait_group *group )
 +{
-+    group->active_prev = NULL;
++    group->active_prev = nullptr;
 +    group->active_next = active_groups_head;
 +    if (active_groups_head)
 +        active_groups_head->active_prev = group;
@@ -2521,15 +2533,15 @@ index 00000000..6e62de37
 +        active_groups_head = group->active_next;
 +    if (group->active_next)
 +        group->active_next->active_prev = group->active_prev;
-+    group->active_prev = NULL;
-+    group->active_next = NULL;
++    group->active_prev = nullptr;
++    group->active_next = nullptr;
 +}
 +
 +static inline void wait_group_signal( struct wait_group *group )
 +{
 +    if (!group->signaled)
 +    {
-+        group->signaled = 1;
++        group->signaled = true;
 +        semaphore_signal( group->sem );
 +    }
 +}
@@ -2551,7 +2563,7 @@ index 00000000..6e62de37
 +
 +static struct sem_list mach_semaphore_map[MAX_INDEX];
 +
-+static inline int valid_shm_idx( unsigned int idx )
++[[nodiscard]] static inline bool valid_shm_idx( unsigned int idx )
 +{
 +    return idx && idx < MAX_INDEX;
 +}
@@ -2569,13 +2581,13 @@ index 00000000..6e62de37
 +    new_node->shm_idx = shm_idx;
 +    new_node->tid = tid;
 +
-+    new_node->prev = NULL;
++    new_node->prev = nullptr;
 +    new_node->next = list->head;
 +    if (list->head)
 +        list->head->prev = new_node;
 +    list->head = new_node;
 +
-+    new_node->group_prev = NULL;
++    new_node->group_prev = nullptr;
 +    new_node->group_next = group->nodes_head;
 +    if (group->nodes_head)
 +        group->nodes_head->group_prev = new_node;
@@ -2584,8 +2596,8 @@ index 00000000..6e62de37
 +
 +static inline void unlink_sem_node( struct sem_node *node )
 +{
-+    struct sem_list *list = mach_semaphore_map + node->shm_idx;
-+    struct wait_group *group = node->group;
++    auto list = mach_semaphore_map + node->shm_idx;
++    auto group = node->group;
 +
 +    if (node->prev)
 +        node->prev->next = node->next;
@@ -2612,7 +2624,7 @@ index 00000000..6e62de37
 +    if (!valid_shm_idx( shm_idx )) return;
 +
 +    current = mach_semaphore_map[shm_idx].head;
-+    while (current != NULL)
++    while (current != nullptr)
 +    {
 +        next = current->next;
 +        if (current->tid == tid)
@@ -2621,14 +2633,14 @@ index 00000000..6e62de37
 +    }
 +}
 +
-+static void *get_shm( unsigned int idx );
++[[nodiscard]] static void *get_shm( unsigned int idx );
 +
-+static inline int *msync_alive( void *shm )    { return msync_shm_alive( shm ); }
-+static inline int *msync_regcount( void *shm ) { return msync_shm_regcount( shm ); }
++[[nodiscard]] static inline int *msync_alive( void *shm )    { return msync_shm_alive( shm ); }
++[[nodiscard]] static inline int *msync_regcount( void *shm ) { return msync_shm_regcount( shm ); }
 +
-+static inline void *get_valid_shm( unsigned int idx )
++[[nodiscard]] static inline void *get_valid_shm( unsigned int idx )
 +{
-+    return valid_shm_idx( idx ) ? get_shm( idx ) : NULL;
++    return valid_shm_idx( idx ) ? get_shm( idx ) : nullptr;
 +}
 +
 +static inline void drop_regcount( int *shm )
@@ -2654,12 +2666,12 @@ index 00000000..6e62de37
 +
 +    while (group)
 +    {
-+        struct wait_group *next_group = group->active_next;
++        auto next_group = group->active_next;
 +        if (group->tid == tid)
 +        {
 +            while (group->nodes_head)
 +            {
-+                struct sem_node *node = group->nodes_head;
++                auto node = group->nodes_head;
 +                drop_regcount( (int *)get_valid_shm( node->shm_idx ) );
 +                unlink_sem_node( node );
 +            }
@@ -2682,7 +2694,7 @@ index 00000000..6e62de37
 +    /* Drain the waiter list and zero regcount BEFORE publishing alive = 0 so
 +     * msync_alloc_shm() wrapping around to this slot can never race with our
 +     * cleanup or observe a non-NULL mach_semaphore_map[shm_idx].head. */
-+    while ((current = list->head) != NULL)
++    while ((current = list->head) != nullptr)
 +    {
 +        wait_group_signal( current->group );
 +        unlink_sem_node( current );
@@ -2704,19 +2716,19 @@ index 00000000..6e62de37
 +    if (!valid_shm_idx( shm_idx )) return;
 +
 +    list = mach_semaphore_map + shm_idx;
-+    while ((current = list->head) != NULL)
++    while ((current = list->head) != nullptr)
 +    {
 +        wait_group_signal( current->group );
 +        unlink_sem_node( current );
 +    }
 +}
 +
-+#define MSYNC_MSG_DESTROY_FLAG     (1u << 28)
-+#define MSYNC_MSG_CLEANUP_TID_FLAG (1u << 29)
++static constexpr unsigned int MSYNC_MSG_DESTROY_FLAG     = 1u << 28;
++static constexpr unsigned int MSYNC_MSG_CLEANUP_TID_FLAG = 1u << 29;
 +
 +static inline mach_msg_return_t destroy_all( unsigned int shm_idx )
 +{
-+    mach_msg_header_t send_header = { 0 };
++    mach_msg_header_t send_header = {};
 +    send_header.msgh_bits = MACH_MSGH_BITS_REMOTE( MACH_MSG_TYPE_COPY_SEND );
 +    send_header.msgh_id = shm_idx | MSYNC_MSG_DESTROY_FLAG;
 +    send_header.msgh_size = sizeof(send_header);
@@ -2728,7 +2740,7 @@ index 00000000..6e62de37
 +
 +static inline mach_msg_return_t signal_all( unsigned int shm_idx, int *shm )
 +{
-+    mach_msg_header_t send_header = { 0 };
++    mach_msg_header_t send_header = {};
 +
 +    if (!msync_signal_wake( &send_header, shm_idx, shm, receive_port ))
 +        return MACH_MSG_SUCCESS;
@@ -2739,9 +2751,9 @@ index 00000000..6e62de37
 +
 +void msync_cleanup_thread( thread_id_t tid )
 +{
-+    mach_msg_header_t send_header = { 0 };
++    mach_msg_header_t send_header = {};
 +
-+    if (!is_msync_initialized || !tid || (tid & ~0x0fffffffu)) return;
++    if (!is_msync_initialized || !tid || (tid & ~0x0fff'ffffu)) return;
 +
 +    send_header.msgh_bits = MACH_MSGH_BITS_REMOTE( MACH_MSG_TYPE_COPY_SEND );
 +    send_header.msgh_id = (unsigned int)tid | MSYNC_MSG_CLEANUP_TID_FLAG;
@@ -2768,7 +2780,7 @@ index 00000000..6e62de37
 +    mach_msg_trailer_t trailer;
 +} mach_unregister_message_t;
 +
-+static inline mach_msg_return_t receive_mach_msg( mach_register_message_t *buffer )
++[[nodiscard]] static inline mach_msg_return_t receive_mach_msg( mach_register_message_t *buffer )
 +{
 +    return mach_msg2( (mach_msg_header_t *)buffer, MACH_RCV_MSG, 0,
 +                      sizeof(*buffer), receive_port, MACH_MSG_TIMEOUT_NONE, 0 );
@@ -2782,24 +2794,24 @@ index 00000000..6e62de37
 +
 +static inline unsigned int take_flag_bit28( unsigned int *value )
 +{
-+    unsigned int flag = (*value >> 28) & 1;
-+    *value &= ~(1 << 28);
++    auto flag = (*value >> 28) & 1u;
++    *value &= ~(1u << 28);
 +    return flag;
 +}
 +
-+static void *mach_message_pump( void *args )
++static void *mach_message_pump( void * )
 +{
 +    int i, val;
 +    unsigned int tid, count, is_mutex;
 +    int *addr;
 +    mach_msg_return_t mr;
 +    semaphore_t sem;
-+    mach_register_message_t receive_message = { 0 };
++    mach_register_message_t receive_message = {};
 +    mach_unregister_message_t *mach_unregister_message;
 +    sigset_t set;
 +
 +    sigfillset( &set );
-+    pthread_sigmask( SIG_BLOCK, &set, NULL );
++    pthread_sigmask( SIG_BLOCK, &set, nullptr );
 +
 +    for (;;)
 +    {
@@ -2812,7 +2824,7 @@ index 00000000..6e62de37
 +
 +        if (receive_message.header.msgh_size == sizeof(mach_msg_header_t))
 +        {
-+            unsigned int id = receive_message.header.msgh_id;
++            auto id = receive_message.header.msgh_id;
 +
 +            if (id & MSYNC_MSG_CLEANUP_TID_FLAG)
 +                cleanup_tid_internal( (int)(id & ~MSYNC_MSG_CLEANUP_TID_FLAG) );
@@ -2842,19 +2854,19 @@ index 00000000..6e62de37
 +
 +        sem = receive_message.descriptor.name;
 +        {
-+            int wake = 0;
++            bool wake = false;
 +            unsigned int indices[MAXIMUM_WAIT_OBJECTS + 1];
 +
 +            for (i = 0; i < (int)count; i++)
 +            {
-+                unsigned int idx = receive_message.shm_idx[i];
++                auto idx = receive_message.shm_idx[i];
 +
 +                is_mutex = take_flag_bit28( &idx );
 +                indices[i] = idx;
 +
 +                if (!(addr = (int *)get_valid_shm( idx )))
 +                {
-+                    wake = 1;
++                    wake = true;
 +                    break;
 +                }
 +                val = __atomic_load_n( addr, __ATOMIC_SEQ_CST );
@@ -2862,7 +2874,7 @@ index 00000000..6e62de37
 +                    (!is_mutex && val != 0) ||
 +                    !__atomic_load_n( msync_alive( addr ), __ATOMIC_SEQ_CST ))
 +                {
-+                    wake = 1;
++                    wake = true;
 +                    break;
 +                }
 +            }
@@ -2875,12 +2887,12 @@ index 00000000..6e62de37
 +            }
 +
 +            {
-+                struct wait_group *group = group_pool_alloc();
++                auto group = group_pool_alloc();
 +                group->sem = sem;
 +                group->refcount = count;
-+                group->signaled = 0;
++                group->signaled = false;
 +                group->tid = (int)tid;
-+                group->nodes_head = NULL;
++                group->nodes_head = nullptr;
 +                active_group_add( group );
 +
 +                for (i = 0; i < (int)count; i++)
@@ -2889,7 +2901,7 @@ index 00000000..6e62de37
 +        }
 +    }
 +
-+    return NULL;
++    unreachable();
 +}
 +
 +static char shm_name[MSYNC_SHM_NAME_LEN];
@@ -3020,7 +3032,7 @@ index 00000000..6e62de37
 +
 +    pool_init();
 +
-+    if (pthread_create( &message_thread, NULL, mach_message_pump, NULL ))
++    if (pthread_create( &message_thread, nullptr, mach_message_pump, nullptr ))
 +    {
 +        perror( "pthread_create" );
 +        fatal_error( "could not create mach message pump thread\n" );
@@ -3029,7 +3041,7 @@ index 00000000..6e62de37
 +    set_thread_policy_qos( pthread_mach_thread_np( message_thread ) );
 +
 +    fprintf( stderr, "msync: bootstrapped mach port on %s.\n", msync_bootstrap_name( shm_name ) );
-+    is_msync_initialized = 1;
++    is_msync_initialized = true;
 +    fprintf( stderr, "msync: up and running.\n" );
 +
 +    atexit( cleanup );
@@ -3038,7 +3050,7 @@ index 00000000..6e62de37
 +static void *get_shm( unsigned int idx )
 +{
 +    struct msync_shm_map_info info;
-+    void *ret = msync_shm_slot( &shm_map, idx, &info );
++    auto ret = msync_shm_slot( &shm_map, idx, &info );
 +
 +    if (info.mmap_failed)
 +    {
@@ -3077,7 +3089,7 @@ index 00000000..6e62de37
 +            fatal_error( "too many msync objects\n" );
 +    }
 +
-+    assert( mach_semaphore_map[shm_idx].head == NULL );
++    assert( mach_semaphore_map[shm_idx].head == nullptr );
 +    shm_idx_counter = (shm_idx + 1) % MAX_INDEX;
 +
 +    /* Initialize payload and regcount BEFORE publishing alive = 1. */
@@ -3094,16 +3106,16 @@ index 00000000..6e62de37
 +    int signaled;
 +    int unused;
 +};
-+C_ASSERT( sizeof(struct msync_event) == 8 );
-+C_ASSERT( offsetof(struct msync_event, signaled) == 0 );
++static_assert( sizeof(struct msync_event) == 8 );
++static_assert( offsetof(struct msync_event, signaled) == 0 );
 +
 +struct msync_mutex
 +{
 +    int tid;
 +    int count;
 +};
-+C_ASSERT( sizeof(struct msync_mutex) == 8 );
-+C_ASSERT( offsetof(struct msync_mutex, tid) == 0 );
++static_assert( sizeof(struct msync_mutex) == 8 );
++static_assert( offsetof(struct msync_mutex, tid) == 0 );
 +
 +void msync_signal_all( unsigned int shm_idx )
 +{
@@ -3209,14 +3221,14 @@ index 00000000..6e62de37
 +#else /* !__APPLE__ */
 +
 +void msync_init(void) {}
-+unsigned int msync_alloc_shm( int low, int high ) { return 0; }
-+void msync_signal_all( unsigned int shm_idx ) {}
-+void msync_clear_shm( unsigned int shm_idx ) {}
-+void msync_destroy_semaphore( unsigned int shm_idx ) {}
-+void msync_destroy_mutex( unsigned int shm_idx ) {}
-+void msync_abandon_mutex( unsigned int shm_idx, thread_id_t tid ) {}
-+void msync_abandon_retained_mutexes( thread_id_t tid ) {}
-+void msync_cleanup_thread( thread_id_t tid ) {}
++unsigned int msync_alloc_shm( int, int ) { return 0; }
++void msync_signal_all( unsigned int ) {}
++void msync_clear_shm( unsigned int ) {}
++void msync_destroy_semaphore( unsigned int ) {}
++void msync_destroy_mutex( unsigned int ) {}
++void msync_abandon_mutex( unsigned int, thread_id_t ) {}
++void msync_abandon_retained_mutexes( thread_id_t ) {}
++void msync_cleanup_thread( thread_id_t ) {}
 +
 +#endif /* __APPLE__ */
 diff --git a/server/msync.h b/server/msync.h
@@ -3249,7 +3261,7 @@ index 00000000..8dff53fe
 +extern int do_msync(void);
 +extern int msync_is_ready(void);
 +extern void msync_init(void);
-+extern unsigned int msync_alloc_shm( int low, int high );
++[[nodiscard]] extern unsigned int msync_alloc_shm( int low, int high );
 +extern void msync_signal_all( unsigned int shm_idx );
 +extern void msync_clear_shm( unsigned int shm_idx );
 +extern void msync_destroy_semaphore( unsigned int shm_idx );

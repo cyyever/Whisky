@@ -73,7 +73,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
     }
 
-    int is_unity = 0, is_muted = 0;
+    bool is_unity = false, is_muted = false;
     ca_compute_channel_gains(nch, master, session_vols, stream_vols, gains, &is_unity, &is_muted);
 
     size_t sample_bytes = format_sample_bytes(fmt);

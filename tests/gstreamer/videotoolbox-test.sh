@@ -39,16 +39,16 @@ else
     VT_LSAN_OPTS=""
 fi
 VT_UBSAN_OPTS="print_stacktrace=1:halt_on_error=1"
-"$HOST_CC" -arch x86_64 -isysroot "$SDK" -O1 -g -fno-omit-frame-pointer \
+"$HOST_CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -O1 -g -fno-omit-frame-pointer -ftrivial-auto-var-init=zero \
     -fsanitize=address,undefined,nullability,local-bounds,float-divide-by-zero -fno-sanitize-recover=all \
     -framework Cocoa @"$run_dir/flags.rsp" \
     "$PROJECT_DIR/tests/gstreamer/videotoolbox-test.m" -o "$run_dir/probe"
-"$HOST_CC" -arch x86_64 -isysroot "$SDK" -O1 -g -fno-omit-frame-pointer \
+"$HOST_CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -O1 -g -fno-omit-frame-pointer -ftrivial-auto-var-init=zero \
     -fsanitize=thread \
     -framework Cocoa @"$run_dir/flags.rsp" \
     "$PROJECT_DIR/tests/gstreamer/videotoolbox-test.m" -o "$run_dir/probe-tsan"
 if [ -x /opt/homebrew/opt/llvm/bin/clang ]; then
-    "$HOST_CC" -arch x86_64 -isysroot "$SDK" -O1 -g -fno-omit-frame-pointer \
+    "$HOST_CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -O1 -g -fno-omit-frame-pointer -ftrivial-auto-var-init=zero \
         -fsanitize=type \
         -framework Cocoa @"$run_dir/flags.rsp" \
         "$PROJECT_DIR/tests/gstreamer/videotoolbox-test.m" -o "$run_dir/probe-tysan"
@@ -77,7 +77,8 @@ if [ -x "$run_dir/probe-tysan" ]; then
 fi
 MTC_DYLIB="/Applications/Xcode.app/Contents/Developer/usr/lib/libMainThreadChecker.dylib"
 if [ -f "$MTC_DYLIB" ]; then
-    xcrun clang -arch x86_64 -O1 -g -framework Cocoa @"$run_dir/flags.rsp" \
+    "$HOST_CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -O1 -g -ftrivial-auto-var-init=zero \
+        -framework Cocoa @"$run_dir/flags.rsp" \
         "$PROJECT_DIR/tests/gstreamer/videotoolbox-test.m" -o "$run_dir/probe-mtc"
     echo "=== hardware (macOS MainThreadChecker + MallocScribble + NSZombie): twelve frames ==="
     DYLD_INSERT_LIBRARIES="$MTC_DYLIB" MTC_CRASH_ON_REPORT=1 \

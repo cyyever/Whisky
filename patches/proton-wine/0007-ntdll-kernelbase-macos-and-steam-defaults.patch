@@ -186,7 +186,7 @@ index ef1ab960..031e718d 100644
      struct object_attributes *objattr;
      data_size_t attr_len;
 -    char *winedebug = NULL;
-+    struct child_unix_env unix_env = { 0 };
++    struct child_unix_env unix_env = {};
      char *unix_name = NULL;
      struct startup_info_data *startup_info = NULL;
      ULONG startup_info_size, env_size;

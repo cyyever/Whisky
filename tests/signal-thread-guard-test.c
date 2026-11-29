@@ -21,10 +21,9 @@ static LONG CALLBACK recover_fault(EXCEPTION_POINTERS *exception)
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
-static DWORD WINAPI fault_and_recover(void *unused)
+static DWORD WINAPI fault_and_recover(void *)
 {
     DWORD previous;
-    (void)unused;
     if (!VirtualProtect(page, 4096, PAGE_NOACCESS, &previous)) return 1;
     *(volatile int *)page = 42;
     return *(volatile int *)page != 42;

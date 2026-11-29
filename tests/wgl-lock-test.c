@@ -18,9 +18,8 @@ static volatile LONG stage;
 static HANDLE finished;
 static DWORD fault;
 
-static DWORD WINAPI watchdog(void *unused)
+static DWORD WINAPI watchdog(void *)
 {
-    (void)unused;
     if (WaitForSingleObject(finished, 15000) == WAIT_TIMEOUT)
     {
         fprintf(stderr, "FAIL: WGL stalled at stage %ld; prior exception %#lx\n", stage, fault);

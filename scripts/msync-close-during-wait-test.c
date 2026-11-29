@@ -34,8 +34,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define WAIT_TIMEOUT_MS   3000u   /* waiter's finite timeout */
-#define CLOSE_AFTER_MS     400u   /* main sleeps this long, then closes handle */
+static constexpr DWORD WAIT_TIMEOUT_MS = 3'000u;  /* waiter's finite timeout */
+static constexpr DWORD CLOSE_AFTER_MS  =   400u;  /* main sleeps this long, then closes handle */
 
 static const char *decode_wait(DWORD r)
 {
@@ -69,9 +69,8 @@ static DWORD WINAPI waiter_thread(void *param)
 
 static volatile LONG churn_stop = 0;
 
-static DWORD WINAPI churn_thread(void *param)
+static DWORD WINAPI churn_thread(void *)
 {
-    (void)param;
     /* Rapidly create + close anonymous auto-reset events to churn the server's
      * shm_idx allocator, trying to force reuse of a just-freed slot. */
     while (!churn_stop)
@@ -130,8 +129,8 @@ int main(int argc, char **argv)
     env = getenv("MSYNC_CHURN");
     if (env && env[0] == '1') churn = 1;
 
-    printf("=== msync close-during-wait probe (iters=%d churn=%d timeout=%ums close@%ums) ===\n",
-           iters, churn, WAIT_TIMEOUT_MS, CLOSE_AFTER_MS);
+    printf("=== msync close-during-wait probe (iters=%d churn=%d timeout=%lums close@%lums) ===\n",
+           iters, churn, (unsigned long)WAIT_TIMEOUT_MS, (unsigned long)CLOSE_AFTER_MS);
     fflush(stdout);
 
     for (int i = 0; i < iters; i++)

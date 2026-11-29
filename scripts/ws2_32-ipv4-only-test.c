@@ -39,7 +39,7 @@ int main(int argc, char *argv[])
     const char *env = getenv("WINE_DISABLE_IPV6");
     int disabled = (!env || env[0] != '0');
     WSADATA wsa;
-    struct addrinfo hints = {0}, *res = NULL, *p;
+    struct addrinfo hints = {}, *res = nullptr, *p;
     int v4 = 0, v6 = 0, other = 0, rc, want_v6_only = 0;
 
     setvbuf(stdout, NULL, _IONBF, 0);  /* Wine loses buffered stdout on exit */

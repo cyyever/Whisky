@@ -461,7 +461,7 @@ static int test_avx_suspend_getcontext(void)
 {
     struct suspend_worker_args args = {};
     HANDLE th;
-    BYTE ctx_buf[4096] __attribute__((aligned(64)));
+    alignas(64) BYTE ctx_buf[4096];
     DWORD ctx_len = sizeof(ctx_buf);
     CONTEXT *ctx = NULL;
     DWORD len = 0;

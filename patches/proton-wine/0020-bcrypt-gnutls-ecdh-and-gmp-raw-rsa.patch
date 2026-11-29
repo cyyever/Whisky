@@ -17,7 +17,7 @@ index 4603c7d4..76ce11ab 100644
 +                                   UCHAR *output, ULONG output_len, ULONG *ret_len )
 +{
 +    ULONG key_len = len_from_bitlen( key->u.a.bitlen );
-+    gnutls_datum_t m = { 0 }, e = { 0 }, d = { 0 }, p = { 0 }, q = { 0 }, u = { 0 }, e1 = { 0 }, e2 = { 0 };
++    gnutls_datum_t m = {}, e = {}, d = {}, p = {}, q = {}, u = {}, e1 = {}, e2 = {};
 +    mpz_t mod, exp, msg, res;
 +    int ret;
 +

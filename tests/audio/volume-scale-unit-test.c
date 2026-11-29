@@ -29,28 +29,28 @@ static void test_gain_computation(void)
     float sess[2] = { 0.5f, 1.0f };
     float strm[2] = { 0.5f, 0.25f };
     float out[2] = { -1.0f, -1.0f };
-    int unity = -1, muted = -1;
+    bool unity = false, muted = false;
 
     /* Default unity */
-    ca_compute_channel_gains(2, 1.0f, NULL, NULL, out, &unity, &muted);
-    CHECK(unity == 1 && muted == 0, "default should be unity=1 muted=0");
+    ca_compute_channel_gains(2, 1.0f, nullptr, nullptr, out, &unity, &muted);
+    CHECK(unity && !muted, "default should be unity=true muted=false");
     CHECK(out[0] == 1.0f && out[1] == 1.0f, "default gains should be 1.0");
 
     /* Composition: master * session * stream */
     ca_compute_channel_gains(2, 0.8f, sess, strm, out, &unity, &muted);
-    CHECK(unity == 0 && muted == 0, "0.8*sess*strm should be non-unity non-muted");
+    CHECK(!unity && !muted, "0.8*sess*strm should be non-unity non-muted");
     CHECK(fabsf(out[0] - 0.2f) < 1e-6f, "ch0 expected 0.2 got %f", out[0]);
     CHECK(fabsf(out[1] - 0.2f) < 1e-6f, "ch1 expected 0.2 got %f", out[1]);
 
     /* Muted via master == 0 */
     ca_compute_channel_gains(2, 0.0f, sess, strm, out, &unity, &muted);
-    CHECK(unity == 0 && muted == 1, "master=0 should be muted=1");
+    CHECK(!unity && muted, "master=0 should be muted=true");
     CHECK(out[0] == 0.0f && out[1] == 0.0f, "muted gains should be 0.0");
 
     /* Negative and NaN sanitized to 0 */
     float bad[2] = { -2.0f, NAN };
-    ca_compute_channel_gains(2, 1.0f, bad, NULL, out, &unity, &muted);
-    CHECK(unity == 0 && muted == 1, "negative/NaN should sanitize to muted=1");
+    ca_compute_channel_gains(2, 1.0f, bad, nullptr, out, &unity, &muted);
+    CHECK(!unity && muted, "negative/NaN should sanitize to muted=true");
     CHECK(out[0] == 0.0f && out[1] == 0.0f, "negative/NaN should become 0.0");
 }
 
@@ -133,17 +133,17 @@ static void test_uniform_and_fade(void)
     float f32_out[8] = { 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f };
     int16_t s16_out[4] = { 1000, -1000, 1000, -1000 };
 
-    CHECK(ca_gains_uniform(4, same, &u) == 1 && fabsf(u - 0.5f) < 1e-6f, "uniform 4ch gain");
-    CHECK(ca_gains_uniform(2, diff, &u) == 0, "non-uniform 2ch gain");
-    CHECK(ca_gains_uniform(0, same, &u) == 0, "zero channels not uniform");
+    CHECK(ca_gains_uniform(4, same, &u) && fabsf(u - 0.5f) < 1e-6f, "uniform 4ch gain");
+    CHECK(!ca_gains_uniform(2, diff, &u), "non-uniform 2ch gain");
+    CHECK(!ca_gains_uniform(0, same, &u), "zero channels not uniform");
 
-    ca_fade_pcm_frames(f32_in, 4, 2, CA_FMT_FLOAT32, 1);
+    ca_fade_pcm_frames(f32_in, 4, 2, CA_FMT_FLOAT32, true);
     CHECK(fabsf(f32_in[0] - 0.0f) < 1e-6f && fabsf(f32_in[6] - 0.75f) < 1e-6f, "fade-in f32 endpoints");
 
-    ca_fade_pcm_frames(f32_out, 4, 2, CA_FMT_FLOAT32, 0);
+    ca_fade_pcm_frames(f32_out, 4, 2, CA_FMT_FLOAT32, false);
     CHECK(fabsf(f32_out[0] - 0.75f) < 1e-6f && fabsf(f32_out[6] - 0.0f) < 1e-6f, "fade-out f32 endpoints");
 
-    ca_fade_pcm_frames(s16_out, 2, 2, CA_FMT_PCM16, 0);
+    ca_fade_pcm_frames(s16_out, 2, 2, CA_FMT_PCM16, false);
     CHECK(s16_out[0] == 500 && s16_out[1] == -500 && s16_out[2] == 0 && s16_out[3] == 0,
           "fade-out s16 endpoints");
 }
@@ -166,7 +166,7 @@ static void rtsan_verify_all_formats(void) WHISKY_NONBLOCKING
     uint8_t u8[4] = { 228, 28, 128, 255 };
     float u = 0.0f;
 
-    int is_unity = 0, is_muted = 0;
+    bool is_unity = false, is_muted = false;
 
     ca_compute_channel_gains(2, 0.5f, stream_vols, chan_vols, gains, &is_unity, &is_muted);
     (void)ca_gains_uniform(2, gains, &u);
@@ -175,9 +175,9 @@ static void rtsan_verify_all_formats(void) WHISKY_NONBLOCKING
     ca_scale_pcm_frames(s24, 1, 2, CA_FMT_PCM24, gains);
     ca_scale_pcm_frames(s32, 2, 2, CA_FMT_PCM32, gains);
     ca_scale_pcm_frames(u8, 2, 2, CA_FMT_PCM8, gains);
-    ca_fade_pcm_frames(f32, 2, 2, CA_FMT_FLOAT32, 1);
-    ca_fade_pcm_frames(f32, 2, 2, CA_FMT_FLOAT32, 0);
-    ca_fade_pcm_frames(s16, 2, 2, CA_FMT_PCM16, 0);
+    ca_fade_pcm_frames(f32, 2, 2, CA_FMT_FLOAT32, true);
+    ca_fade_pcm_frames(f32, 2, 2, CA_FMT_FLOAT32, false);
+    ca_fade_pcm_frames(s16, 2, 2, CA_FMT_PCM16, false);
 }
 
 int main(void)
