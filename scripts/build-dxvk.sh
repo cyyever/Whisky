@@ -26,11 +26,48 @@ DXVK_SRC="$PROJECT_DIR/vendor/dxvk"
 
 export PATH="/opt/homebrew/bin:/usr/bin:/bin"
 
-require_tools meson ninja i686-w64-mingw32-gcc x86_64-w64-mingw32-gcc
+require_tools meson ninja
+
+LLVM_MINGW_BIN="$(whisky_llvm_mingw_dir)"
+CROSS_DIR="$PROJECT_DIR/build"
+mkdir -p "$CROSS_DIR"
+
+write_dxvk_cross() {
+    local out="$1" prefix="$2" cpu_family="$3" cpu="$4"
+    local tmp="$out.tmp.$$"
+    cat > "$tmp" <<EOF
+[binaries]
+c = '$LLVM_MINGW_BIN/${prefix}-clang'
+cpp = '$LLVM_MINGW_BIN/${prefix}-clang++'
+ar = '$LLVM_MINGW_BIN/${prefix}-ar'
+strip = '$LLVM_MINGW_BIN/${prefix}-strip'
+windres = '$LLVM_MINGW_BIN/${prefix}-windres'
+
+[properties]
+needs_exe_wrapper = true
+
+[host_machine]
+system = 'windows'
+cpu_family = '$cpu_family'
+cpu = '$cpu'
+endian = 'little'
+EOF
+    if [ -f "$out" ] && cmp -s "$tmp" "$out"; then
+        rm -f "$tmp"
+    else
+        mv "$tmp" "$out"
+    fi
+}
+
+DXVK_CROSS32="$CROSS_DIR/dxvk-llvm23-win32.txt"
+DXVK_CROSS64="$CROSS_DIR/dxvk-llvm23-win64.txt"
+write_dxvk_cross "$DXVK_CROSS32" "i686-w64-mingw32" "x86" "i686"
+write_dxvk_cross "$DXVK_CROSS64" "x86_64-w64-mingw32" "x86_64" "x86_64"
 
 echo "=== Building DXVK from $DXVK_SRC ==="
 
 check_submodule_pin vendor/dxvk DXVK
+apply_patches "$DXVK_SRC" "$PROJECT_DIR/patches/dxvk" DXVK
 
 MESON_OPTS=(
     -Dcpp_std=c++26
@@ -65,6 +102,8 @@ fi
 
 setup_arch() {  # <cross-file> <build-dir> <install-subdir>
     local cross_file="$1" build_dir="$2" subdir="$3"
+    # Clang natively handles Win32/Win64 32-byte stack realignment (avoiding
+    # MinGW GCC Bug 54412), so DXVK's util_bit.h allows full x86-64-v3 / haswell.
     local arch_opts=()
     if [ "$subdir" = "win32" ]; then
         arch_opts=(
@@ -77,25 +116,17 @@ setup_arch() {  # <cross-file> <build-dir> <install-subdir>
             "-Dcpp_args=['-march=x86-64-v3','-mprefer-vector-width=128']"
         )
     fi
-    # Fresh dir → configure; existing dir → --reconfigure so option changes
-    # (e.g. flipping enable_d3d8 on) actually take, instead of silently reusing
-    # the old options and failing on a now-missing ninja target. Both are
-    # incremental (object files are kept). Kept sequential — concurrent meson
-    # setups race on the shared subprojects cache.
+    local cmd_file="$DXVK_SRC/$build_dir/meson-private/cmd_line.txt"
     if [ ! -d "$DXVK_SRC/$build_dir" ]; then
-        echo "=== Configuring DXVK ($subdir) ==="
+        echo "=== Configuring DXVK ($subdir, Clang) ==="
         (cd "$DXVK_SRC" && meson setup --cross-file "$cross_file" "${MESON_OPTS[@]}" "${arch_opts[@]}" "$build_dir")
+    elif ! grep -Fq "$cross_file" "$cmd_file" 2>/dev/null ||
+         ! meson configure "$DXVK_SRC/$build_dir" 2>/dev/null | grep -q 'libdisplay-info:pnp-ids'; then
+        echo "=== Recreating DXVK configuration ($subdir, switching to Clang cross-file) ==="
+        (cd "$DXVK_SRC" && meson setup --wipe --cross-file "$cross_file" "${MESON_OPTS[@]}" "${arch_opts[@]}" "$build_dir")
     else
-        if ! meson configure "$DXVK_SRC/$build_dir" 2>/dev/null | grep -q 'libdisplay-info:pnp-ids'; then
-            # Meson cannot add a newly introduced subproject option to an old
-            # coredata cache. Wipe only this stale build directory, then do a
-            # fresh setup with the option above; source and install files stay.
-            echo "=== Recreating stale DXVK configuration ($subdir lacks pnp-ids option) ==="
-            (cd "$DXVK_SRC" && meson setup --wipe --cross-file "$cross_file" "${MESON_OPTS[@]}" "${arch_opts[@]}" "$build_dir")
-        else
-            echo "=== Reconfiguring DXVK ($subdir) ==="
-            (cd "$DXVK_SRC" && meson setup --reconfigure --cross-file "$cross_file" "${MESON_OPTS[@]}" "${arch_opts[@]}" "$build_dir")
-        fi
+        echo "=== Reconfiguring DXVK ($subdir, Clang) ==="
+        (cd "$DXVK_SRC" && meson setup --reconfigure --cross-file "$cross_file" "${MESON_OPTS[@]}" "${arch_opts[@]}" "$build_dir")
     fi
 }
 
@@ -122,8 +153,8 @@ build_arch() {  # <build-dir> <wine-arch-dir>
     done
 }
 
-setup_arch build-win32.txt build.w32 win32
-setup_arch build-win64.txt build.w64 win64
+setup_arch "$DXVK_CROSS32" build.w32 win32
+setup_arch "$DXVK_CROSS64" build.w64 win64
 
 # The two ninja builds use independent build dirs and only read the shared
 # subprojects, so run them in parallel (wall-clock ~= the slower single arch).

@@ -37,7 +37,20 @@ cleanup_all() {
 }
 trap cleanup_all EXIT
 
-PE_OPT_FLAGS=(-O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-undefined-trap-on-error)
+PE_CC64=""
+PE_CC32=""
+if [ -x "$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang" ]; then
+    PE_CC64="$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang"
+    PE_OPT_FLAGS=(-std=gnu23 -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=undefined)
+elif command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+    PE_CC64="$(command -v x86_64-w64-mingw32-gcc)"
+    PE_OPT_FLAGS=(-std=gnu23 -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-undefined-trap-on-error)
+fi
+if [ -x "$PROJECT_DIR/vendor/llvm-mingw23/bin/i686-w64-mingw32-clang" ]; then
+    PE_CC32="$PROJECT_DIR/vendor/llvm-mingw23/bin/i686-w64-mingw32-clang"
+elif command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
+    PE_CC32="$(command -v i686-w64-mingw32-gcc)"
+fi
 if [ -d "$PROJECT_DIR/vendor/proton-wine/build/include" ] && [ -x "$WINE" ]; then
     TMPDIR_SAN="$(mktemp -d /tmp/whisky-reg-san.XXXXXX)"
     SDK="$(xcrun --show-sdk-path)"
@@ -53,8 +66,8 @@ if [ -d "$PROJECT_DIR/vendor/proton-wine/build/include" ] && [ -x "$WINE" ]; the
     mkdir -p "$TMPDIR_SAN/ws-obj"
     for f in "$PROJECT_DIR"/vendor/proton-wine/server/*.c; do
         base="$(basename "$f" .c)"
-        "$SAN_CC" -arch arm64 -isysroot "$SDK" -O1 -g -fno-omit-frame-pointer \
-            -fsanitize=address,undefined,local-bounds,float-divide-by-zero -fno-sanitize=function -fno-sanitize-recover=undefined \
+        "$SAN_CC" -arch arm64 -isysroot "$SDK" -std=gnu23 -O1 -g -fno-omit-frame-pointer \
+            -fsanitize=address,undefined,local-bounds,float-divide-by-zero -fno-sanitize-recover=undefined \
             -c -o "$TMPDIR_SAN/ws-obj/${base}.o" "$f" \
             -I"$PROJECT_DIR/vendor/proton-wine/build/server" -I"$PROJECT_DIR/vendor/proton-wine/server" \
             -I"$PROJECT_DIR/vendor/proton-wine/build/include" -I"$PROJECT_DIR/vendor/proton-wine/include" \
@@ -63,7 +76,7 @@ if [ -d "$PROJECT_DIR/vendor/proton-wine/build/include" ] && [ -x "$WINE" ]; the
             -fvisibility=hidden -fno-strict-aliasing 2>/dev/null &
     done
     wait
-    "$SAN_CC" -arch arm64 -isysroot "$SDK" -fsanitize=address,undefined,local-bounds,float-divide-by-zero -fno-sanitize=function \
+    "$SAN_CC" -arch arm64 -isysroot "$SDK" -fsanitize=address,undefined,local-bounds,float-divide-by-zero \
         -o "$TMPDIR_SAN/wineserver-asan" "$TMPDIR_SAN/ws-obj"/*.o
     cat > "$TMPDIR_SAN/wineserver" <<EOF
 #!/bin/sh
@@ -126,7 +139,7 @@ if [ -x "$WINE" ]; then
     fi
 
     # 2. Standalone Win64 PE regression tests in a fresh disposable prefix
-    if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+    if [ -n "$PE_CC64" ]; then
         TMPDIR_PE="$(mktemp -d /tmp/whisky-reg-pe.XXXXXX)"
         mkdir -p "$TMPDIR_PE/prefix"
 
@@ -134,7 +147,7 @@ if [ -x "$WINE" ]; then
             local name="$1" src="$2" extra_libs="$3" extra_env="${4:-}"
             local exe="$TMPDIR_PE/${name}.exe"
             # shellcheck disable=SC2086
-            x86_64-w64-mingw32-gcc "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/$src" $extra_libs
+            "$PE_CC64" "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/$src" $extra_libs
             if [ -n "$extra_env" ]; then
                 # shellcheck disable=SC2086
                 env $extra_env WINEPREFIX="$TMPDIR_PE/prefix" WINEDEBUG=-all \
@@ -155,7 +168,7 @@ if [ -x "$WINE" ]; then
             local port_prefix="$TMPDIR_PE/prefix-msync-ports"
             local srv_prefix="$TMPDIR_PE/prefix-msync-srv"
             mkdir -p "$port_prefix" "$srv_prefix"
-            x86_64-w64-mingw32-gcc "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/tests/msync-multi-wait-stress-test.c"
+            "$PE_CC64" "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/tests/msync-multi-wait-stress-test.c"
             # 1) Default WINEMSYNC=1 (inproc_sync msync backend)
             WINEPREFIX="$TMPDIR_PE/prefix" WINEMSYNC=1 WINEDEBUG=-all \
                 perl -e 'alarm 45; exec @ARGV' "$WINE" "$exe"
@@ -219,7 +232,7 @@ if [ -x "$WINE" ]; then
             local dpi_prefix="$TMPDIR_PE/prefix-dpi"
             local vk_stderr="$TMPDIR_PE/vulkan-dpi-stderr.log"
             mkdir -p "$dpi_prefix"
-            x86_64-w64-mingw32-gcc "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/tests/vulkan-dpi-swapchain-test.c"
+            "$PE_CC64" "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/tests/vulkan-dpi-swapchain-test.c"
             WINEPREFIX="$dpi_prefix" WINEDEBUG=-all "$WINE" reg add 'HKCU\Software\Wine\Mac Driver' /v RetinaMode /t REG_SZ /d y /f >/dev/null
             WINEPREFIX="$dpi_prefix" WINEDEBUG=-all "$WINE" reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD /d 192 /f >/dev/null
             WINEPREFIX="$dpi_prefix" WINEDEBUG=-all "$WS" -k >/dev/null 2>&1 || true
@@ -254,16 +267,16 @@ if [ -x "$WINE" ]; then
         }
         run_case "vulkan-dpi-swapchain" run_vulkan_dpi_swapchain
 
-        if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
+        if [ -n "$PE_CC32" ]; then
             run_wow64_cs_recovery() {
                 local dll="$TMPDIR_PE/dummy-rosetta.dll"
                 local exe="$TMPDIR_PE/wow64-rosetta-cs-recovery.exe"
-                i686-w64-mingw32-gcc "${PE_OPT_FLAGS[@]}" -shared -o "$dll" -xc - <<'EOF'
+                "$PE_CC32" "${PE_OPT_FLAGS[@]}" -shared -o "$dll" -xc - <<'EOF'
 #include <windows.h>
 __declspec(dllexport) int ping(int x) { return x + 1; }
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, void *r) { (void)h; (void)reason; (void)r; return TRUE; }
 EOF
-                i686-w64-mingw32-gcc "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/tests/wow64-rosetta-cs-recovery-test.c" -lbcrypt
+                "$PE_CC32" "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/tests/wow64-rosetta-cs-recovery-test.c" -lbcrypt
                 WINEPREFIX="$TMPDIR_PE/prefix" WINEDEBUG=-all \
                     perl -e 'alarm 45; exec @ARGV' "$WINE" "$exe" "$dll"
             }
@@ -271,17 +284,17 @@ EOF
 
             run_i386_sse_math_and_stack() {
                 local exe="$TMPDIR_PE/i386-sse-math-and-stack-test.exe"
-                i686-w64-mingw32-gcc "${PE_OPT_FLAGS[@]}" -msse2 -o "$exe" "$PROJECT_DIR/tests/i386-sse-math-and-stack-test.c" -lole32
+                "$PE_CC32" "${PE_OPT_FLAGS[@]}" -msse2 -o "$exe" "$PROJECT_DIR/tests/i386-sse-math-and-stack-test.c" -lole32
                 WINEPREFIX="$TMPDIR_PE/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="d3dx9_43,xaudio2_7=b" \
                     perl -e 'alarm 45; exec @ARGV' "$WINE" "$exe"
             }
             run_case "i386-sse-math-and-stack" run_i386_sse_math_and_stack
         else
-            echo "SKIP: i686-w64-mingw32-gcc not found; skipping WoW64 CS recovery test"
+            echo "SKIP: 32-bit PE compiler not found; skipping WoW64 CS recovery test"
             SKIP=$((SKIP + 1))
         fi
     else
-        echo "SKIP: x86_64-w64-mingw32-gcc not found; skipping standalone PE regression tests"
+        echo "SKIP: 64-bit PE compiler not found; skipping standalone PE regression tests"
         SKIP=$((SKIP + 4))
     fi
 else
@@ -328,7 +341,7 @@ if [ -n "$TMPDIR_SAN" ]; then
         for f in "$wine_src"/server/*.c; do
             local base
             base="$(basename "$f" .c)"
-            "$SAN_CC" -arch arm64 -isysroot "$SDK" -O1 -g -fno-omit-frame-pointer \
+            "$SAN_CC" -arch arm64 -isysroot "$SDK" -std=gnu23 -O1 -g -fno-omit-frame-pointer \
                 -fsanitize=thread \
                 -c -o "$tsan_dir/ws-obj/${base}.o" "$f" \
                 -I"$wine_src/build/server" -I"$wine_src/server" \
@@ -382,25 +395,25 @@ EOF
 
     check_patched_modules_ubsan() {
         local wine_src="$PROJECT_DIR/vendor/proton-wine"
-        if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
-            x86_64-w64-mingw32-gcc -O1 -g -fsanitize=undefined -fsanitize-undefined-trap-on-error \
+        if [ -n "$PE_CC64" ]; then
+            "$PE_CC64" "${PE_OPT_FLAGS[@]}" \
                 -c -o "$TMPDIR_SAN/dsoundrender64.o" "$wine_src/dlls/quartz/dsoundrender.c" \
                 -I"$wine_src/build/dlls/quartz" -I"$wine_src/dlls/quartz" \
                 -I"$wine_src/build/include" -I"$wine_src/include" -I"$wine_src/include/msvcrt" \
                 -D_MSVCR_VER=0 -D__WINESRC__ -D__WINE_PE_BUILD
-            x86_64-w64-mingw32-gcc -O1 -g -fsanitize=undefined -fsanitize-undefined-trap-on-error \
+            "$PE_CC64" "${PE_OPT_FLAGS[@]}" \
                 -c -o "$TMPDIR_SAN/asfreader64.o" "$wine_src/dlls/qasf/asfreader.c" \
                 -I"$wine_src/build/dlls/qasf" -I"$wine_src/dlls/qasf" \
                 -I"$wine_src/build/include" -I"$wine_src/include" -I"$wine_src/include/msvcrt" \
                 -D_MSVCR_VER=0 -D__WINESRC__ -D__WINE_PE_BUILD
         fi
-        clang -arch x86_64 -O1 -g -fsanitize=undefined,nullability,local-bounds,float-divide-by-zero \
+        "$SAN_CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -O1 -g -fsanitize=undefined,nullability,local-bounds,float-divide-by-zero \
             -fsanitize-trap=undefined,nullability,local-bounds,float-divide-by-zero \
             -c -o "$TMPDIR_SAN/socket.o" "$wine_src/dlls/ntdll/unix/socket.c" \
             -I"$wine_src/build/dlls/ntdll" -I"$wine_src/dlls/ntdll" \
             -I"$wine_src/build/include" -I"$wine_src/include" \
             -D__WINESRC__ -D_NTSYSTEM_ -D_ACRTIMP= -DWINBASEAPI= -DWINE_UNIX_LIB
-        clang -arch x86_64 -O1 -g -fsanitize=undefined,nullability,local-bounds,float-divide-by-zero \
+        "$SAN_CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -O1 -g -fsanitize=undefined,nullability,local-bounds,float-divide-by-zero \
             -fsanitize-trap=undefined,nullability,local-bounds,float-divide-by-zero \
             -c -o "$TMPDIR_SAN/cocoa_window.o" "$wine_src/dlls/winemac.drv/cocoa_window.m" \
             -I"$wine_src/build/dlls/winemac.drv" -I"$wine_src/dlls/winemac.drv" \

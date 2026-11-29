@@ -35,7 +35,7 @@ SWIFTLINT ?= swiftlint
 # interleave, and none of it is the slow part -- the scripts parallelise inside.
 .NOTPARALLEL:
 
-.PHONY: all help x86-deps llvm-x86 ffmpeg gstreamer kosmickrisp vulkan-validation proton proton-debug proton-asan clean-proton \
+.PHONY: all help llvm-mingw x86-deps llvm-x86 ffmpeg gstreamer kosmickrisp vulkan-validation proton proton-debug proton-asan clean-proton \
         dxvk mullion proxychains app app-asan app-tsan app-release install-app lint format lint-swiftlint test fuzz run submodule clean check-proton-src
 
 all: app proton  ## Build everything (app + Proton)
@@ -43,6 +43,15 @@ all: app proton  ## Build everything (app + Proton)
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
+
+# === Pure LLVM 23 Windows PE toolchain ===
+
+LLVM_MINGW_STAMP := $(CURDIR)/vendor/llvm-mingw23/.built
+
+llvm-mingw: $(LLVM_MINGW_STAMP)  ## Build pure LLVM 23 Windows PE cross-toolchain (Clang 23 + LLD + compiler-rt + libc++) into vendor/llvm-mingw23
+
+$(LLVM_MINGW_STAMP): $(SCRIPTS_DIR)/build-llvm-mingw.sh $(SCRIPTS_DIR)/lib/common.sh
+	$(SCRIPTS_DIR)/build-llvm-mingw.sh
 
 # === x86_64 libraries ===
 
@@ -128,7 +137,7 @@ WINE_INPUTS := $(SCRIPTS_DIR)/build-proton-x86.sh $(SCRIPTS_DIR)/lib/common.sh \
                $(wildcard $(CURDIR)/vendor/dxvk/build.w64/src/d3d8/d3d8.dll) \
                $(SCRIPTS_DIR)/lib/mullion.sh
 
-$(WINE_STAMP): $(X86_DEPS_STAMP) $(FFMPEG_STAMP) $(GST_STAMP) $(WINE_INPUTS) | check-proton-src
+$(WINE_STAMP): $(LLVM_MINGW_STAMP) $(X86_DEPS_STAMP) $(FFMPEG_STAMP) $(GST_STAMP) $(WINE_INPUTS) | check-proton-src
 	$(SCRIPTS_DIR)/build-proton-x86.sh
 	@touch $@
 
@@ -160,12 +169,12 @@ clean-proton:  ## Remove Proton build artifacts (keeps installed Wine)
 
 # === DXVK (D3D9/D3D8 on KosmicKrisp) ===
 
-dxvk: proton  ## Build DXVK d3d9/d3d8 (win32 + win64) as Wine builtins
+dxvk: $(LLVM_MINGW_STAMP) proton  ## Build DXVK d3d9/d3d8 (win32 + win64) as Wine builtins
 	$(SCRIPTS_DIR)/build-dxvk.sh
 
 # === Mullion (D3D10/D3D11/D3D12/DXGI to Metal) ===
 
-mullion: $(WINE_STAMP)  ## Build and install Mullion as Wine's Direct3D backend
+mullion: $(LLVM_MINGW_STAMP) $(WINE_STAMP)  ## Build and install Mullion as Wine's Direct3D backend
 	$(SCRIPTS_DIR)/build-mullion.sh
 
 proxychains:  ## Build x86_64 proxychains-ng into Libraries/ProxyChains (routes Steam through the system SOCKS proxy)

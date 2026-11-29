@@ -21,14 +21,12 @@ ARM_BREW_PREFIX="$(brew --prefix)"
 # ARM brew meson/ninja (~/.local/bin has a meson with a broken interpreter — keep it
 # off PATH). llvm is keg-only; phase 1 (mesa_clc) needs its llvm-config.
 export PATH="$ARM_BREW_PREFIX/opt/llvm/bin:$ARM_BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-whisky_link_probe   # fail fast if DEVELOPER_DIR cannot link the installed SDK
-# Homebrew LLVM builds the native shader tools above. Use Xcode's compiler for
-# the macOS x86_64 driver: Homebrew clang cannot resolve the SDK's endian.h
-# compatibility header in this cross build, which makes compilation fail in
-# u_endian.h.
-XCODE_CLANG="$(xcrun --find clang)"
-XCODE_CLANGXX="$(xcrun --find clang++)"
-MACOS_SDK="$(xcrun --show-sdk-path)"
+whisky_link_probe   # fail fast if Clang 23 cannot link the installed SDK
+CLANG23_MACOS_BIN="$(whisky_clang23_macos_dir)"
+CLANG23_X86_CC="$CLANG23_MACOS_BIN/clang23-macos-x86_64"
+CLANG23_X86_CXX="$CLANG23_MACOS_BIN/clangxx23-macos-x86_64"
+CLANG23_ARM_CC="$CLANG23_MACOS_BIN/clang23-macos-arm64"
+CLANG23_ARM_CXX="$CLANG23_MACOS_BIN/clangxx23-macos-arm64"
 # Cap ninja to whisky_ncpu (performance cores by default; WHISKY_BUILD_JOBS overrides).
 NINJA_JOBS=(-j "$(whisky_ncpu)")
 
@@ -85,11 +83,27 @@ echo "=== Phase 1: arm64 mesa_clc / vtn_bindgen2 ==="
 # spirv-llvm-translator 23.1.0 kept compiling with -I.../23.1.0/include after
 # brew replaced it with 23.1.1, and phase 1 died on a header that was present all
 # along, just one directory over. Reconfiguring is cheap and keeps object files.
-tools_setup=(meson setup "$TOOLS_BUILD" "$MESA_SRC" -Dbuildtype=release
+TOOLS_NATIVE_FILE="$PROJECT_DIR/build/mesa-arm64-darwin-native.ini"
+mkdir -p "$(dirname "$TOOLS_NATIVE_FILE")"
+cat > "$TOOLS_NATIVE_FILE" <<EOF
+[binaries]
+c = '$CLANG23_ARM_CC'
+cpp = '$CLANG23_ARM_CXX'
+objc = '$CLANG23_ARM_CC'
+objcpp = '$CLANG23_ARM_CXX'
+EOF
+
+tools_setup=(meson setup "$TOOLS_BUILD" "$MESA_SRC" --native-file "$TOOLS_NATIVE_FILE" -Dbuildtype=release
     -Dplatforms=macos -Dvulkan-drivers= -Dgallium-drivers= -Dopengl=false
     -Dmesa-clc=enabled -Dinstall-mesa-clc=true -Dzstd=disabled
     "${minimal_options[@]}")
-if [ -f "$TOOLS_BUILD/build.ninja" ]; then tools_setup+=(--reconfigure); fi
+if [ -f "$TOOLS_BUILD/build.ninja" ]; then
+    if ! grep -qF "$CLANG23_ARM_CC" "$TOOLS_BUILD/build.ninja"; then
+        rm -rf "$TOOLS_BUILD"
+    else
+        tools_setup+=(--reconfigure)
+    fi
+fi
 "${tools_setup[@]}"
 ninja -C "$TOOLS_BUILD" "${NINJA_JOBS[@]}" src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2
 mkdir -p "$TOOLS_BIN"
@@ -105,10 +119,10 @@ CROSS_FILE="$PROJECT_DIR/build/mesa-x86_64-darwin-cross.ini"
 mkdir -p "$(dirname "$CROSS_FILE")"
 cat > "$CROSS_FILE" <<EOF
 [binaries]
-c = ['$XCODE_CLANG', '-arch', 'x86_64', '-isysroot', '$MACOS_SDK']
-cpp = ['$XCODE_CLANGXX', '-arch', 'x86_64', '-isysroot', '$MACOS_SDK']
-objc = ['$XCODE_CLANG', '-arch', 'x86_64', '-isysroot', '$MACOS_SDK']
-objcpp = ['$XCODE_CLANGXX', '-arch', 'x86_64', '-isysroot', '$MACOS_SDK']
+c = '$CLANG23_X86_CC'
+cpp = '$CLANG23_X86_CXX'
+objc = '$CLANG23_X86_CC'
+objcpp = '$CLANG23_X86_CXX'
 ar = 'ar'
 strip = 'strip'
 pkg-config = '$ARM_BREW_PREFIX/bin/pkg-config'
@@ -154,11 +168,9 @@ if [ -d "$DRIVER_BUILD" ]; then
     if [ -f "$recorded" ] && ! grep -qF "$CROSS_FILE" "$recorded"; then
         rebuild_driver=true
     elif [ -f "$DRIVER_BUILD/build.ninja" ] &&
-         { ! grep -qF "$XCODE_CLANG -arch x86_64" "$DRIVER_BUILD/build.ninja" ||
-           ! grep -qF -- "-isysroot $MACOS_SDK" "$DRIVER_BUILD/build.ninja"; }; then
+         ! grep -qF "$CLANG23_X86_CC" "$DRIVER_BUILD/build.ninja"; then
         # Meson keeps the compiler cached even when --reconfigure sees an updated
-        # cross file, so old build dirs would continue using Homebrew clang or
-        # compile against headers without the active macOS SDK.
+        # cross file, so old build dirs would continue using the previous compiler.
         rebuild_driver=true
     fi
 fi

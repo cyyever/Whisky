@@ -7,7 +7,15 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/../../scripts/lib/common.sh"
 source "$PROJECT_DIR/scripts/lib/mullion.sh"
 export PATH="/opt/homebrew/bin:/usr/bin:/bin"
-require_tools x86_64-w64-mingw32-gcc timeout
+require_tools timeout
+if [ -x "$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang" ]; then
+    PE_CC="$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang"
+    PE_UBSAN_FLAGS=(-fsanitize=undefined -fsanitize-trap=undefined)
+else
+    require_tools x86_64-w64-mingw32-gcc
+    PE_CC="x86_64-w64-mingw32-gcc"
+    PE_UBSAN_FLAGS=(-fsanitize=undefined -fsanitize-undefined-trap-on-error)
+fi
 WINE="$INSTALL_DIR/Wine/bin/wine64"
 SERVER="${WINESERVER:-$INSTALL_DIR/Wine/bin/wineserver}"
 INSTALLED="$INSTALL_DIR/Wine/lib/wine/x86_64-windows"
@@ -58,7 +66,7 @@ for test in smoke compute triangle mrt depth stencil streamout; do
     source_test="$test"
     case "$test" in mrt|depth|stencil) source_test=triangle ;; esac
     exe="$RUN/d3d12_$test.exe"
-    x86_64-w64-mingw32-gcc -O1 -g -Wall -fsanitize=undefined -fsanitize-undefined-trap-on-error "$SCRIPT_DIR/d3d12_$source_test.c" -o "$exe" -ld3d12 "$D3DCOMPILER_LIB"
+    "$PE_CC" -std=gnu23 -O1 -g -Wall "${PE_UBSAN_FLAGS[@]}" "$SCRIPT_DIR/d3d12_$source_test.c" -o "$exe" -ld3d12 "$D3DCOMPILER_LIB"
     status=0
     (cd "$RUN"; timeout 90 "$WINE" "$exe" "$test") > "$RUN/$test.log" 2>&1 || status=$?
     if [ "$status" -eq 0 ] && grep -q 'ALL OK' "$RUN/$test.log"; then

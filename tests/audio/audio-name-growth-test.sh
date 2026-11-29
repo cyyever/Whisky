@@ -33,7 +33,11 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WHISKY_LIB="$INSTALL_DIR/Wine"
 PROBE="$PROJECT_DIR/tests/audio/audio-device-name-test32.exe"
 SRC="$PROJECT_DIR/tests/audio/audio-device-name-test.c"
-CC=i686-w64-mingw32-gcc
+if [ -x "$PROJECT_DIR/vendor/llvm-mingw23/bin/i686-w64-mingw32-clang" ]; then
+    CC="$PROJECT_DIR/vendor/llvm-mingw23/bin/i686-w64-mingw32-clang"
+else
+    CC=i686-w64-mingw32-gcc
+fi
 
 ROUNDS=3
 if [ $# -gt 0 ] && [ "$1" -eq "$1" ] 2>/dev/null; then ROUNDS="$1"; shift; fi

@@ -206,7 +206,7 @@ index 52b87652..2b448d69 100644
  #endif
  
      if (cur_gsbase == (ULONG_PTR)teb) return FALSE;
-@@ -2505,12 +2604,100 @@ static inline BOOL check_invalid_gsbase( ucontext_t *ucontext )
+@@ -2505,12 +2604,105 @@ static inline BOOL check_invalid_gsbase( ucontext_t *ucontext )
  #elif defined(__NetBSD__)
      sysarch( X86_64_SET_GSBASE, &teb );
  #elif defined(__APPLE__)
@@ -272,7 +272,9 @@ index 52b87652..2b448d69 100644
 + */
 +static BOOL handle_rosetta_wow64_cs_fault( ucontext_t *ucontext, void *fault_addr )
 +{
-+    static const BYTE tail_sig[10] = { 0x41, 0x89, 0x95, 0xbc, 0x00, 0x00, 0x00, 0x4c, 0x87, 0xf4 };
++    static const BYTE mov_sig[7] = { 0x41, 0x89, 0x95, 0xbc, 0x00, 0x00, 0x00 };
++    static const BYTE xchg_gas[3] = { 0x4c, 0x87, 0xf4 };   /* xchgq %r14, %rsp (GNU as) */
++    static const BYTE xchg_clang[3] = { 0x49, 0x87, 0xe6 }; /* xchgq %r14, %rsp (Clang IAS) */
 +    const BYTE *rip;
 +    ULONG32 disp;
 +    TEB *teb;
@@ -296,7 +298,10 @@ index 52b87652..2b448d69 100644
 +    if (rip[0] != 0x8b || rip[1] != 0x15) return FALSE;
 +    memcpy( &disp, rip + 2, sizeof(disp) );
 +    if ((ULONG_PTR)disp != (ULONG_PTR)fault_addr) return FALSE;
-+    if (memcmp( rip + 6, tail_sig, sizeof(tail_sig) )) return FALSE;
++    if (memcmp( rip + 6, mov_sig, sizeof(mov_sig) )) return FALSE;
++    if (memcmp( rip + 13, xchg_gas, sizeof(xchg_gas) ) &&
++        memcmp( rip + 13, xchg_clang, sizeof(xchg_clang) ))
++        return FALSE;
 +
 +    TRACE_(seh)( "Rosetta WoW64 32->64 CS mismatch at %p (cs=%x -> %x), recovering\n",
 +                 rip, (unsigned)CS_sig(ucontext), (unsigned)cs64_sel );

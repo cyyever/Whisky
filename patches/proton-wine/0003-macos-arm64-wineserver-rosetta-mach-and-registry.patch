@@ -6,6 +6,8 @@ subj='server: advertise AMD64/I386 machines for arm64 wineserver on macOS'
   - (0036) server,ntdll: fix arm64 wineserver Mach, view alignment, and Rosetta 2 icache invalidation
 subj='server,ntdll: fix arm64 wineserver Mach, view alignment, and Rosetta 2 icache invalidation'
   - (0043) server/registry: avoid null parent member access UB in open_key/create_key
+  - server,tools/make_requests: replace function-pointer casts with typed switch dispatchers for -fsanitize=function
+  - server/window: use unsigned int for 1-bit update region flags (-Wsingle-bit-bitfield-constant-conversion)
 
 ---
 diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
@@ -365,8 +367,24 @@ index 4ac38e26..157b77d1 100644
      case APC_VIRTUAL_QUERY:
          process = get_process_from_handle( req->handle, PROCESS_QUERY_LIMITED_INFORMATION );
          break;
+diff --git a/server/request.c b/server/request.c
+index 7e22a059..9fed3e54 100644
+--- a/server/request.c
++++ b/server/request.c
+@@ -301,10 +301,7 @@ static void call_req_handler( struct thread *thread )
+ 
+     if (debug_level) trace_request();
+ 
+-    if (req < REQ_NB_REQUESTS)
+-        req_handlers[req]( &current->req, &reply );
+-    else
+-        set_error( STATUS_NOT_IMPLEMENTED );
++    dispatch_req_handler( req, &current->req, &reply );
+ 
+     if (current)
+     {
 diff --git a/server/trace.c b/server/trace.c
-index cf49a1bf..83713a9c 100644
+index cf49a1bf..46888c4f 100644
 --- a/server/trace.c
 +++ b/server/trace.c
 @@ -244,6 +244,10 @@ static void dump_apc_call( const char *prefix, const union apc_call *call )
@@ -391,3 +409,113 @@ index cf49a1bf..83713a9c 100644
      case APC_VIRTUAL_LOCK:
          fprintf( stderr, "APC_VIRTUAL_LOCK,status=%s",
                   get_status_name( result->virtual_lock.status ));
+@@ -1629,12 +1637,9 @@ void trace_request(void)
+     if (req < REQ_NB_REQUESTS)
+     {
+         fprintf( stderr, "%04x: %s(", current->id, req_names[req] );
+-        if (req_dumpers[req])
+-        {
+-            cur_data = get_req_data();
+-            cur_size = get_req_data_size();
+-            req_dumpers[req]( &current->req );
+-        }
++        cur_data = get_req_data();
++        cur_size = get_req_data_size();
++        call_req_dumper( req, &current->req );
+         fprintf( stderr, " )\n" );
+     }
+     else fprintf( stderr, "%04x: %d(?)\n", current->id, req );
+@@ -1646,12 +1651,12 @@ void trace_reply( enum request req, const union generic_reply *reply )
+     {
+         fprintf( stderr, "%04x: %s() = %s",
+                  current->id, req_names[req], get_status_name(current->error) );
+-        if (reply_dumpers[req])
++        if (has_reply_dumper( req ))
+         {
+             fprintf( stderr, " {" );
+             cur_data = current->reply_data;
+             cur_size = reply->reply_header.reply_size;
+-            reply_dumpers[req]( reply );
++            call_reply_dumper( req, reply );
+             fprintf( stderr, " }" );
+         }
+         fputc( '\n', stderr );
+diff --git a/server/window.c b/server/window.c
+index 28e7828e..c2f87c32 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -83,8 +83,8 @@ struct window
+     unsigned int     is_layered : 1;  /* has layered info been set? */
+     unsigned int     is_orphan : 1;   /* is window orphaned */
+     unsigned int     set_foreground : 1;/* has window been foreground once */
+-    int              is_update_region_full_frame : 1; /* the whole window rect is invalidated */
+-    int              is_update_region_full_client : 1; /* the whole client rect is invalidated */
++    unsigned int     is_update_region_full_frame : 1; /* the whole window rect is invalidated */
++    unsigned int     is_update_region_full_client : 1; /* the whole client rect is invalidated */
+     unsigned int     color_key;       /* color key for a layered window */
+     unsigned int     alpha;           /* alpha value for a layered window */
+     unsigned int     layered_flags;   /* flags for a layered window */
+diff --git a/tools/make_requests b/tools/make_requests
+index d868ba81..b4f5840a 100755
+--- a/tools/make_requests
++++ b/tools/make_requests
+@@ -426,22 +426,28 @@ if (update_file( "include/wine/server_protocol.h", @protocol_lines ))
+     update_file( "include/wine/server_protocol.h", @protocol_lines );
+ }
+ 
+-### Output the dumping function tables
++### Output the dumping dispatchers (typed switch, no function-pointer casts)
+ 
+-push @trace_lines, "typedef void (*dump_func)( const void *req );\n\n";
+-push @trace_lines, "static const dump_func req_dumpers[REQ_NB_REQUESTS] =\n{\n";
++push @trace_lines, "static void call_req_dumper( enum request req, const void *req_data )\n{\n    switch (req)\n    {\n";
+ foreach my $req (@requests)
+ {
+-    push @trace_lines, "    (dump_func)dump_${req}_request,\n";
++    push @trace_lines, "    case REQ_$req: dump_${req}_request( req_data ); break;\n";
+ }
+-push @trace_lines, "};\n\n";
++push @trace_lines, "    default: break;\n    }\n}\n\n";
+ 
+-push @trace_lines, "static const dump_func reply_dumpers[REQ_NB_REQUESTS] =\n{\n";
++push @trace_lines, "static int has_reply_dumper( enum request req )\n{\n    switch (req)\n    {\n";
+ foreach my $req (@requests)
+ {
+-    push @trace_lines, "    ", $replies{$req} ? "(dump_func)dump_${req}_reply,\n" : "NULL,\n";
++    push @trace_lines, "    case REQ_$req:\n" if $replies{$req};
+ }
+-push @trace_lines, "};\n\n";
++push @trace_lines, "        return 1;\n    default: return 0;\n    }\n}\n\n";
++
++push @trace_lines, "static void call_reply_dumper( enum request req, const void *reply )\n{\n    switch (req)\n    {\n";
++foreach my $req (@requests)
++{
++    push @trace_lines, "    case REQ_$req: dump_${req}_reply( reply ); break;\n" if $replies{$req};
++}
++push @trace_lines, "    default: break;\n    }\n}\n\n";
+ 
+ push @trace_lines, "static const char * const req_names[REQ_NB_REQUESTS] =\n{\n";
+ foreach my $req (@requests)
+@@ -482,18 +488,17 @@ push @trace_header, "static data_size_t cur_size;\n\n";
+ 
+ update_file( "server/request_trace.h", @trace_header, @trace_lines);
+ 
+-### Output the request handlers list
++### Output the request handler dispatcher (typed switch, no function-pointer casts)
+ 
+ my @request_lines = ( "#include \"request.h\"\n\n" );
+ 
+ foreach my $req (@requests) { push @request_lines, "DECL_HANDLER($req);\n"; }
+-push @request_lines, "\ntypedef void (*req_handler)( const void *req, void *reply );\n";
+-push @request_lines, "static const req_handler req_handlers[REQ_NB_REQUESTS] =\n{\n";
++push @request_lines, "\nstatic inline void dispatch_req_handler( enum request req, const void *req_data, void *reply )\n{\n    switch (req)\n    {\n";
+ foreach my $req (@requests)
+ {
+-    push @request_lines, "    (req_handler)req_$req,\n";
++    push @request_lines, "    case REQ_$req: req_$req( req_data, reply ); break;\n";
+ }
+-push @request_lines, "};\n\n";
++push @request_lines, "    default: set_error( STATUS_NOT_IMPLEMENTED ); break;\n    }\n}\n\n";
+ 
+ foreach my $type (sort keys %formats)
+ {

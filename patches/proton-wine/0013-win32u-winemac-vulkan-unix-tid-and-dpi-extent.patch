@@ -7,9 +7,27 @@ subj='win32u: provide a macOS get_unix_tid for the vulkan signaller'
 
 ---
 diff --git a/dlls/win32u/vulkan.c b/dlls/win32u/vulkan.c
-index 5401c56d..47b8fcc3 100644
+index 5401c56d..feb1a462 100644
 --- a/dlls/win32u/vulkan.c
 +++ b/dlls/win32u/vulkan.c
+@@ -213,7 +213,7 @@ static struct swapchain *swapchain_from_handle( VkSwapchainKHR handle )
+ struct d3d12_fence_timeline
+ {
+     pthread_mutex_t mutex;
+-    UINT64 virtual_value, physical_value;
++    uint64_t virtual_value, physical_value;
+     uint64_t last_reset_physical;
+     uint64_t last_dropped_reset_physical;
+     struct
+@@ -447,7 +447,7 @@ static void d3d12_semaphore_unlock( struct semaphore *semaphore )
+     if (semaphore->info.t) pthread_mutex_unlock( &semaphore->info.t->mutex );
+ }
+ 
+-static void signal_timeline_sem( struct vulkan_device *device, VkSemaphore sem, UINT64 *value )
++static void signal_timeline_sem( struct vulkan_device *device, VkSemaphore sem, uint64_t *value )
+ {
+     /* May be called from native thread. */
+     struct VkSemaphoreSignalInfo info = { 0 };
 @@ -642,11 +642,28 @@ signal_op_complete:
      return add_sem_wait( wait_info, wait_alloc_count, sem->shared_sem, global_sem_wait_value );
  }
@@ -40,6 +58,15 @@ index 5401c56d..47b8fcc3 100644
      struct vulkan_device *device = arg;
      struct semaphore *sem;
      VkSemaphoreWaitInfo wait_info = { 0 };
+@@ -836,7 +853,7 @@ static void add_sem_signal_op( struct vulkan_device *device, struct semaphore *s
+ {
+     struct vulkan_instance *instance = device->physical_device->instance;
+     struct pending_d3d12_fence_op *op;
+-    UINT64 value;
++    uint64_t value;
+ 
+     pthread_mutex_lock( &device->signaller_mutex );
+     if ((op = get_free_fence_op( device )))
 @@ -3055,8 +3072,15 @@ fail:
  
  static BOOL surface_get_fshack_dpi( struct surface *surface )

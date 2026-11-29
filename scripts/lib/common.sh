@@ -273,14 +273,15 @@ whisky_ccache_guard() {
 # call this -- they build fine on a machine in this state. Call after the
 # PATH exports, so the probe sees the same cc the build will.
 whisky_link_probe() {
-    local src bin err
+    local src bin err cc
+    cc="$(whisky_clang23_macos_dir)/clang23-macos-x86_64"
     src="$(mktemp)"
     bin="$(mktemp)"
     err="$(mktemp)"
     printf 'int main(void){return 0;}\n' >"$src"
-    if ! cc -x c "$src" -o "$bin" 2>"$err"; then
-        echo "ERROR: the active toolchain ($DEVELOPER_DIR) cannot link against the installed SDK." >&2
-        echo "Every Apple-toolchain build would fail; the compiler said:" >&2
+    if ! "$cc" -x c "$src" -o "$bin" 2>"$err"; then
+        echo "ERROR: Homebrew Clang 23 ($cc) cannot link against the installed SDK ($DEVELOPER_DIR)." >&2
+        echo "The compiler said:" >&2
         sed 's/^/    /' "$err" >&2
         echo "If this is tapi \"malformed file\"/\"unknown architecture\" on a TBD, the SDK was" >&2
         echo "refreshed past the toolchain: update Xcode.app (and/or the CommandLineTools) to match." >&2
@@ -288,6 +289,69 @@ whisky_link_probe() {
         return 1
     fi
     rm -f "$src" "$bin" "$err"
+}
+
+# whisky_clang23_macos_dir — generate Homebrew Clang 23 wrappers for macOS
+# targets (x86_64 and arm64) in build/clang23-macos-bin/.
+#   - Uses Homebrew LLVM 23 (/opt/homebrew/opt/llvm/bin/clang{,++}) for all C,
+#     C++, Objective-C, and Objective-C++ macOS builds.
+#   - Always passes -isysroot <active MacOSX.sdk> and -mmacosx-version-min=27.0
+#     so SDK headers (including <machine/endian.h> and Metal/Cocoa frameworks)
+#     resolve identically to Xcode.
+#   - C++ wrappers use Homebrew LLVM 23's own libc++ headers (full C++26
+#     support, including std::views::enumerate) while linking against macOS's
+#     ABI-compatible /usr/lib/libc++.1.dylib (zero Homebrew runtime dependency).
+whisky_clang23_macos_dir() {
+    local arm_prefix llvm_bin sdk out_dir
+    arm_prefix="$(brew --prefix)"
+    llvm_bin="$arm_prefix/opt/llvm/bin"
+    [ -x "$llvm_bin/clang" ] && [ -x "$llvm_bin/clang++" ] || {
+        echo "ERROR: Homebrew LLVM 23 clang not found at $llvm_bin (brew install llvm)." >&2
+        return 1
+    }
+    sdk="$(xcrun --show-sdk-path)"
+    [ -d "$sdk/usr/include" ] || {
+        echo "ERROR: macOS SDK headers not found under $sdk." >&2
+        return 1
+    }
+    out_dir="$PROJECT_DIR/build/clang23-macos-bin"
+    mkdir -p "$out_dir"
+
+    write_mac_wrapper() {
+        local name="$1" bin="$2" arch="$3"
+        local dst="$out_dir/$name" tmp="$out_dir/.$name.tmp.$$"
+        cat > "$tmp" <<EOF
+#!/bin/sh
+exec "$llvm_bin/$bin" -arch $arch -mmacosx-version-min=$WHISKY_MACOS_DEPLOYMENT_TARGET -isysroot "$sdk" -Qunused-arguments "\$@"
+EOF
+        chmod +x "$tmp"
+        if [ -f "$dst" ] && cmp -s "$tmp" "$dst"; then
+            rm -f "$tmp"
+        else
+            mv "$tmp" "$dst"
+        fi
+    }
+
+    write_mac_wrapper "clang23-macos-x86_64"   "clang"   "x86_64"
+    write_mac_wrapper "clangxx23-macos-x86_64" "clang++" "x86_64"
+    write_mac_wrapper "clang23-macos-arm64"    "clang"   "arm64"
+    write_mac_wrapper "clangxx23-macos-arm64"  "clang++" "arm64"
+
+    printf '%s\n' "$out_dir"
+}
+
+# whisky_llvm_mingw_dir — return the bin directory of our pure LLVM 23 Windows
+# PE cross-toolchain (Clang 23 + LLD 23 + compiler-rt + libunwind + libc++,
+# UCRT, Win32 threads) built by scripts/build-llvm-mingw.sh into
+# vendor/llvm-mingw23/.
+whisky_llvm_mingw_dir() {
+    local prefix="$PROJECT_DIR/vendor/llvm-mingw23"
+    if [ ! -f "$prefix/.built" ] || [ ! -x "$prefix/bin/x86_64-w64-mingw32-clang" ] || [ ! -x "$prefix/bin/i686-w64-mingw32-clang" ]; then
+        echo "ERROR: pure LLVM 23 Windows PE toolchain not built at $prefix." >&2
+        echo "       Run 'make llvm-mingw' (or scripts/build-llvm-mingw.sh) first." >&2
+        return 1
+    fi
+    printf '%s\n' "$prefix/bin"
 }
 
 # --- x86_64 Wine configure/toolchain (shared by the two Wine builds) ----------
@@ -300,42 +364,37 @@ whisky_link_probe() {
 # configure. Callers still keep their own ARM_BREW_PREFIX/CLEAN_PATH where they
 # need them for OTHER steps (the make PATH, strip).
 
-# wine_clean_path — echo the PATH for the x86_64 Wine configure+make. bison is
-# keg-only (macOS ships an old one) so its keg bin leads; build tools otherwise
-# come from the ARM64 brew, then the system dirs. The x86_64 libraries are
-# reached via PKG_CONFIG_PATH in wine_configure, not PATH.
+# wine_clean_path — echo the PATH for the x86_64 Wine configure+make. Our pure
+# LLVM 23 PE toolchain leads so --with-mingw=llvm-mingw resolves our Clang 23 +
+# LLD 23 + LLVM binutils wrappers ahead of any Homebrew GCC mingw-w64 binaries.
+# bison is keg-only (macOS ships an old one) so its keg bin follows; build tools
+# otherwise come from the ARM64 brew, then the system dirs.
 wine_clean_path() {
-    local arm_prefix
+    local arm_prefix llvm_mingw_bin
     arm_prefix="$(brew --prefix)"
-    echo "$arm_prefix/opt/bison/bin:$arm_prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    llvm_mingw_bin="$(whisky_llvm_mingw_dir)"
+    echo "$llvm_mingw_bin:$arm_prefix/opt/bison/bin:$arm_prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 }
 
 # wine_cc_cmd / wine_cxx_cmd — echo the C/C++ compiler command for the x86_64
-# Wine build, wrapped in ccache when whisky_ccache_on (the default). Pure: no
-# banner on stdout so they are safe in $(...) — wine_configure prints the ccache
-# status line itself.
-#
-# -arch x86_64, explicitly: Xcode 27 (2026-09) made the toolchain clang
-# arm64-only, so the old trick — run gcc under the arch -x86_64 clean room and
-# let it target the Rosetta host — silently produced arm64 objects instead
-# (the Rosetta exec preference falls back to the native slice when no x86_64
-# one exists; wine's configure then dies on "-lfreetype ... required
-# architecture 'arm64'"). Asking the arm64 clang to cross-compile is Xcode's
-# own normal path, works whether or not a future clang regains an x86_64
-# slice, and conftest binaries still run inside the x86_64 clean room, so
-# configure keeps concluding "not cross compiling".
-wine_cc_cmd()  { if whisky_ccache_on; then echo "ccache clang -arch x86_64"; else echo "clang -arch x86_64"; fi; }
-wine_cxx_cmd() { if whisky_ccache_on; then echo "ccache clang++ -arch x86_64 -std=gnu++26"; else echo "clang++ -arch x86_64 -std=gnu++26"; fi; }
+# Wine Unix build (Homebrew Clang 23 targeting x86_64 macOS 27), wrapped in
+# ccache when whisky_ccache_on (the default).
+wine_cc_cmd() {
+    local cc
+    cc="$(whisky_clang23_macos_dir)/clang23-macos-x86_64"
+    if whisky_ccache_on; then echo "ccache $cc"; else echo "$cc"; fi
+}
+wine_cxx_cmd() {
+    local cxx
+    cxx="$(whisky_clang23_macos_dir)/clangxx23-macos-x86_64"
+    if whisky_ccache_on; then echo "ccache $cxx -std=gnu++26"; else echo "$cxx -std=gnu++26"; fi
+}
 
 # wine_configure <build_dir> [extra_configure_flags...] — cd into build_dir and
 # run Wine's ../configure for the x86_64/Rosetta build inside an `env -i` clean
 # room. The env/toolchain block and the flag list are IDENTICAL for both callers;
 # the extra flags are the only divergence (proton passes --disable-tests, the
-# msync test build passes none). Extra flags are emitted right after
-# --without-gstreamer — exactly where --disable-tests sat in the original proton
-# command — so the generated configure line stays byte-for-byte identical to the
-# pre-refactor invocation in BOTH callers. (An empty "$@" expands to zero words,
-# so the test build gets the list with nothing inserted there.)
+# msync test build passes none).
 # NOTE: cds into build_dir; the cwd persists to the caller's subsequent `make`.
 wine_configure() {
     local build_dir="$1"; shift
@@ -350,33 +409,33 @@ wine_configure() {
     # width and -fno-omit-frame-pointer on the unix side so sample(1) stacks
     # stay readable at -O2. On the 32-bit PE side, -mfpmath=sse eliminates x87
     # scalar float codegen (which Rosetta 2 emulates in software, ~30-50x slower
-    # than ARM64 FP); GCC pairs it safely with Wine's -mpreferred-stack-boundary=2
-    # via dynamic stack realignment when needed.
+    # than ARM64 FP); Clang handles 32-byte dynamic stack realignment natively.
     unix_cflags="-O2 -fno-omit-frame-pointer $WHISKY_X86_64_ARCH_FLAGS -I$X86_DEPS/include -I$X86_DEPS/include/freetype2"
     i386_pe_cflags="-g -O2 $WHISKY_I386_ARCH_FLAGS"
     x86_64_pe_cflags="-g -O2 $WHISKY_X86_64_ARCH_FLAGS"
     if [ "${WHISKY_WINE_UBSAN_TRAP:-0}" = "1" ]; then
         unix_cflags="$unix_cflags -fsanitize=undefined -fsanitize-trap=undefined"
-        i386_pe_cflags="$i386_pe_cflags -fsanitize=undefined -fsanitize-undefined-trap-on-error"
-        x86_64_pe_cflags="$x86_64_pe_cflags -fsanitize=undefined -fsanitize-undefined-trap-on-error"
+        i386_pe_cflags="$i386_pe_cflags -fsanitize=undefined -fsanitize-trap=undefined"
+        x86_64_pe_cflags="$x86_64_pe_cflags -fsanitize=undefined -fsanitize-trap=undefined"
     fi
-    flags_sig="unix=${unix_cflags}|i386=${i386_pe_cflags}|x86_64=${x86_64_pe_cflags}"
+    flags_sig="tc=clang23+llvm-mingw23|unix=${unix_cflags}|i386=${i386_pe_cflags}|x86_64=${x86_64_pe_cflags}"
     flags_stamp="$build_dir/.whisky-cflags"
     if [ -f "$build_dir/Makefile" ] && [ "$(cat "$flags_stamp" 2>/dev/null || true)" != "$flags_sig" ]; then
-        echo "=== Wine compiler flags changed; wiping stale build tree ($build_dir) ==="
+        echo "=== Wine toolchain/flags changed; wiping stale build tree ($build_dir) ==="
         rm -rf "$build_dir"
         mkdir -p "$build_dir"
     fi
     if whisky_ccache_on; then
         echo "=== Using ccache (WHISKY_CCACHE=0 to disable) ==="
     fi
-    cd "$build_dir"
+    cd "$build_dir" || return 1
     arch -x86_64 env -i \
         HOME="$HOME" \
         TMPDIR="${TMPDIR:-/private/tmp}" \
         PATH="$clean_path" \
         DEVELOPER_DIR="$DEVELOPER_DIR" \
         MACOSX_DEPLOYMENT_TARGET="$WHISKY_MACOS_DEPLOYMENT_TARGET" \
+        WHISKY_CCACHE="${WHISKY_CCACHE:-1}" \
         CC="$cc_cmd" \
         CXX="$cxx_cmd" \
         PKG_CONFIG="$arm_prefix/bin/pkg-config" \
@@ -392,6 +451,7 @@ wine_configure() {
         CPPFLAGS="-I$X86_DEPS/include -I$X86_DEPS/include/freetype2" \
         ../configure \
             --enable-archs=i386,x86_64 \
+            --with-mingw=llvm-mingw \
             --with-vulkan \
             `# wmvcore's IWMSyncReader lives in dlls/winegstreamer on wg_parser;` \
             `# without it a game playing a WMV dies on the delay-load. Asked for` \
@@ -546,7 +606,7 @@ int main(int argc, char **argv) {
     return 0;
 }
 EOF
-    if xcrun clang -arch x86_64 -O2 "$tmpdir/warm.c" -o "$helper" 2>/dev/null; then
+    if "$(whisky_clang23_macos_dir)/clang23-macos-x86_64" -std=gnu23 -O2 "$tmpdir/warm.c" -o "$helper" 2>/dev/null; then
         echo "=== Pre-warming Rosetta AOT cache (${#existing[@]} module(s)) ==="
         DYLD_FALLBACK_LIBRARY_PATH="$INSTALL_DIR/Wine/lib" \
             arch -x86_64 "$helper" "${existing[@]}" >/dev/null 2>&1 || true

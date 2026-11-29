@@ -23,12 +23,15 @@ if [ ! -f "$LLVM_SOURCE/llvm/CMakeLists.txt" ]; then
     tar -xf "$LLVM_ARCHIVE" -C "$PROJECT_DIR/vendor/llvm23-source"
 fi
 
-echo "=== Configuring LLVM $LLVM_VERSION for x86_64 macOS ==="
+CLANG23_MACOS_BIN="$(whisky_clang23_macos_dir)"
+echo "=== Configuring LLVM $LLVM_VERSION for x86_64 macOS (Clang 23) ==="
 CCACHE_DISABLE=1 cmake \
     -S "$LLVM_SOURCE/llvm" \
     -B "$LLVM_BUILD" \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER="$CLANG23_MACOS_BIN/clang23-macos-x86_64" \
+    -DCMAKE_CXX_COMPILER="$CLANG23_MACOS_BIN/clangxx23-macos-x86_64" \
     -DCMAKE_CXX_STANDARD=26 \
     -DCMAKE_INSTALL_PREFIX="$LLVM_PREFIX" \
     -DCMAKE_OSX_ARCHITECTURES=x86_64 \

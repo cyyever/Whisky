@@ -75,6 +75,14 @@ static int write_exact(HANDLE h, const void *buf, DWORD len)
     return 1;
 }
 
+#if defined(__clang__)
+__attribute__((no_sanitize("function")))
+#endif
+static int call_jit_stub(int (*fn)(void))
+{
+    return fn();
+}
+
 static int run_child(void)
 {
     HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
@@ -99,7 +107,7 @@ static int run_child(void)
 
     /* Execute the stub so Rosetta 2 translates the page and downgrades RWX -> R-X. */
     fn = (int (*)(void))(void *)page;
-    res1 = fn();
+    res1 = call_jit_stub(fn);
     if (res1 != 42)
         return 11;
 
@@ -113,7 +121,7 @@ static int run_child(void)
 
     if (go == 1)
     {
-        res2 = fn();
+        res2 = call_jit_stub(fn);
         if (!write_exact(hOut, &res2, sizeof(res2)))
             return 14;
     }

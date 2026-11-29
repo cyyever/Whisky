@@ -34,20 +34,28 @@ WINE="$INSTALL_DIR/Wine/bin/wine64"
 export DYLD_FALLBACK_LIBRARY_PATH="$INSTALL_DIR/Wine/lib"
 
 export PATH="/opt/homebrew/bin:/usr/bin:/bin"
-command -v x86_64-w64-mingw32-gcc >/dev/null || {
-    echo "ERROR: mingw-w64 not found (brew install mingw-w64)"; exit 1; }
+PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+if [ -x "$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang" ]; then
+    PE_CC="$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang"
+    PE_UBSAN_FLAGS=(-fsanitize=undefined -fsanitize-trap=undefined)
+elif command -v x86_64-w64-mingw32-gcc >/dev/null; then
+    PE_CC="x86_64-w64-mingw32-gcc"
+    PE_UBSAN_FLAGS=(-fsanitize=undefined -fsanitize-undefined-trap-on-error)
+else
+    echo "ERROR: no x86_64 Windows PE compiler found (run make llvm-mingw)"; exit 1
+fi
 
 mkdir -p "$SCRIPT_DIR/.build"
 WORK=$(mktemp -d "$SCRIPT_DIR/.build/run.XXXXXX")
 EXE="$WORK/loadorder_probe.exe"
-x86_64-w64-mingw32-gcc -O1 -g -fsanitize=undefined -fsanitize-undefined-trap-on-error "$SCRIPT_DIR/loadorder_probe.c" -o "$EXE"
+"$PE_CC" -std=gnu23 -O1 -g "${PE_UBSAN_FLAGS[@]}" "$SCRIPT_DIR/loadorder_probe.c" -o "$EXE"
 
 # Tiny placeholder PE, copied under each module's name into the probe dir so the
 # loader always *finds* a file and reaches get_load_order (see header). It is a
 # native app-dir copy that builtin resolution must override — never loaded itself.
 STUB="$WORK/stub.dll"
 echo '__declspec(dllexport) int stub(void){return 0;}' \
-    | x86_64-w64-mingw32-gcc -shared -o "$STUB" -xc -
+    | "$PE_CC" -shared -o "$STUB" -xc -
 
 # Throwaway prefix — no DllOverrides, so only the load-order default decides.
 export WINEPREFIX="$WORK/prefix"

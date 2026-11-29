@@ -61,16 +61,20 @@ unset LD_LIBRARY_PATH LIBRARY_PATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH 
       CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH \
       PKG_CONFIG_PATH LDFLAGS CPPFLAGS CFLAGS CXXFLAGS OBJCFLAGS
 
+CLANG23_MACOS_BIN="$(whisky_clang23_macos_dir)"
+CLANG23_X86_CC="$CLANG23_MACOS_BIN/clang23-macos-x86_64"
+CLANG23_X86_CXX="$CLANG23_MACOS_BIN/clangxx23-macos-x86_64"
+
 # Outside the submodule: meson self-ignores its build dirs, a file in the source
 # root gets no such cover and leaves the parent repo reporting untracked content.
 CROSS_FILE="$PROJECT_DIR/build/gstreamer-x86_64-darwin-cross.ini"
 mkdir -p "$(dirname "$CROSS_FILE")"
 cat > "$CROSS_FILE" <<EOF
 [binaries]
-c = ['clang', '-arch', 'x86_64']
-cpp = ['clang++', '-arch', 'x86_64']
-objc = ['clang', '-arch', 'x86_64']
-objcpp = ['clang++', '-arch', 'x86_64']
+c = '$CLANG23_X86_CC'
+cpp = '$CLANG23_X86_CXX'
+objc = '$CLANG23_X86_CC'
+objcpp = '$CLANG23_X86_CXX'
 ar = 'ar'
 strip = 'strip'
 pkg-config = '$ARM_BREW_PREFIX/bin/pkg-config'
@@ -199,6 +203,10 @@ echo "=== Configuring GStreamer (x86_64) ==="
 # subproject on (-Dgood=disabled -> enabled) and naming its options in the same
 # command dies with `Unknown option: "gst-plugins-good:videofilter"`. A fresh
 # setup sees the whole option list at once and is fine.
+if [ -d "$BUILD_DIR" ] && [ -f "$BUILD_DIR/build.ninja" ] && ! grep -qF "$CLANG23_X86_CC" "$BUILD_DIR/build.ninja"; then
+    echo "=== GStreamer build dir uses a stale compiler; rebuilding from scratch ==="
+    rm -rf "$BUILD_DIR"
+fi
 if [ -d "$BUILD_DIR" ]; then
     if ! meson setup --reconfigure "${meson_args[@]}"; then
         echo "=== Reconfigure failed (subproject set likely changed); starting over ==="

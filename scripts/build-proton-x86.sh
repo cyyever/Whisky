@@ -39,9 +39,6 @@ if [ ! -f "$X86_DEPS/.built" ]; then
     exit 1
 fi
 
-# Use native build tools and the x86_64 libraries staged by build-x86-deps.sh.
-ARM_BREW_PREFIX="$(brew --prefix)"
-
 # Keep the build tree for incremental builds. make clean-proton removes it.
 mkdir -p "$BUILD_DIR"
 
@@ -61,6 +58,8 @@ arch -x86_64 env -i \
     TMPDIR="${TMPDIR:-/private/tmp}" \
     PATH="$CLEAN_PATH" \
     DEVELOPER_DIR="$DEVELOPER_DIR" \
+    MACOSX_DEPLOYMENT_TARGET="$WHISKY_MACOS_DEPLOYMENT_TARGET" \
+    WHISKY_CCACHE="${WHISKY_CCACHE:-1}" \
     make -j"$NCPU"
 
 echo "=== Installing to $INSTALL_DIR ==="
@@ -68,13 +67,17 @@ mkdir -p "$INSTALL_DIR"
 TMPINSTALL=$(mktemp -d)
 WINE_STAGE=$(mktemp -d "$INSTALL_DIR/.Wine-stage.XXXXXX")
 VERSION_STAGE="$INSTALL_DIR/.WhiskyWineVersion.plist.$$"
-INSTALL_COMMITTED=0
 cleanup_install() {
     rm -rf "$TMPINSTALL" "$VERSION_STAGE"
     [ -z "$WINE_STAGE" ] || rm -rf "$WINE_STAGE"
 }
 trap cleanup_install EXIT
-arch -x86_64 make install DESTDIR="$TMPINSTALL"
+arch -x86_64 env \
+    PATH="$CLEAN_PATH" \
+    DEVELOPER_DIR="$DEVELOPER_DIR" \
+    MACOSX_DEPLOYMENT_TARGET="$WHISKY_MACOS_DEPLOYMENT_TARGET" \
+    WHISKY_CCACHE="${WHISKY_CCACHE:-1}" \
+    make install DESTDIR="$TMPINSTALL"
 
 WINE_INSTALL_BIN=$(find "$TMPINSTALL" -name "wine" -type f | head -1)
 WINE_INSTALL_ROOT=$(dirname "$(dirname "$WINE_INSTALL_BIN")")
@@ -84,11 +87,7 @@ find "$WINE_INSTALL_ROOT/lib/wine" -name '*.a' -delete
 rm -rf "$WINE_INSTALL_ROOT/share/man"
 if [ "$WINE_BUILD" = "release" ]; then
     echo "=== Stripping PE debug info (release install) ==="
-    MINGW_STRIP="$ARM_BREW_PREFIX/bin/x86_64-w64-mingw32-strip"
-    if [ ! -x "$MINGW_STRIP" ]; then
-        echo "ERROR: $MINGW_STRIP not found (brew install mingw-w64)"
-        exit 1
-    fi
+    MINGW_STRIP="$(whisky_llvm_mingw_dir)/llvm-strip"
     find "$WINE_INSTALL_ROOT/lib/wine" \( -name '*.dll' -o -name '*.exe' \
         -o -name '*.sys' -o -name '*.cpl' -o -name '*.ocx' -o -name '*.acm' \
         -o -name '*.drv' -o -name '*.ax' -o -name '*.com' \) \
@@ -230,37 +229,33 @@ INFEOF
     ' "$WINE_INF" > "$WINE_INF.new" && mv "$WINE_INF.new" "$WINE_INF"
 fi
 
-# Build wineserver as native arm64: it is an independent daemon that executes
-# no x86 Windows code and communicates with Rosetta x86_64 wine64 clients over
-# LP64 little-endian Unix sockets / shared memory (patch 0003 advertises AMD64).
-echo "=== Building native arm64 wineserver ==="
+# Build wineserver as native arm64 using Homebrew Clang 23: it is an
+# independent daemon that executes no x86 Windows code and communicates with
+# Rosetta x86_64 wine64 clients over LP64 little-endian Unix sockets / shared
+# memory (patch 0003 advertises AMD64).
+echo "=== Building native arm64 wineserver (Clang 23) ==="
 WS_OBJ="$WINE_SRC/build/server-arm64"
 rm -rf "$WS_OBJ" && mkdir -p "$WS_OBJ"
-WS_CFLAGS="-O2 -flto=thin"
+WS_CC="$(whisky_clang23_macos_dir)/clang23-macos-arm64"
+WS_CFLAGS="-std=gnu23 -O2 -flto=thin"
 WS_LDFLAGS="-flto=thin"
-WS_CC="clang"
-WS_SDK_FLAGS=""
 if [ "${WHISKY_WINE_ASAN:-0}" = "1" ]; then
-    if [ -x /opt/homebrew/opt/llvm/bin/clang ]; then
-        WS_CC="/opt/homebrew/opt/llvm/bin/clang"
-        WS_SDK_FLAGS="-isysroot $(xcrun --show-sdk-path)"
-        echo "=== Enabling ASan + UBSan + LSan (LLVM) on arm64 wineserver ==="
-    else
-        echo "=== Enabling ASan + UBSan (Apple Clang) on arm64 wineserver ==="
-    fi
-    WS_CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=function -fno-sanitize-recover=undefined"
-    WS_LDFLAGS="-fsanitize=address,undefined -fno-sanitize=function"
+    echo "=== Enabling ASan + UBSan + LSan (Clang 23) on arm64 wineserver ==="
+    WS_CFLAGS="-std=gnu23 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+    WS_LDFLAGS="-fsanitize=address,undefined"
 fi
+WS_PREFIX=()
+if whisky_ccache_on; then WS_PREFIX=(ccache); fi
 for f in "$WINE_SRC"/server/*.c; do
     base=$(basename "$f" .c)
-    ccache "$WS_CC" -arch arm64 $WS_SDK_FLAGS $WS_CFLAGS -c -o "$WS_OBJ/${base}.o" "$f" \
+    "${WS_PREFIX[@]}" "$WS_CC" $WS_CFLAGS -c -o "$WS_OBJ/${base}.o" "$f" \
         -I"$WINE_SRC/build/server" -I"$WINE_SRC/server" \
         -I"$WINE_SRC/build/include" -I"$WINE_SRC/include" \
         -D__WINESRC__ -DWINE_UNIX_LIB \
         -DBINDIR='"/usr/local/bin"' -DDATADIR='"/usr/local/share"' \
         -fvisibility=hidden -fno-stack-protector -fno-strict-aliasing
 done
-"$WS_CC" -arch arm64 $WS_SDK_FLAGS $WS_LDFLAGS -o "$WINE_STAGE/bin/wineserver" "$WS_OBJ"/*.o
+"$WS_CC" $WS_LDFLAGS -o "$WINE_STAGE/bin/wineserver" "$WS_OBJ"/*.o
 rm -rf "$WS_OBJ"
 
 # Remove Wine SDK/build-time tools not used at runtime
@@ -313,7 +308,6 @@ rm -rf "$INSTALL_DIR/Wine"
 mv "$WINE_STAGE" "$INSTALL_DIR/Wine"
 WINE_STAGE=""
 mv "$VERSION_STAGE" "$INSTALL_DIR/WhiskyWineVersion.plist"
-INSTALL_COMMITTED=1
 
 prewarm_rosetta_aot \
     "$INSTALL_DIR/Wine/lib/wine/x86_64-unix/ntdll.so" \

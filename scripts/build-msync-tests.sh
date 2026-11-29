@@ -70,8 +70,11 @@ echo "=== Building the two sync test PEs with $NCPU cores ==="
 # built) deps — NOT the full ~340-dir test suite.
 arch -x86_64 env -i \
     HOME="$HOME" \
+    TMPDIR="${TMPDIR:-/private/tmp}" \
     PATH="$CLEAN_PATH" \
     DEVELOPER_DIR="$DEVELOPER_DIR" \
+    MACOSX_DEPLOYMENT_TARGET="$WHISKY_MACOS_DEPLOYMENT_TARGET" \
+    WHISKY_CCACHE="${WHISKY_CCACHE:-1}" \
     make -j"$NCPU" dlls/ntdll/tests/all dlls/kernel32/tests/all
 
 echo ""

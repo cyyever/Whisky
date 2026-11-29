@@ -68,7 +68,7 @@ run_cpp_test "metal_reference"     0 ",float-divide-by-zero" "$MULLION/tests/hos
 run_cpp_test "packed_variant_list" 1 ",float-divide-by-zero" "$MULLION/tests/host/packed_variant_list.cpp"
 run_cpp_test "private_data"        1 ",float-divide-by-zero" "$MULLION/tests/host/private_data.cpp" "$MULLION/src/util/com/com_private_data.cpp"
 run_cpp_test "denorm"              1 ""                      "$MULLION/tests/host/denorm.cpp"
-run_cpp_test "sha1"                1 ",float-divide-by-zero" "$MULLION/tests/host/sha1.cpp" "$MULLION/src/util/sha1/sha1.c"
+run_cpp_test "sha1"                1 ",float-divide-by-zero" "$MULLION/tests/host/sha1.cpp" -x c++ "$MULLION/src/util/sha1/sha1.c"
 
 # Objective-C + SQLite + Metal shader store test
 "$CC" -arch arm64 -isysroot "$SDK" -O1 -g -fno-omit-frame-pointer -ObjC -w \

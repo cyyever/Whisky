@@ -98,9 +98,20 @@ unpack() {
 
 # Shared by the autotools and cmake builds. -headerpad_max_install_names so the
 # install_name_tool rewrites in build-proton-x86.sh always fit.
-CC_CMD="clang -arch x86_64 $WHISKY_X86_64_ARCH_FLAGS"
-CXX_CMD="clang++ -arch x86_64 $WHISKY_X86_64_ARCH_FLAGS -std=c++26"
-if whisky_ccache_on; then CC_CMD="ccache $CC_CMD"; CXX_CMD="ccache $CXX_CMD"; fi
+CLANG23_MACOS_BIN="$(whisky_clang23_macos_dir)"
+CLANG23_X86_CC="$CLANG23_MACOS_BIN/clang23-macos-x86_64"
+CLANG23_X86_CXX="$CLANG23_MACOS_BIN/clangxx23-macos-x86_64"
+CC_CMD="$CLANG23_X86_CC $WHISKY_X86_64_ARCH_FLAGS"
+CXX_CMD="$CLANG23_X86_CXX $WHISKY_X86_64_ARCH_FLAGS -std=c++26"
+CCACHE_CMAKE_ARGS=()
+if whisky_ccache_on; then
+    CC_CMD="ccache $CC_CMD"
+    CXX_CMD="ccache $CXX_CMD"
+    CCACHE_CMAKE_ARGS=(
+        -DCMAKE_C_COMPILER_LAUNCHER=ccache
+        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    )
+fi
 X86_LDFLAGS="-L$PREFIX/lib -Wl,-headerpad_max_install_names"
 
 # A developer shell can point these at arm64 libraries, and they reach the
@@ -131,8 +142,13 @@ cmake_build() {
     rm -rf "$build"
     cmake -S "$src" -B "$build" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER="$CLANG23_X86_CC" \
+        -DCMAKE_CXX_COMPILER="$CLANG23_X86_CXX" \
+        -DCMAKE_C_FLAGS="$WHISKY_X86_64_ARCH_FLAGS" \
+        -DCMAKE_CXX_FLAGS="$WHISKY_X86_64_ARCH_FLAGS" \
         -DCMAKE_CXX_STANDARD=26 \
         -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$WHISKY_MACOS_DEPLOYMENT_TARGET" \
         -DCMAKE_INSTALL_PREFIX="$PREFIX" \
         -DCMAKE_PREFIX_PATH="$PREFIX" \
         -DCMAKE_FIND_ROOT_PATH="$PREFIX" \
@@ -142,6 +158,7 @@ cmake_build() {
         `# while building fonts/) unable to find libfreetype at all; the bundle` \
         `# step in build-proton-x86.sh rewrites these to @rpath anyway.` \
         -DCMAKE_INSTALL_NAME_DIR="$PREFIX/lib" \
+        ${CCACHE_CMAKE_ARGS[@]+"${CCACHE_CMAKE_ARGS[@]}"} \
         "$@"
     cmake --build "$build" --parallel "$(whisky_ncpu)"
     cmake --install "$build"

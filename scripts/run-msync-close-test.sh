@@ -23,11 +23,10 @@ fi
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/msync-close-during-wait-test.c"
 OUT="$(dirname "$SRC")/msync-close-during-wait-test.exe"
 
-CC="$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
-[ -x "$CC" ] || { echo "ERROR: mingw x86_64 gcc not found ($CC)"; exit 1; }
+CC="$(whisky_llvm_mingw_dir)/x86_64-w64-mingw32-clang"
 
 echo "=== compiling $SRC ==="
-"$CC" -O2 -o "$OUT" "$SRC"
+"$CC" -std=gnu23 -O2 -o "$OUT" "$SRC"
 echo "  built: $OUT"
 
 run_mode() {

@@ -22,7 +22,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/whisky-fuzz.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 COMMON_FLAGS=(
-    -arch arm64 -isysroot "$SDK" -O1 -g -fno-omit-frame-pointer
+    -arch arm64 -isysroot "$SDK" -std=gnu23 -O1 -g -fno-omit-frame-pointer
     -fsanitize=fuzzer,address,undefined,nullability,local-bounds,float-divide-by-zero
     -fno-sanitize-recover=all
     -Wall -Wextra

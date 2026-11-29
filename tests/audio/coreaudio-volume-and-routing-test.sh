@@ -44,7 +44,7 @@ else
     ASAN_OPTS="detect_leaks=0:detect_stack_use_after_return=1:strict_string_checks=1:check_initialization_order=1:strict_init_order=1:halt_on_error=1:exitcode=77"
     LLVM_EXTRA_SAN=0
 fi
-"$HOST_CC" -arch arm64 -isysroot "$SDK" -O1 -g -fno-omit-frame-pointer \
+"$HOST_CC" -arch arm64 -isysroot "$SDK" -std=gnu23 -O1 -g -fno-omit-frame-pointer \
     -fsanitize=address,undefined,nullability,local-bounds,float-divide-by-zero -fno-sanitize-recover=all \
     -Wall -Wextra \
     -I"$PROJECT_DIR/vendor/proton-wine/dlls/winecoreaudio.drv" \
@@ -53,7 +53,7 @@ fi
 ASAN_OPTIONS="$ASAN_OPTS" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
     "$WORK/volume-scale-unit-test"
 if [ "$LLVM_EXTRA_SAN" = "1" ]; then
-    "$HOST_CC" -arch arm64 -isysroot "$SDK" -O1 -g -fno-omit-frame-pointer \
+    "$HOST_CC" -arch arm64 -isysroot "$SDK" -std=gnu23 -O1 -g -fno-omit-frame-pointer \
         -fsanitize=realtime -Wall -Wextra \
         -I"$PROJECT_DIR/vendor/proton-wine/dlls/winecoreaudio.drv" \
         "$PROJECT_DIR/tests/audio/volume-scale-unit-test.c" \
@@ -61,7 +61,7 @@ if [ "$LLVM_EXTRA_SAN" = "1" ]; then
     RTSAN_OPTIONS="halt_on_error=1" "$WORK/volume-scale-rtsan" >/dev/null
     echo "volume-scale-unit-test (RTSan nonblocking): PASS"
 
-    "$HOST_CC" -arch arm64 -isysroot "$SDK" -O1 -g -fno-omit-frame-pointer \
+    "$HOST_CC" -arch arm64 -isysroot "$SDK" -std=gnu23 -O1 -g -fno-omit-frame-pointer \
         -fsanitize=type -Wall -Wextra \
         -I"$PROJECT_DIR/vendor/proton-wine/dlls/winecoreaudio.drv" \
         "$PROJECT_DIR/tests/audio/volume-scale-unit-test.c" \
@@ -70,7 +70,7 @@ if [ "$LLVM_EXTRA_SAN" = "1" ]; then
     echo "volume-scale-unit-test (TySan strict-aliasing): PASS"
 fi
 if [ -f /usr/lib/libgmalloc.dylib ]; then
-    xcrun clang -arch arm64 -O1 -g -Wall -Wextra \
+    "$HOST_CC" -arch arm64 -isysroot "$SDK" -std=gnu23 -O1 -g -Wall -Wextra \
         -I"$PROJECT_DIR/vendor/proton-wine/dlls/winecoreaudio.drv" \
         "$PROJECT_DIR/tests/audio/volume-scale-unit-test.c" \
         -o "$WORK/volume-scale-gmalloc" -lm
@@ -80,7 +80,14 @@ fi
 
 echo ""
 echo "=== 2. Compile live WASAPI test PE (UBSan trap) ==="
-x86_64-w64-mingw32-gcc -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-undefined-trap-on-error \
+if [ -x "$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang" ]; then
+    PE_CC="$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang"
+    PE_UBSAN_FLAGS=(-fsanitize=undefined -fsanitize-trap=undefined)
+else
+    PE_CC="x86_64-w64-mingw32-gcc"
+    PE_UBSAN_FLAGS=(-fsanitize=undefined -fsanitize-undefined-trap-on-error)
+fi
+"$PE_CC" -std=gnu23 -O1 -g -Wall -Wextra "${PE_UBSAN_FLAGS[@]}" \
     -o "$WORK/wasapi-volume-and-routing-test.exe" \
     "$PROJECT_DIR/tests/audio/wasapi-volume-and-routing-test.c" \
     -lole32 -luuid

@@ -4,7 +4,49 @@ set -e
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 source "$PROJECT_DIR/scripts/lib/mullion.sh"
 check_mullion_source
-require_tools meson ninja x86_64-w64-mingw32-gcc x86_64-w64-mingw32-g++ x86_64-w64-mingw32-strip
+require_tools meson ninja
+
+LLVM_MINGW_BIN="$(whisky_llvm_mingw_dir)"
+CLANG23_MACOS_BIN="$(whisky_clang23_macos_dir)"
+MULLION_CROSS64="$PROJECT_DIR/build/mullion-llvm23-win64.txt"
+MULLION_NATIVE="$PROJECT_DIR/build/mullion-llvm23-native.txt"
+mkdir -p "$(dirname "$MULLION_CROSS64")"
+
+write_if_changed() {
+    local dst="$1" tmp="$1.tmp.$$"
+    cat > "$tmp"
+    if [ -f "$dst" ] && cmp -s "$tmp" "$dst"; then
+        rm -f "$tmp"
+    else
+        mv "$tmp" "$dst"
+    fi
+}
+
+write_if_changed "$MULLION_CROSS64" <<EOF
+[binaries]
+c = '$LLVM_MINGW_BIN/x86_64-w64-mingw32-clang'
+cpp = '$LLVM_MINGW_BIN/x86_64-w64-mingw32-clang++'
+ar = '$LLVM_MINGW_BIN/x86_64-w64-mingw32-ar'
+strip = '$LLVM_MINGW_BIN/x86_64-w64-mingw32-strip'
+windres = '$LLVM_MINGW_BIN/x86_64-w64-mingw32-windres'
+
+[properties]
+needs_exe_wrapper = true
+
+[host_machine]
+system = 'windows'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'
+EOF
+
+write_if_changed "$MULLION_NATIVE" <<EOF
+[binaries]
+c = '$CLANG23_MACOS_BIN/clang23-macos-x86_64'
+cpp = '$CLANG23_MACOS_BIN/clangxx23-macos-x86_64'
+objc = '$CLANG23_MACOS_BIN/clang23-macos-x86_64'
+objcpp = '$CLANG23_MACOS_BIN/clangxx23-macos-x86_64'
+EOF
 
 LLVM_PREFIX=$(mullion_llvm_prefix)
 WINE_BUILD="$PROJECT_DIR/vendor/proton-wine/build"
@@ -26,8 +68,8 @@ fi
 TESTS_OPT="${WHISKY_MULLION_TESTS:-false}"
 
 MESON_OPTIONS=(
-    --cross-file "$MULLION_DIR/build-win64.txt"
-    --native-file "$MULLION_DIR/build-native-llvm23.txt"
+    --cross-file "$MULLION_CROSS64"
+    --native-file "$MULLION_NATIVE"
     --prefix "$MULLION_STAGE"
     --buildtype release
     -Dstrip="$STRIP_OPT"
@@ -37,7 +79,6 @@ MESON_OPTIONS=(
     -Dbuild_airconv_for_windows=false
     "-Dc_args=['-march=x86-64-v3','-mprefer-vector-width=128']"
     "-Dcpp_args=['-march=x86-64-v3','-mprefer-vector-width=128']"
-    -Dcpp_link_args=-lstdc++exp
     -Denable_d3d12=true
     -Denable_tests="$TESTS_OPT"
 )
@@ -45,9 +86,13 @@ MESON_OPTIONS=(
 CMD_LINE_FILE="$MULLION_BUILD/meson-private/cmd_line.txt"
 if [ ! -f "$MULLION_BUILD/build.ninja" ] || [ ! -f "$CMD_LINE_FILE" ]; then
     (cd "$MULLION_DIR" && meson setup "${MESON_OPTIONS[@]}" "$MULLION_BUILD")
-elif ! grep -Fq "$MULLION_DIR/build-native-llvm23.txt" "$CMD_LINE_FILE"; then
-    # Meson caches compiler selection. Recreate old Apple Clang configurations once.
-    (cd "$MULLION_DIR" && meson setup --wipe "${MESON_OPTIONS[@]}" "$MULLION_BUILD")
+elif ! grep -Fq "$MULLION_NATIVE" "$CMD_LINE_FILE" ||
+     ! grep -Fq "$MULLION_CROSS64" "$CMD_LINE_FILE" ||
+     grep -Fq "lstdc++exp" "$CMD_LINE_FILE"; then
+    # Meson caches compiler selection and preserves old options across --wipe.
+    # Start fresh when switching toolchains or dropping GCC-only link flags.
+    rm -rf "$MULLION_BUILD"
+    (cd "$MULLION_DIR" && meson setup "${MESON_OPTIONS[@]}" "$MULLION_BUILD")
 elif ! grep -Fqx "strip = $STRIP_OPT" "$CMD_LINE_FILE" ||
      ! grep -Fqx "enable_tests = $TESTS_OPT" "$CMD_LINE_FILE" ||
      ! grep -Fqx "native_llvm_path = $LLVM_PREFIX" "$CMD_LINE_FILE" ||
