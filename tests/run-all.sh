@@ -133,6 +133,7 @@ if [ -x "$WINE" ]; then
     run_case "build-codegen-contract"        bash "$PROJECT_DIR/tests/build-codegen-contract-test.sh"
     run_case "loadorder-builtins"            bash "$PROJECT_DIR/tests/loadorder/run.sh"
     run_case "audio-coreaudio-vol-route-ev"  bash "$PROJECT_DIR/tests/audio/coreaudio-volume-and-routing-test.sh"
+    run_case "audio-coreaudio-acoustic-tap"  bash "$PROJECT_DIR/tests/audio/coreaudio-acoustic-tap-test.sh"
     run_case "audio-name-growth"             bash "$PROJECT_DIR/tests/audio/audio-name-growth-test.sh"
     if [ -f "$PROJECT_DIR/scripts/lib/mullion.sh" ]; then
         run_case "d3d12-builtins"            bash "$PROJECT_DIR/tests/d3d12/run.sh"
@@ -169,9 +170,15 @@ if [ -x "$WINE" ]; then
             local srv_prefix="$TMPDIR_PE/prefix-msync-srv"
             mkdir -p "$port_prefix" "$srv_prefix"
             "$PE_CC64" "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/tests/msync-multi-wait-stress-test.c"
-            # 1) Default WINEMSYNC=1 (inproc_sync msync backend)
-            WINEPREFIX="$TMPDIR_PE/prefix" WINEMSYNC=1 WINEDEBUG=-all \
-                perl -e 'alarm 45; exec @ARGV' "$WINE" "$exe"
+            # 1) Default WINEMSYNC=1 (inproc_sync msync backend) with err+msync regression guard
+            local msync_err="$TMPDIR_PE/msync-stress-err.log"
+            WINEPREFIX="$TMPDIR_PE/prefix" WINEMSYNC=1 WINEDEBUG=-all,err+msync \
+                perl -e 'alarm 45; exec @ARGV' "$WINE" "$exe" 2>"$msync_err"
+            if grep -q "err:msync:" "$msync_err"; then
+                echo "FAIL: unexpected err:msync: lines during WINEMSYNC=1 multi-wait stress:"
+                grep "err:msync:" "$msync_err" | head -10
+                return 1
+            fi
             # 2) Server-side baseline (WINEMSYNC=0) in its own prefix
             WINEPREFIX="$srv_prefix" WINEMSYNC=0 WINEDEBUG=-all \
                 perl -e 'alarm 45; exec @ARGV' "$WINE" "$exe"
