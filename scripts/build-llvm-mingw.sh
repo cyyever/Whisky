@@ -219,19 +219,29 @@ build_compiler_rt() {
         -DLLVM_CONFIG_PATH="$LLVM_BIN/llvm-config"
     CCACHE_DISABLE=1 ninja -C "$BUILD_ROOT/compiler-rt-$triple" -j "$NCPU" install
 
-    # compiler-rt installs clang_rt.builtins-<arch>.lib under lib/windows/,
-    # while Clang 23's per-target runtime layout looks for the path reported by
+    # compiler-rt installs libclang_rt.builtins-<arch>.a (MinGW) or
+    # clang_rt.builtins-<arch>.lib (Windows) under lib/windows/, while Clang 23's
+    # per-target runtime layout looks for the path reported by
     # -print-libgcc-file-name (e.g. lib/x86_64-w64-windows-gnu/libclang_rt.builtins.a).
-    local installed="$RES_OUT/lib/windows/clang_rt.builtins-$rt_arch.lib"
+    local installed=""
+    if [ -f "$RES_OUT/lib/windows/libclang_rt.builtins-$rt_arch.a" ]; then
+        installed="$RES_OUT/lib/windows/libclang_rt.builtins-$rt_arch.a"
+    elif [ -f "$RES_OUT/lib/windows/clang_rt.builtins-$rt_arch.lib" ]; then
+        installed="$RES_OUT/lib/windows/clang_rt.builtins-$rt_arch.lib"
+    else
+        echo "ERROR: expected compiler-rt archive missing under $RES_OUT/lib/windows/" >&2
+        ls -la "$RES_OUT/lib/windows/" >&2 || true
+        exit 1
+    fi
     local expected
     expected="$(CCACHE_DISABLE=1 "$PREFIX/bin/$triple-clang" -print-libgcc-file-name)"
-    [ -f "$installed" ] || {
-        echo "ERROR: expected compiler-rt archive missing at $installed" >&2
-        exit 1
-    }
     mkdir -p "$(dirname "$expected")"
-    cp "$installed" "$expected"
-    ln -sfn "clang_rt.builtins-$rt_arch.lib" "$RES_OUT/lib/windows/libclang_rt.builtins-$rt_arch.a"
+    if [ "$installed" != "$expected" ]; then
+        cp "$installed" "$expected"
+    fi
+    if [ ! -e "$RES_OUT/lib/windows/libclang_rt.builtins-$rt_arch.a" ]; then
+        ln -sfn "$(basename "$installed")" "$RES_OUT/lib/windows/libclang_rt.builtins-$rt_arch.a"
+    fi
 }
 
 build_compiler_rt "x86_64-w64-mingw32" "$WHISKY_X86_64_ARCH_FLAGS" "x86_64"
