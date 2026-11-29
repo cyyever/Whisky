@@ -59,13 +59,10 @@ static void expect_unix_unset(const char *tag, const char *name)
 static int run_child(const wchar_t *self, const wchar_t *arg, const wchar_t *env_block)
 {
     wchar_t cmd[MAX_PATH + 64];
-    STARTUPINFOW si;
-    PROCESS_INFORMATION pi;
+    STARTUPINFOW si = { .cb = sizeof(si) };
+    PROCESS_INFORMATION pi = {};
     DWORD exit_code = 99;
 
-    memset(&si, 0, sizeof(si));
-    si.cb = sizeof(si);
-    memset(&pi, 0, sizeof(pi));
     swprintf(cmd, MAX_PATH + 64, L"\"%s\" %s", self, arg);
 
     if (!CreateProcessW(self, cmd, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT,

@@ -28,8 +28,7 @@ struct ws_cmsghdr
 static size_t convert_ip_cmsgs(const uint8_t *src, size_t src_len,
                                uint8_t *dst, size_t dst_cap, int *truncated)
 {
-    struct msghdr msg;
-    memset(&msg, 0, sizeof(msg));
+    struct msghdr msg = {};
     msg.msg_control = (void *)src;
     msg.msg_controllen = (socklen_t)src_len;
 

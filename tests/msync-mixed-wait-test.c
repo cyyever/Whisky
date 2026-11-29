@@ -165,10 +165,10 @@ static void test_auto_event_and_named_pipe(void)
 {
     WCHAR pipe_name[128];
     HANDLE ev, pipe, th;
-    OVERLAPPED ov;
+    OVERLAPPED ov = {};
     HANDLE handles[2];
     struct delayed_signal ds;
-    struct pipe_connector pc;
+    struct pipe_connector pc = {};
     ULONGLONG t0, elapsed;
     DWORD r, gle;
     BOOL ok;
@@ -190,7 +190,6 @@ static void test_auto_event_and_named_pipe(void)
 
     /* Start pending overlapped ConnectNamedPipe with ov.hEvent == NULL so the
      * pipe handle itself is unsignaled until a client connects. */
-    memset(&ov, 0, sizeof(ov));
     ok = ConnectNamedPipe(pipe, &ov);
     gle = GetLastError();
     CHECK(!ok && gle == ERROR_IO_PENDING,
@@ -215,7 +214,6 @@ static void test_auto_event_and_named_pipe(void)
     printf("  2b msync auto-event wake: %llu ms\n", (unsigned long long)elapsed);
 
     /* 2c. Connect pipe client while waiting on [auto_event, pipe] */
-    memset(&pc, 0, sizeof(pc));
     wcscpy(pc.name, pipe_name);
     pc.delay_ms = 80;
     pc.client = INVALID_HANDLE_VALUE;

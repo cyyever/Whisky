@@ -66,13 +66,12 @@ static void check_eq(const char *label, LONG got, LONG want)
  * 1680x1050, the exact RE2 mode), or any smaller mode if none has a different aspect. */
 static BOOL pick_test_mode(const WCHAR *device, const DEVMODEW *orig, DEVMODEW *out)
 {
-    DEVMODEW dm, fallback = {0};
+    DEVMODEW fallback = {};
     BOOL have_fallback = FALSE;
 
     for (DWORD i = 0; ; i++)
     {
-        memset(&dm, 0, sizeof(dm));
-        dm.dmSize = sizeof(dm);
+        DEVMODEW dm = { .dmSize = sizeof(dm) };
         if (!EnumDisplaySettingsW(device, i, &dm))
             break;
         if (dm.dmBitsPerPel != 32)
@@ -111,7 +110,7 @@ static BOOL pick_test_mode(const WCHAR *device, const DEVMODEW *orig, DEVMODEW *
 int main(void)
 {
     MONITORINFOEXW mi;
-    DEVMODEW orig_mode, target_mode, cur_mode;
+    DEVMODEW orig_mode = {}, target_mode, cur_mode = {};
     WNDCLASSW wc = {0};
     HWND hwnd = NULL;
     LONG status;
@@ -128,7 +127,6 @@ int main(void)
         return 1;
     }
 
-    memset(&orig_mode, 0, sizeof(orig_mode));
     orig_mode.dmSize = sizeof(orig_mode);
     if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &orig_mode))
     {
@@ -221,7 +219,6 @@ int main(void)
     pump(15);
 
     /* Verify monitor metrics and current mode agree (no 2x stale-Retina mismatch). */
-    memset(&cur_mode, 0, sizeof(cur_mode));
     cur_mode.dmSize = sizeof(cur_mode);
     EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &cur_mode);
     mi.cbSize = sizeof(mi);

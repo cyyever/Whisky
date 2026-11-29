@@ -95,10 +95,9 @@ static LRESULT CALLBACK wnd_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
 static DWORD WINAPI pump_thread( void *arg )
 {
     struct scenario *s = arg;
-    WNDCLASSEXW wc;
+    WNDCLASSEXW wc = {};
     MSG msg;
 
-    memset( &wc, 0, sizeof(wc) );
     wc.cbSize = sizeof(wc);
 
     wc.lpfnWndProc   = wnd_proc;

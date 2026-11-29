@@ -441,8 +441,7 @@ int main(int argc, char **argv)
 
     /* Create a visible DPI-unaware window with 640x360 client rect. */
     HINSTANCE hinst = GetModuleHandleW(NULL);
-    WNDCLASSW wc;
-    memset(&wc, 0, sizeof(wc));
+    WNDCLASSW wc = {};
     wc.lpfnWndProc   = wnd_proc;
     wc.hInstance     = hinst;
     wc.lpszClassName = L"WhiskyVkDpiSwapchainTest";
@@ -501,14 +500,12 @@ int main(int argc, char **argv)
 
     /* Create Vulkan instance with Win32 surface extensions. */
     const char *inst_exts[] = { "VK_KHR_surface", "VK_KHR_win32_surface" };
-    VkApplicationInfo app_info;
-    memset(&app_info, 0, sizeof(app_info));
+    VkApplicationInfo app_info = {};
     app_info.sType      = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = "vulkan-dpi-swapchain-test";
     app_info.apiVersion = VK_MAKE_VERSION(1, 1, 0);
 
-    VkInstanceCreateInfo inst_ci;
-    memset(&inst_ci, 0, sizeof(inst_ci));
+    VkInstanceCreateInfo inst_ci = {};
     inst_ci.sType                   = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     inst_ci.pApplicationInfo        = &app_info;
     inst_ci.enabledExtensionCount   = 2;
@@ -532,8 +529,7 @@ int main(int argc, char **argv)
     LOAD_IPROC(instance, vkGetPhysicalDeviceSurfaceSupportKHR);
     LOAD_IPROC(instance, vkGetPhysicalDeviceSurfaceCapabilitiesKHR);
 
-    VkWin32SurfaceCreateInfoKHR surf_ci;
-    memset(&surf_ci, 0, sizeof(surf_ci));
+    VkWin32SurfaceCreateInfoKHR surf_ci = {};
     surf_ci.sType     = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
     surf_ci.hinstance = hinst;
     surf_ci.hwnd      = hwnd;
@@ -608,15 +604,13 @@ int main(int argc, char **argv)
     }
 
     float q_prio = 1.0f;
-    VkDeviceQueueCreateInfo q_ci;
-    memset(&q_ci, 0, sizeof(q_ci));
+    VkDeviceQueueCreateInfo q_ci = {};
     q_ci.sType            = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
     q_ci.queueFamilyIndex = queue_family;
     q_ci.queueCount       = 1;
     q_ci.pQueuePriorities = &q_prio;
 
-    VkDeviceCreateInfo dev_ci;
-    memset(&dev_ci, 0, sizeof(dev_ci));
+    VkDeviceCreateInfo dev_ci = {};
     dev_ci.sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dev_ci.queueCreateInfoCount    = 1;
     dev_ci.pQueueCreateInfos       = &q_ci;
@@ -653,8 +647,7 @@ int main(int argc, char **argv)
     p_vkGetDeviceQueue(device, queue_family, 0, &queue);
 
     /* Query surface capabilities and verify client-DPI extent. */
-    VkSurfaceCapabilitiesKHR caps;
-    memset(&caps, 0, sizeof(caps));
+    VkSurfaceCapabilitiesKHR caps = {};
     vr = p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys_dev, surface, &caps);
     if (vr != VK_SUCCESS) {
         fprintf(stderr, "FAIL: vkGetPhysicalDeviceSurfaceCapabilitiesKHR returned %d\n", vr);
@@ -678,14 +671,12 @@ int main(int argc, char **argv)
 
     /* Create swapchain matching DXVK's D3D9 configuration. */
     const int32_t view_formats[2] = { VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB };
-    VkImageFormatListCreateInfo fmt_list;
-    memset(&fmt_list, 0, sizeof(fmt_list));
+    VkImageFormatListCreateInfo fmt_list = {};
     fmt_list.sType           = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
     fmt_list.viewFormatCount = 2;
     fmt_list.pViewFormats    = view_formats;
 
-    VkSwapchainCreateInfoKHR sc_ci;
-    memset(&sc_ci, 0, sizeof(sc_ci));
+    VkSwapchainCreateInfoKHR sc_ci = {};
     sc_ci.sType            = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     sc_ci.surface          = surface;
     sc_ci.minImageCount    = caps.minImageCount;
@@ -721,8 +712,7 @@ int main(int argc, char **argv)
     p_vkCreateSemaphore(device, &sem_ci, NULL, &acquire_sem);
     p_vkCreateSemaphore(device, &sem_ci, NULL, &present_sem);
 
-    VkCommandPoolCreateInfo pool_ci;
-    memset(&pool_ci, 0, sizeof(pool_ci));
+    VkCommandPoolCreateInfo pool_ci = {};
     pool_ci.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     pool_ci.flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pool_ci.queueFamilyIndex = queue_family;
@@ -730,8 +720,7 @@ int main(int argc, char **argv)
     VkCommandPool cmd_pool = 0;
     p_vkCreateCommandPool(device, &pool_ci, NULL, &cmd_pool);
 
-    VkCommandBufferAllocateInfo cb_ai;
-    memset(&cb_ai, 0, sizeof(cb_ai));
+    VkCommandBufferAllocateInfo cb_ai = {};
     cb_ai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     cb_ai.commandPool        = cmd_pool;
     cb_ai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -758,8 +747,7 @@ int main(int argc, char **argv)
         };
         p_vkBeginCommandBuffer(cmd, &begin_info);
 
-        VkImageMemoryBarrier barrier;
-        memset(&barrier, 0, sizeof(barrier));
+        VkImageMemoryBarrier barrier = {};
         barrier.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         barrier.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
         barrier.newLayout           = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
@@ -777,8 +765,7 @@ int main(int argc, char **argv)
         p_vkEndCommandBuffer(cmd);
 
         VkFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        VkSubmitInfo submit_info;
-        memset(&submit_info, 0, sizeof(submit_info));
+        VkSubmitInfo submit_info = {};
         submit_info.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         submit_info.waitSemaphoreCount   = 1;
         submit_info.pWaitSemaphores      = &acquire_sem;
@@ -795,8 +782,7 @@ int main(int argc, char **argv)
             break;
         }
 
-        VkPresentInfoKHR pres_info;
-        memset(&pres_info, 0, sizeof(pres_info));
+        VkPresentInfoKHR pres_info = {};
         pres_info.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         pres_info.waitSemaphoreCount = 1;
         pres_info.pWaitSemaphores    = &present_sem;

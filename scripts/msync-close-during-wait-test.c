@@ -86,11 +86,8 @@ static DWORD WINAPI churn_thread(void *param)
  * Takes ownership of `obj` (closes it). Returns the waiter result. */
 static DWORD run_trial(const char *label, HANDLE obj, int churn)
 {
-    struct waiter_ctx c;
+    struct waiter_ctx c = { .obj = obj };
     HANDLE wt, ct = NULL;
-
-    memset(&c, 0, sizeof(c));
-    c.obj = obj;
 
     wt = CreateThread(NULL, 0, waiter_thread, &c, 0, NULL);
     if (!wt) { printf("RESULT %-8s ERROR could not start waiter\n", label); CloseHandle(obj); return WAIT_FAILED; }

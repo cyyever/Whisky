@@ -44,7 +44,7 @@ static void test_ecdh(LPCWSTR alg_name, ULONG bits, ULONG expect_bytes, const ch
     BCRYPT_KEY_HANDLE priv_a = NULL, priv_b = NULL, pub_a = NULL, pub_b = NULL;
     BCRYPT_SECRET_HANDLE sec_a = NULL, sec_b = NULL;
     UCHAR *blob_a = NULL, *blob_b = NULL;
-    UCHAR out_a[128], out_b[128];
+    UCHAR out_a[128] = {}, out_b[128] = {};
     ULONG blob_a_len = 0, blob_b_len = 0, len_a = 0, len_b = 0;
     NTSTATUS st;
 
@@ -84,8 +84,6 @@ static void test_ecdh(LPCWSTR alg_name, ULONG bits, ULONG expect_bytes, const ch
     CHECK(st == STATUS_SUCCESS, "[%s] SecretAgreement B->A (st=0x%08lx)", label, (unsigned long)st);
     if (!sec_a || !sec_b) goto done;
 
-    memset(out_a, 0, sizeof(out_a));
-    memset(out_b, 0, sizeof(out_b));
     st = BCryptDeriveKey(sec_a, BCRYPT_KDF_RAW_SECRET, NULL, out_a, sizeof(out_a), &len_a, 0);
     CHECK(st == STATUS_SUCCESS && len_a == expect_bytes,
           "[%s] DeriveKey A len=%lu (expected %lu, st=0x%08lx)",
@@ -113,7 +111,7 @@ static void test_rsa_raw(void)
 {
     BCRYPT_ALG_HANDLE alg = NULL;
     BCRYPT_KEY_HANDLE key = NULL;
-    UCHAR plain[64], enc[64], dec[64], short_in[11] = "Hello";
+    UCHAR plain[64] = {}, enc[64], dec[64] = {}, short_in[11] = "Hello";
     ULONG enc_len = 0, dec_len = 0;
     NTSTATUS st;
 
@@ -126,7 +124,6 @@ static void test_rsa_raw(void)
     CHECK(st == STATUS_SUCCESS, "[RSA-RAW] GenerateKeyPair 512-bit (st=0x%08lx)", (unsigned long)st);
     if (st != STATUS_SUCCESS) goto done;
 
-    memset(plain, 0, sizeof(plain));
     plain[0] = 0x00; /* ensure msg < modulus */
     memcpy(plain + 1, "Whisky-RSA-BCRYPT_PAD_NONE-test", 31);
 
@@ -137,7 +134,6 @@ static void test_rsa_raw(void)
     CHECK(st == STATUS_SUCCESS && enc_len == sizeof(enc),
           "[RSA-RAW] Encrypt PAD_NONE len=%lu (st=0x%08lx)", (unsigned long)enc_len, (unsigned long)st);
 
-    memset(dec, 0, sizeof(dec));
     st = BCryptDecrypt(key, enc, enc_len, NULL, NULL, 0, dec, sizeof(dec), &dec_len, BCRYPT_PAD_NONE);
     CHECK(st == STATUS_SUCCESS && dec_len == sizeof(plain) && memcmp(dec, plain, sizeof(plain)) == 0,
           "[RSA-RAW] Decrypt PAD_NONE round-trip matches (len=%lu st=0x%08lx)",

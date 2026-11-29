@@ -465,7 +465,7 @@ int main(void)
 {
     IMMDeviceEnumerator *enumerator = NULL;
     IMMDevice *dev = NULL;
-    WAVEFORMATEX pcm16;
+    WAVEFORMATEX pcm16 = {};
     HRESULT hr;
 
     hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -485,7 +485,6 @@ int main(void)
 
     exercise_stream(dev, "mix-float32", NULL);
 
-    memset(&pcm16, 0, sizeof(pcm16));
     pcm16.wFormatTag = WAVE_FORMAT_PCM;
     pcm16.nChannels = 2;
     pcm16.nSamplesPerSec = 48000;

@@ -93,14 +93,13 @@ static DWORD WINAPI quiet_waiter(void *arg)
 
 static void test_semaphore_poisoning_and_spin(void)
 {
-    struct burst_ctx ctx;
+    struct burst_ctx ctx = {};
     HANDLE threads[4];
     ULONGLONG cpu0, cpu1, t0, elapsed;
     int i, iter;
     DWORD r;
 
     printf("--- case 1: multi-signal burst + quiet multi-wait (semaphore poisoning) ---\n");
-    memset(&ctx, 0, sizeof(ctx));
     for (i = 0; i < 4; i++)
         ctx.ev[i] = CreateEventW(NULL, FALSE, FALSE, NULL);
 
@@ -180,13 +179,12 @@ static DWORD WINAPI manual_waiter(void *arg)
 
 static void test_manual_event_flap_and_idle(void)
 {
-    struct manual_ctx ctx;
+    struct manual_ctx ctx = {};
     HANDLE threads[4];
     ULONGLONG cpu0, cpu1, t0, elapsed;
     int i;
 
     printf("--- case 2: manual-reset event flap + idle multi-wait ---\n");
-    memset(&ctx, 0, sizeof(ctx));
     ctx.handles[0] = CreateEventW(NULL, TRUE, FALSE, NULL);  /* manual-reset */
     ctx.handles[1] = CreateEventW(NULL, FALSE, FALSE, NULL); /* auto-reset */
 
@@ -316,11 +314,8 @@ static int run_port_churn(const char *self_path, int count)
     snprintf(cmd, sizeof(cmd), "\"%s\" --block-named %s %s", self_path, n0, n1);
     for (i = 0; i < 4; i++)
     {
-        STARTUPINFOA si;
-        PROCESS_INFORMATION pi;
-        memset(&si, 0, sizeof(si));
-        si.cb = sizeof(si);
-        memset(&pi, 0, sizeof(pi));
+        STARTUPINFOA si = { .cb = sizeof(si) };
+        PROCESS_INFORMATION pi = {};
         if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
         {
             Sleep(40);

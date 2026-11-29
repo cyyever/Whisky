@@ -134,11 +134,11 @@ static int test_wpm_exec_rwx(void)
 {
     char exe_path[MAX_PATH];
     char cmdline[MAX_PATH + 32];
-    SECURITY_ATTRIBUTES sa;
+    SECURITY_ATTRIBUTES sa = {};
     HANDLE p2c_r = NULL, p2c_w = NULL;
     HANDLE c2p_r = NULL, c2p_w = NULL;
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
+    STARTUPINFOA si = {};
+    PROCESS_INFORMATION pi = {};
     uint64_t child_addr = 0;
     int32_t patch_val = 99;
     int32_t child_res = 0;
@@ -152,7 +152,6 @@ static int test_wpm_exec_rwx(void)
         return 1;
     }
 
-    memset(&sa, 0, sizeof(sa));
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
 
@@ -164,14 +163,12 @@ static int test_wpm_exec_rwx(void)
     SetHandleInformation(p2c_w, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(c2p_r, HANDLE_FLAG_INHERIT, 0);
 
-    memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = p2c_r;
     si.hStdOutput = c2p_w;
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
 
-    memset(&pi, 0, sizeof(pi));
     snprintf(cmdline, sizeof(cmdline), "\"%s\" --child", exe_path);
 
     if (!CreateProcessA(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi))
@@ -243,7 +240,7 @@ cleanup:
 static DWORD WINAPI get_ctx_dr_worker(void *unused)
 {
     HANDLE hSelf;
-    DECLSPEC_ALIGN(16) CONTEXT ctx;
+    DECLSPEC_ALIGN(16) CONTEXT ctx = {};
 
     (void)unused;
     hSelf = OpenThread(THREAD_GET_CONTEXT, FALSE, GetCurrentThreadId());
@@ -253,7 +250,6 @@ static DWORD WINAPI get_ctx_dr_worker(void *unused)
         return 1;
     }
 
-    memset(&ctx, 0, sizeof(ctx));
     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
     ctx.Dr0 = 0xdeadbeefULL;
     ctx.Dr1 = 0xdeadbeefULL;
@@ -317,10 +313,9 @@ static DWORD WINAPI dummy_worker(void *unused)
 
 static DWORD WINAPI set_ctx_dr_self_worker(void *unused)
 {
-    DECLSPEC_ALIGN(16) CONTEXT ctx;
+    DECLSPEC_ALIGN(16) CONTEXT ctx = {};
 
     (void)unused;
-    memset(&ctx, 0, sizeof(ctx));
     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
     ctx.Dr0 = 0x1234ULL;
     ctx.Dr7 = 0x1ULL;
@@ -337,7 +332,7 @@ static DWORD WINAPI set_ctx_dr_self_worker(void *unused)
 static int test_set_ctx_dr(void)
 {
     HANDLE hSusp, hSelfWorker;
-    DECLSPEC_ALIGN(16) CONTEXT ctx;
+    DECLSPEC_ALIGN(16) CONTEXT ctx = {};
     DWORD code = 1;
     DWORD err_susp = 0;
 
@@ -349,7 +344,6 @@ static int test_set_ctx_dr(void)
         return 1;
     }
 
-    memset(&ctx, 0, sizeof(ctx));
     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
     ctx.Dr0 = 0x1234ULL;
     ctx.Dr7 = 0x1ULL;

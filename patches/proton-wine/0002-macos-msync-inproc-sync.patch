@@ -1274,7 +1274,7 @@ new file mode 100644
 index 00000000..584d0ac9
 --- /dev/null
 +++ b/dlls/ntdll/unix/msync_wait.c
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,390 @@
 +/*
 + * mach semaphore-based synchronization objects (blocking wait primitives)
 + *
@@ -1363,6 +1363,7 @@ index 00000000..584d0ac9
 +    mach_msg_return_t mr;
 +    mach_register_message_t message;
 +
++    message.prolog = (mach_register_message_prolog_t){};
 +    message.prolog.header.msgh_remote_port = msync_server_port;
 +    message.prolog.header.msgh_bits = msgh_bits_complex_send;
 +    message.prolog.header.msgh_id = msgh_id;
@@ -1418,6 +1419,7 @@ index 00000000..584d0ac9
 +    mach_msg_return_t mr;
 +    mach_unregister_message_t message;
 +
++    message.header = (mach_msg_header_t){};
 +    message.header.msgh_remote_port = msync_server_port;
 +    message.header.msgh_bits = msgh_bits_send;
 +    message.header.msgh_id = msgh_id;

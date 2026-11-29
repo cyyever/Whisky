@@ -187,20 +187,19 @@ int main(void)
             GUID guid = WSAID_WSARECVMSG;
             LPFN_WSARECVMSG pWSARecvMsg = NULL;
             DWORD bytes = 0;
-            struct sockaddr_in addr;
+            struct sockaddr_in addr = {};
             int addrlen = sizeof(addr);
             DWORD one = 1, tos = 0x28, ttl = 42;
             const char payload[] = "tos-ttl-ping";
-            char rbuf[64], cbuf[256];
+            char rbuf[64], cbuf[256] = {};
             WSABUF data_buf = { sizeof(rbuf), rbuf };
-            WSAMSG msg;
+            WSAMSG msg = {};
             int got_tos = 0, got_ttl = 0, got_tos_val = -1, got_ttl_val = -1;
 
             rc = WSAIoctl(rx, SIO_GET_EXTENSION_FUNCTION_POINTER, &guid, sizeof(guid),
                           &pWSARecvMsg, sizeof(pWSARecvMsg), &bytes, NULL, NULL);
             CHECK(rc == 0 && pWSARecvMsg != NULL, "[WSARecvMsg] resolve extension pointer");
 
-            memset(&addr, 0, sizeof(addr));
             addr.sin_family = AF_INET;
             addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             addr.sin_port = 0;
@@ -221,8 +220,6 @@ int main(void)
 
             if (pWSARecvMsg) {
                 DWORD recv_bytes = 0;
-                memset(&msg, 0, sizeof(msg));
-                memset(cbuf, 0, sizeof(cbuf));
                 msg.lpBuffers = &data_buf;
                 msg.dwBufferCount = 1;
                 msg.Control.buf = cbuf;

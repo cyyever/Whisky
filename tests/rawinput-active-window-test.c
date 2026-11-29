@@ -61,14 +61,13 @@ static void pump_ms(DWORD ms)
 
 int main(void)
 {
-    WNDCLASSW wc;
+    WNDCLASSW wc = {};
     HWND hwnd;
-    RAWINPUTDEVICE rid;
-    INPUT in[2];
+    RAWINPUTDEVICE rid = {};
+    INPUT in[2] = {};
 
     setvbuf(stdout, NULL, _IONBF, 0);
 
-    memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.lpszClassName = L"WhiskyRawInputActiveTest";
@@ -92,14 +91,12 @@ int main(void)
     CHECK(GetActiveWindow() == hwnd, "GetActiveWindow() == hwnd (%p)", GetActiveWindow());
     CHECK(GetFocus() == NULL, "GetFocus() == NULL (%p)", GetFocus());
 
-    memset(&rid, 0, sizeof(rid));
     rid.usUsagePage = 0x01;
     rid.usUsage = 0x06;
     rid.dwFlags = 0;
     rid.hwndTarget = NULL;
     CHECK(RegisterRawInputDevices(&rid, 1, sizeof(rid)), "RegisterRawInputDevices(keyboard, target=NULL)");
 
-    memset(in, 0, sizeof(in));
     in[0].type = INPUT_KEYBOARD;
     in[0].ki.wVk = VK_RETURN;
     in[0].ki.wScan = 0x1c;

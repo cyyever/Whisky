@@ -37,8 +37,8 @@ int main(void)
     WSADATA wsa;
     SOCKET s;
     WSAEVENT ev;
-    WSANETWORKEVENTS ne;
-    struct sockaddr_in dst;
+    WSANETWORKEVENTS ne = {};
+    struct sockaddr_in dst = {};
     static char big_buf[70000];
     int rc, err;
     DWORD w;
@@ -67,7 +67,6 @@ int main(void)
     w = WaitForSingleObject(ev, 500);
     CHECK(w == WAIT_OBJECT_0, "initial FD_WRITE signaled (w=0x%lx)", (unsigned long)w);
 
-    memset(&ne, 0, sizeof(ne));
     rc = WSAEnumNetworkEvents(s, ev, &ne);
     CHECK(rc == 0 && (ne.lNetworkEvents & FD_WRITE) != 0,
           "initial WSAEnumNetworkEvents drained FD_WRITE (rc=%d ev=0x%lx)",
@@ -79,7 +78,6 @@ int main(void)
 
     /* Send an oversized UDP datagram to loopback: fails with WSAEMSGSIZE
      * (NOT WSAEWOULDBLOCK). Must NOT re-arm FD_WRITE! */
-    memset(&dst, 0, sizeof(dst));
     dst.sin_family = AF_INET;
     dst.sin_port = htons(65432);
     dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -93,7 +91,7 @@ int main(void)
     CHECK(w == WAIT_TIMEOUT,
           "non-WSAEWOULDBLOCK send error must NOT re-arm FD_WRITE (w=0x%lx)", (unsigned long)w);
 
-    memset(&ne, 0, sizeof(ne));
+    ne = (WSANETWORKEVENTS){};
     rc = WSAEnumNetworkEvents(s, ev, &ne);
     CHECK(rc == 0 && (ne.lNetworkEvents & FD_WRITE) == 0,
           "WSAEnumNetworkEvents shows no spurious FD_WRITE (rc=%d ev=0x%lx)",

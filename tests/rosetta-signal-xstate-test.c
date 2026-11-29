@@ -214,8 +214,8 @@ static int test_gs_invalid_offset(void)
 {
     char exe_path[MAX_PATH];
     char cmdline[MAX_PATH + 32];
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
+    STARTUPINFOA si = { .cb = sizeof(si) };
+    PROCESS_INFORMATION pi = {};
     DWORD wait_res, exit_code = 1;
 
     if (!GetModuleFileNameA(NULL, exe_path, sizeof(exe_path)))
@@ -225,9 +225,6 @@ static int test_gs_invalid_offset(void)
     }
 
     snprintf(cmdline, sizeof(cmdline), "\"%s\" --gs-child", exe_path);
-    memset(&si, 0, sizeof(si));
-    si.cb = sizeof(si);
-    memset(&pi, 0, sizeof(pi));
 
     if (!CreateProcessA(NULL, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
     {
@@ -462,7 +459,7 @@ static DWORD WINAPI avx_suspend_worker(void *param)
 
 static int test_avx_suspend_getcontext(void)
 {
-    struct suspend_worker_args args;
+    struct suspend_worker_args args = {};
     HANDLE th;
     BYTE ctx_buf[4096] __attribute__((aligned(64)));
     DWORD ctx_len = sizeof(ctx_buf);
@@ -472,7 +469,6 @@ static int test_avx_suspend_getcontext(void)
     M128A *ymmh;
     int tries, fail = 0;
 
-    memset(&args, 0, sizeof(args));
     th = CreateThread(NULL, 0, avx_suspend_worker, &args, 0, NULL);
     if (!th)
     {

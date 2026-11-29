@@ -48,8 +48,7 @@ static void ok_(int cond, const char *name, const char *detail)
 
 static struct sockaddr_in addr_of(const char *ip, unsigned short port)
 {
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof(a));
+    struct sockaddr_in a = {};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
     a.sin_addr.s_addr = inet_addr(ip);
@@ -151,7 +150,7 @@ static void test_overlapped_send_after_failed_connect(void)
     LPFN_CONNECTEX pConnectEx = NULL;
     GUID guid = WSAID_CONNECTEX;
     DWORD nbytes = 0, transferred = 0, flags = 0;
-    OVERLAPPED ov;
+    OVERLAPPED ov = {};
     WSABUF buf;
     char payload[] = "ping";
     char detail[128];
@@ -185,7 +184,6 @@ static void test_overlapped_send_after_failed_connect(void)
         goto done;
     }
 
-    memset(&ov, 0, sizeof(ov));
     ov.hEvent = WSACreateEvent();
     if (!pConnectEx(s, (struct sockaddr *)&good, sizeof(good), NULL, 0, NULL, &ov))
     {
@@ -204,7 +202,7 @@ static void test_overlapped_send_after_failed_connect(void)
 
     /* 3: the assertion — an overlapped send on this connected socket must
      * succeed, not resurrect the earlier connect's error. */
-    memset(&ov, 0, sizeof(ov));
+    ov = (OVERLAPPED){};
     ov.hEvent = WSACreateEvent();
     buf.buf = payload;
     buf.len = (ULONG)sizeof(payload);
