@@ -84,7 +84,7 @@ echo "Host macOS volume before: $BEFORE"
 
 # Keep wineserver alive across all 5 cases in our disposable prefix for fast, deterministic startup.
 if [ "$OWN_PREFIX" -eq 1 ]; then
-    WINEPREFIX="$PREFIX" WINEMSYNC=1 WINEDEBUG=-all "$WS" -p=30 >/dev/null 2>&1 || true
+    WINEPREFIX="$PREFIX" WINEMSYNC=1 WINEDEBUG=-all "$WS" -p=120 >/dev/null 2>&1 || true
 fi
 WINEPREFIX="$PREFIX" WINEMSYNC=1 WINEDEBUG=-all "$WINE64" cmd /c exit 0 >/dev/null 2>&1 || true
 
@@ -105,7 +105,7 @@ run_tap_case() {
 
     # Wait deterministically for AudioUnit/XAudio2 Start() before attaching Process Tap.
     local started=0
-    for _ in $(seq 1 120); do
+    for _ in $(seq 1 400); do
         if grep -q "AUDIO_STARTED" "$outlog" 2>/dev/null; then
             started=1
             break

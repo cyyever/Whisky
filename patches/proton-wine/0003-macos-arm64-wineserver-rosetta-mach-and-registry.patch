@@ -323,7 +323,7 @@ index ba0f2b8f..2d79a27f 100644
  
  
 diff --git a/server/registry.c b/server/registry.c
-index bf42c8e0..83e69129 100644
+index bf42c8e0..277c632c 100644
 --- a/server/registry.c
 +++ b/server/registry.c
 @@ -838,7 +838,7 @@ static struct key *open_key( struct key *parent, const struct unicode_str *name,
@@ -353,6 +353,126 @@ index bf42c8e0..83e69129 100644
      if (prefix_type == PREFIX_64BIT) supported_machines[count++] = IMAGE_FILE_MACHINE_AMD64;
      supported_machines[count++] = IMAGE_FILE_MACHINE_I386;
  #elif defined(__arm__)
+@@ -2060,15 +2060,15 @@ static data_size_t serialize_value( const struct key_value *value, char *buf )
+     size = sizeof(data_size_t) + value->namelen + sizeof(unsigned int) + sizeof(data_size_t) + value->len;
+     if (!buf) return size;
+ 
+-    *(data_size_t *)buf = value->namelen;
++    memcpy( buf, &value->namelen, sizeof(data_size_t) );
+     buf += sizeof(data_size_t);
+     memcpy( buf, value->name, value->namelen );
+     buf += value->namelen;
+ 
+-    *(unsigned int *)buf = value->type;
++    memcpy( buf, &value->type, sizeof(unsigned int) );
+     buf += sizeof(unsigned int);
+ 
+-    *(data_size_t *)buf = value->len;
++    memcpy( buf, &value->len, sizeof(data_size_t) );
+     buf += sizeof(data_size_t);
+     memcpy( buf, value->data, value->len );
+ 
+@@ -2079,7 +2079,8 @@ static data_size_t serialize_value( const struct key_value *value, char *buf )
+ static data_size_t serialize_key( const struct key *key, char *buf )
+ {
+     data_size_t size;
+-    int subkey_count, i;
++    int subkey_count, value_count, i;
++    unsigned int flags;
+ 
+     if (key->flags & KEY_VOLATILE) return 0;
+ 
+@@ -2096,26 +2097,28 @@ static data_size_t serialize_key( const struct key *key, char *buf )
+     }
+     if (!buf) return size;
+ 
+-    *(data_size_t *)buf = key->obj.name->len;
++    memcpy( buf, &key->obj.name->len, sizeof(data_size_t) );
+     buf += sizeof(data_size_t);
+     memcpy( buf, key->obj.name->name, key->obj.name->len );
+     buf += key->obj.name->len;
+ 
+-    *(data_size_t *)buf = key->classlen;
++    memcpy( buf, &key->classlen, sizeof(data_size_t) );
+     buf += sizeof(data_size_t);
+     memcpy( buf, key->class, key->classlen );
+     buf += key->classlen;
+ 
+-    *(int *)buf = key->last_value + 1;
++    value_count = key->last_value + 1;
++    memcpy( buf, &value_count, sizeof(int) );
+     buf += sizeof(int);
+ 
+-    *(int *)buf = subkey_count;
++    memcpy( buf, &subkey_count, sizeof(int) );
+     buf += sizeof(int);
+ 
+-    *(unsigned int *)buf = key->flags & KEY_SYMLINK;
++    flags = key->flags & KEY_SYMLINK;
++    memcpy( buf, &flags, sizeof(unsigned int) );
+     buf += sizeof(unsigned int);
+ 
+-    *(timeout_t *)buf = key->modif;
++    memcpy( buf, &key->modif, sizeof(timeout_t) );
+ 
+     return size;
+ }
+@@ -2123,18 +2126,19 @@ static data_size_t serialize_key( const struct key *key, char *buf )
+ /* save registry branch to buffer */
+ static data_size_t save_registry( const struct key *key, char *buf )
+ {
+-    int *parent_count = NULL;
++    char *parent_count_pos = NULL;
++    int parent_count = 0;
+     const struct key *parent;
+     data_size_t size;
+ 
+     size = sizeof(int) + sizeof(int);
+     if (buf)
+     {
+-        *(int *)buf = prefix_type;
++        int type = prefix_type;
++        memcpy( buf, &type, sizeof(int) );
+         buf += sizeof(int);
+-        parent_count = (int *)buf;
++        parent_count_pos = buf;
+         buf += sizeof(int);
+-        *parent_count = 0;
+     }
+ 
+     parent = key;
+@@ -2142,13 +2146,16 @@ static data_size_t save_registry( const struct key *key, char *buf )
+     {
+         size += sizeof(data_size_t) + parent->obj.name->len;
+         if (!buf) continue;
+-        ++*parent_count;
+-        *(data_size_t *)buf = parent->obj.name->len;
++        ++parent_count;
++        memcpy( buf, &parent->obj.name->len, sizeof(data_size_t) );
+         buf += sizeof(data_size_t);
+         memcpy( buf, parent->obj.name->name, parent->obj.name->len );
+         buf += parent->obj.name->len;
+     } while ((parent = get_parent( parent )));
+ 
++    if (parent_count_pos)
++        memcpy( parent_count_pos, &parent_count, sizeof(int) );
++
+     size += serialize_key( key, buf );
+     return size;
+ }
+@@ -2373,10 +2380,10 @@ DECL_HANDLER(flush_key)
+     for (i = 0; i < branch_count; ++i)
+     {
+         if (!(save_branch_info[branches[i]].key->flags & KEY_DIRTY)) continue;
+-        *(int *)data = branches[i];
++        memcpy( data, &branches[i], sizeof(int) );
+         data += sizeof(int);
+         path_len = strlen( save_branch_info[branches[i]].filename ) + 1;
+-        *(int *)data = path_len;
++        memcpy( data, &path_len, sizeof(int) );
+         data += sizeof(int);
+         memcpy( data, save_branch_info[branches[i]].filename, path_len );
+         data += path_len;
 diff --git a/server/thread.c b/server/thread.c
 index 4ac38e26..157b77d1 100644
 --- a/server/thread.c
