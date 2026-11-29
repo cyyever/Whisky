@@ -124,6 +124,30 @@ static void test_pcm8(void)
     CHECK(buf[1] == 128, "u8[1]=%u expected silence midpoint 128", buf[1]);
 }
 
+static void test_uniform_and_fade(void)
+{
+    float same[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
+    float diff[2] = { 0.5f, 0.25f };
+    float u = -1.0f;
+    float f32_in[8] = { 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f };
+    float f32_out[8] = { 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f };
+    int16_t s16_out[4] = { 1000, -1000, 1000, -1000 };
+
+    CHECK(ca_gains_uniform(4, same, &u) == 1 && fabsf(u - 0.5f) < 1e-6f, "uniform 4ch gain");
+    CHECK(ca_gains_uniform(2, diff, &u) == 0, "non-uniform 2ch gain");
+    CHECK(ca_gains_uniform(0, same, &u) == 0, "zero channels not uniform");
+
+    ca_fade_pcm_frames(f32_in, 4, 2, CA_FMT_FLOAT32, 1);
+    CHECK(fabsf(f32_in[0] - 0.0f) < 1e-6f && fabsf(f32_in[6] - 0.75f) < 1e-6f, "fade-in f32 endpoints");
+
+    ca_fade_pcm_frames(f32_out, 4, 2, CA_FMT_FLOAT32, 0);
+    CHECK(fabsf(f32_out[0] - 0.75f) < 1e-6f && fabsf(f32_out[6] - 0.0f) < 1e-6f, "fade-out f32 endpoints");
+
+    ca_fade_pcm_frames(s16_out, 2, 2, CA_FMT_PCM16, 0);
+    CHECK(s16_out[0] == 500 && s16_out[1] == -500 && s16_out[2] == 0 && s16_out[3] == 0,
+          "fade-out s16 endpoints");
+}
+
 #if defined(__has_attribute) && __has_attribute(nonblocking)
 #define WHISKY_NONBLOCKING __attribute__((nonblocking))
 #else
@@ -140,15 +164,20 @@ static void rtsan_verify_all_formats(void) WHISKY_NONBLOCKING
     uint8_t s24[6] = { 0x00, 0x00, 0x40, 0x00, 0x00, 0xc0 };
     int32_t s32[4] = { 100000, -100000, INT32_MAX, INT32_MIN + 1 };
     uint8_t u8[4] = { 228, 28, 128, 255 };
+    float u = 0.0f;
 
     int is_unity = 0, is_muted = 0;
 
     ca_compute_channel_gains(2, 0.5f, stream_vols, chan_vols, gains, &is_unity, &is_muted);
+    (void)ca_gains_uniform(2, gains, &u);
     ca_scale_pcm_frames(f32, 2, 2, CA_FMT_FLOAT32, gains);
     ca_scale_pcm_frames(s16, 2, 2, CA_FMT_PCM16, gains);
     ca_scale_pcm_frames(s24, 1, 2, CA_FMT_PCM24, gains);
     ca_scale_pcm_frames(s32, 2, 2, CA_FMT_PCM32, gains);
     ca_scale_pcm_frames(u8, 2, 2, CA_FMT_PCM8, gains);
+    ca_fade_pcm_frames(f32, 2, 2, CA_FMT_FLOAT32, 1);
+    ca_fade_pcm_frames(f32, 2, 2, CA_FMT_FLOAT32, 0);
+    ca_fade_pcm_frames(s16, 2, 2, CA_FMT_PCM16, 0);
 }
 
 int main(void)
@@ -159,6 +188,7 @@ int main(void)
     test_pcm24();
     test_pcm32();
     test_pcm8();
+    test_uniform_and_fade();
     rtsan_verify_all_formats();
 
     printf("volume-scale-unit-test: %s (failures=%d)\n", failures ? "FAIL" : "PASS", failures);

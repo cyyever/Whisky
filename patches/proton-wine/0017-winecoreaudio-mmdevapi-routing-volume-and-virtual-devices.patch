@@ -1,9 +1,8 @@
-Subject: [PATCH] winecoreaudio/mmdevapi: hide virtual devices, fix friendly names, per-stream volume, and default routing
+Subject: [PATCH] winecoreaudio/mmdevapi: hide virtual devices, fix friendly names, per-stream volume, AudioWorkgroup, vDSP, and HAL headroom
 
 Consolidated patches:
   - (0009) mmdevapi, winecoreaudio: hide virtual audio devices and avoid friendly-name rewrap
-subj='mmdevapi, winecoreaudio: hide virtual audio devices and avoid friendly-name rewrap'
-  - (0028) winecoreaudio: per-stream volume, DefaultOutput routing, callback-driven events, GetDevicePosition, SetSampleRate, layouts, and endpoint properties
+  - (0028) winecoreaudio: per-stream volume (kHALOutputParam_Volume + Accelerate vDSP), DefaultOutput routing, AudioWorkgroup RT scheduling, HAL buffer headroom, de-click underrun ramps, callback-driven events, GetDevicePosition, SetSampleRate, layouts, and endpoint properties
 
 ---
 diff --git a/dlls/mmdevapi/devenum.c b/dlls/mmdevapi/devenum.c
@@ -103,22 +102,38 @@ index 7fd518de..1c73feb0 100644
          }
      } while (1);
  
+diff --git a/dlls/winecoreaudio.drv/Makefile.in b/dlls/winecoreaudio.drv/Makefile.in
+index 20d02264..e675b1fd 100644
+--- a/dlls/winecoreaudio.drv/Makefile.in
++++ b/dlls/winecoreaudio.drv/Makefile.in
+@@ -2,7 +2,7 @@ MODULE    = winecoreaudio.drv
+ UNIXLIB   = winecoreaudio.so
+ IMPORTS   = uuid ole32 user32 advapi32
+ DELAYIMPORTS = winmm
+-UNIX_LIBS    = $(COREAUDIO_LIBS)
++UNIX_LIBS    = $(COREAUDIO_LIBS) -framework Accelerate
+ 
+ SOURCES = \
+ 	coreaudio.c \
 diff --git a/dlls/winecoreaudio.drv/coreaudio.c b/dlls/winecoreaudio.drv/coreaudio.c
-index b9c6e705..02ba9cb8 100644
+index b9c6e705..25cce2ea 100644
 --- a/dlls/winecoreaudio.drv/coreaudio.c
 +++ b/dlls/winecoreaudio.drv/coreaudio.c
-@@ -47,7 +47,10 @@
+@@ -47,7 +47,13 @@
  #include <AudioToolbox/AudioFormat.h>
  #include <AudioToolbox/AudioConverter.h>
  #include <AudioUnit/AudioUnit.h>
++#include <vecLib/vDSP.h>
 +#include <mach/mach.h>
 +#include <mach/semaphore.h>
  #include <os/lock.h>
++#include <os/workgroup.h>
 +#include <pthread.h>
++#include <pthread/qos.h>
  
  #undef LoadResource
  #undef CompareString
-@@ -69,6 +72,7 @@
+@@ -69,6 +75,7 @@
  #include "wine/unixlib.h"
  
  #include "unixlib.h"
@@ -126,7 +141,7 @@ index b9c6e705..02ba9cb8 100644
  
  #if !defined(MAC_OS_VERSION_12_0) || MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_VERSION_12_0
  #define kAudioObjectPropertyElementMain kAudioObjectPropertyElementMaster
-@@ -79,6 +83,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(coreaudio);
+@@ -79,6 +86,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(coreaudio);
  struct coreaudio_stream
  {
      os_unfair_lock lock;
@@ -134,7 +149,7 @@ index b9c6e705..02ba9cb8 100644
      AudioComponentInstance unit;
      AudioConverterRef converter;
      AudioStreamBasicDescription dev_desc; /* audio unit format, not necessarily the same as fmt */
-@@ -89,7 +94,14 @@ struct coreaudio_stream
+@@ -89,7 +97,15 @@ struct coreaudio_stream
      AUDCLNT_SHAREMODE share;
      HANDLE event;
  
@@ -147,10 +162,11 @@ index b9c6e705..02ba9cb8 100644
 +    enum ca_sample_format sample_fmt;
 +    float *channel_volumes;
 +    int volume_unity, volume_muted;
++    BOOL hw_volume_active, underrun_fade_in;
      REFERENCE_TIME period;
      UINT32 period_frames;
      UINT32 bufsize_frames, resamp_bufsize_frames;
-@@ -221,6 +233,29 @@ static NTSTATUS unix_main_loop(void *args)
+@@ -221,6 +237,29 @@ static NTSTATUS unix_main_loop(void *args)
      return STATUS_SUCCESS;
  }
  
@@ -180,7 +196,7 @@ index b9c6e705..02ba9cb8 100644
  static NTSTATUS unix_get_endpoint_ids(void *args)
  {
      struct get_endpoint_ids_params *params = args;
-@@ -289,6 +324,7 @@ static NTSTATUS unix_get_endpoint_ids(void *args)
+@@ -289,6 +328,7 @@ static NTSTATUS unix_get_endpoint_ids(void *args)
  
      for(i = 0; i < num_devices; i++){
          if(!device_has_channels(devices[i], params->flow)) continue;
@@ -188,7 +204,7 @@ index b9c6e705..02ba9cb8 100644
  
          addr.mSelector = kAudioObjectPropertyName;
          size = sizeof(CFStringRef);
-@@ -388,6 +424,79 @@ static void silence_buffer(struct coreaudio_stream *stream, BYTE *buffer, UINT32
+@@ -388,6 +428,235 @@ static void silence_buffer(struct coreaudio_stream *stream, BYTE *buffer, UINT32
          memset(buffer, 0, frames * stream->fmt->nBlockAlign);
  }
  
@@ -232,6 +248,162 @@ index b9c6e705..02ba9cb8 100644
 +    return dev_id;
 +}
 +
++static AudioDeviceID ca_stream_live_device(struct coreaudio_stream *stream)
++{
++    AudioDeviceID dev_id = stream->dev_id;
++
++    if (stream->follow_default)
++    {
++        AudioDeviceID live = get_default_device(stream->flow);
++        if (live != kAudioObjectUnknown)
++            dev_id = live;
++    }
++    return dev_id;
++}
++
++/* Query CoreAudio HAL real-time AudioWorkgroup for a stream so Wine's WASAPI
++ * timer and render producer threads schedule in the same deadline workgroup as
++ * CoreAudio's RT I/O thread on Apple Silicon. Caller owns returned reference
++ * via os_release(). */
++static os_workgroup_t ca_copy_audio_workgroup(struct coreaudio_stream *stream)
++{
++    os_workgroup_t wg = NULL;
++    UInt32 size = sizeof(wg);
++    AudioDeviceID dev_id;
++    AudioObjectPropertyAddress addr;
++
++    pthread_mutex_lock(&stream->unit_lock);
++    if (stream->unit)
++    {
++        if (AudioUnitGetProperty(stream->unit, kAudioOutputUnitProperty_OSWorkgroup,
++                kAudioUnitScope_Global, 0, &wg, &size) != noErr)
++            wg = NULL;
++    }
++    pthread_mutex_unlock(&stream->unit_lock);
++
++    if (wg)
++        return wg;
++
++    dev_id = ca_stream_live_device(stream);
++    if (dev_id == kAudioObjectUnknown)
++        return NULL;
++
++    addr.mSelector = kAudioDevicePropertyIOThreadOSWorkgroup;
++    addr.mScope = kAudioObjectPropertyScopeGlobal;
++    addr.mElement = kAudioObjectPropertyElementMain;
++    size = sizeof(wg);
++    if (AudioObjectGetPropertyData(dev_id, &addr, 0, NULL, &size, &wg) != noErr)
++        return NULL;
++    return wg;
++}
++
++struct ca_producer_wg_tls
++{
++    os_workgroup_t wg;
++    os_workgroup_join_token_s token;
++    AudioDeviceID dev_id;
++    BOOL joined;
++    BOOL attempted;
++};
++
++static pthread_once_t ca_producer_wg_once = PTHREAD_ONCE_INIT;
++static pthread_key_t ca_producer_wg_key;
++
++static void ca_producer_wg_destructor(void *ptr)
++{
++    struct ca_producer_wg_tls *tls = ptr;
++
++    if (!tls) return;
++    if (tls->joined && tls->wg)
++        os_workgroup_leave(tls->wg, &tls->token);
++    if (tls->wg)
++        os_release(tls->wg);
++    free(tls);
++}
++
++static void ca_producer_wg_init_key(void)
++{
++    pthread_key_create(&ca_producer_wg_key, ca_producer_wg_destructor);
++}
++
++/* Promote the calling WASAPI render producer thread (e.g. FAudio / XAudio2 /
++ * DirectSound mixer) to User-Interactive QoS and join the active CoreAudio HAL
++ * AudioWorkgroup. Steady-state cost after first join is a single TLS read +
++ * integer comparison. */
++static void ca_producer_join_workgroup(struct coreaudio_stream *stream)
++{
++    struct ca_producer_wg_tls *tls;
++    AudioDeviceID target_dev;
++    os_workgroup_t wg;
++
++    pthread_once(&ca_producer_wg_once, ca_producer_wg_init_key);
++    tls = pthread_getspecific(ca_producer_wg_key);
++    target_dev = stream->dev_id;
++
++    if (tls && tls->attempted && tls->dev_id == target_dev)
++        return;
++
++    if (!tls)
++    {
++        if (!(tls = calloc(1, sizeof(*tls))))
++            return;
++        if (pthread_setspecific(ca_producer_wg_key, tls) != 0)
++        {
++            free(tls);
++            return;
++        }
++        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++    }
++    else if (tls->joined && tls->wg)
++    {
++        os_workgroup_leave(tls->wg, &tls->token);
++        os_release(tls->wg);
++        tls->wg = NULL;
++        tls->joined = FALSE;
++    }
++
++    tls->dev_id = target_dev;
++    tls->attempted = TRUE;
++    wg = ca_copy_audio_workgroup(stream);
++    if (wg)
++    {
++        tls->token = (os_workgroup_join_token_s){};
++        if (os_workgroup_join(wg, &tls->token) == 0)
++        {
++            tls->wg = wg;
++            tls->joined = TRUE;
++        }
++        else
++        {
++            os_release(wg);
++        }
++    }
++}
++
++static UINT32 ca_query_hal_buffer_frames(AudioDeviceID dev_id, EDataFlow flow, DWORD stream_rate)
++{
++    AudioObjectPropertyAddress addr;
++    UInt32 hal_frames = 0, size;
++    Float64 dev_rate = 0.0;
++
++    if (dev_id == kAudioObjectUnknown || !stream_rate)
++        return 0;
++
++    addr.mSelector = kAudioDevicePropertyBufferFrameSize;
++    addr.mScope = get_scope(flow);
++    addr.mElement = kAudioObjectPropertyElementMain;
++    size = sizeof(hal_frames);
++    if (AudioObjectGetPropertyData(dev_id, &addr, 0, NULL, &size, &hal_frames) != noErr || !hal_frames)
++        return 0;
++
++    addr.mSelector = kAudioDevicePropertyNominalSampleRate;
++    size = sizeof(dev_rate);
++    if (AudioObjectGetPropertyData(dev_id, &addr, 0, NULL, &size, &dev_rate) != noErr || dev_rate <= 0.0)
++        return hal_frames;
++
++    return (UINT32)muldiv((int)hal_frames, (int)stream_rate, (int)(dev_rate + 0.5));
++}
++
 +/* Native CoreAudio dispatch callback: MUST NOT call Wine Nt* syscalls. */
 +static OSStatus ca_device_alive_cb(AudioObjectID obj, UInt32 num_addrs,
 +        const AudioObjectPropertyAddress *addrs, void *user)
@@ -268,7 +440,7 @@ index b9c6e705..02ba9cb8 100644
  /* CA is pulling data from us */
  static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
          const AudioTimeStamp *ts, UInt32 bus, UInt32 nframes,
-@@ -395,10 +504,11 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
+@@ -395,10 +664,11 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
  {
      struct coreaudio_stream *stream = user;
      UINT32 to_copy_bytes, to_copy_frames, chunk_bytes, lcl_offs_bytes;
@@ -281,16 +453,42 @@ index b9c6e705..02ba9cb8 100644
          lcl_offs_bytes = stream->lcl_offs_frames * stream->fmt->nBlockAlign;
          to_copy_frames = min(nframes, stream->held_frames);
          to_copy_bytes = to_copy_frames * stream->fmt->nBlockAlign;
-@@ -411,9 +521,28 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
+@@ -411,9 +681,59 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
          }else
              memcpy(data->mBuffers[0].mData, stream->local_buffer + lcl_offs_bytes, to_copy_bytes);
  
-+        if(to_copy_frames && !stream->volume_unity){
-+            if(stream->volume_muted)
++        if(to_copy_frames){
++            if(stream->volume_muted){
 +                silence_buffer(stream, data->mBuffers[0].mData, to_copy_frames);
-+            else
-+                ca_scale_pcm_frames(data->mBuffers[0].mData, to_copy_frames,
-+                        stream->fmt->nChannels, stream->sample_fmt, stream->channel_volumes);
++            }else if(!stream->volume_unity && !stream->hw_volume_active){
++                if(stream->sample_fmt == CA_FMT_FLOAT32){
++                    float *buf = (float *)data->mBuffers[0].mData;
++                    UINT32 nch = stream->fmt->nChannels, ch;
++                    for(ch = 0; ch < nch; ++ch)
++                        vDSP_vsmul(buf + ch, (vDSP_Stride)nch, &stream->channel_volumes[ch],
++                                   buf + ch, (vDSP_Stride)nch, (vDSP_Length)to_copy_frames);
++                }else{
++                    ca_scale_pcm_frames(data->mBuffers[0].mData, to_copy_frames,
++                            stream->fmt->nChannels, stream->sample_fmt, stream->channel_volumes);
++                }
++            }
++
++            if(stream->underrun_fade_in){
++                UINT32 ramp = min(to_copy_frames, 16u);
++                ca_fade_pcm_frames(data->mBuffers[0].mData, ramp,
++                        stream->fmt->nChannels, stream->sample_fmt, 1);
++                stream->underrun_fade_in = FALSE;
++            }
++            if(nframes > to_copy_frames){
++                /* De-click partial underrun tail instead of a hard step to 0. */
++                UINT32 ramp = min(to_copy_frames, 16u);
++                BYTE *tail = ((BYTE *)data->mBuffers[0].mData) +
++                        (to_copy_frames - ramp) * stream->fmt->nBlockAlign;
++                ca_fade_pcm_frames(tail, ramp, stream->fmt->nChannels, stream->sample_fmt, 0);
++                stream->underrun_fade_in = TRUE;
++            }
++        }else if(nframes > 0){
++            stream->underrun_fade_in = TRUE;
 +        }
 +
          stream->lcl_offs_frames += to_copy_frames;
@@ -298,9 +496,14 @@ index b9c6e705..02ba9cb8 100644
          stream->held_frames -= to_copy_frames;
 +
 +        if(stream->cb_sem_valid && stream->event && stream->period_frames){
++            UINT32 free_frames = stream->bufsize_frames - stream->held_frames;
 +            stream->cb_frames_accum += nframes;
-+            if(stream->cb_frames_accum >= stream->period_frames){
-+                stream->cb_frames_accum %= stream->period_frames;
++            if(stream->cb_frames_accum >= stream->period_frames ||
++               free_frames >= stream->period_frames){
++                if(stream->cb_frames_accum >= stream->period_frames)
++                    stream->cb_frames_accum -= stream->period_frames;
++                if(stream->cb_frames_accum > stream->period_frames * 2)
++                    stream->cb_frames_accum = stream->period_frames;
 +                if(!stream->cb_pending){
 +                    stream->cb_pending = TRUE;
 +                    wake_event = TRUE;
@@ -310,7 +513,7 @@ index b9c6e705..02ba9cb8 100644
      }else
          to_copy_bytes = to_copy_frames = 0;
  
-@@ -422,6 +551,10 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
+@@ -422,6 +742,10 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
  
      os_unfair_lock_unlock(&stream->lock);
  
@@ -321,7 +524,7 @@ index b9c6e705..02ba9cb8 100644
      return noErr;
  }
  
-@@ -478,7 +611,9 @@ static OSStatus ca_capture_cb(void *user, AudioUnitRenderActionFlags *flags,
+@@ -478,7 +802,9 @@ static OSStatus ca_capture_cb(void *user, AudioUnitRenderActionFlags *flags,
          return sc;
      }
  
@@ -332,7 +535,7 @@ index b9c6e705..02ba9cb8 100644
          if(list.mBuffers[0].mData == stream->wrap_buffer){
              ca_wrap_buffer(stream->cap_buffer,
                      cap_wri_offs_frames * stream->fmt->nBlockAlign,
-@@ -486,19 +621,35 @@ static OSStatus ca_capture_cb(void *user, AudioUnitRenderActionFlags *flags,
+@@ -486,28 +812,45 @@ static OSStatus ca_capture_cb(void *user, AudioUnitRenderActionFlags *flags,
                      stream->wrap_buffer, list.mBuffers[0].mDataByteSize);
          }
  
@@ -370,9 +573,11 @@ index b9c6e705..02ba9cb8 100644
  {
      AudioComponentInstance unit;
      AudioComponent comp;
-@@ -507,7 +658,9 @@ static AudioComponentInstance get_audiounit(EDataFlow dataflow, AudioDeviceID ad
+-    AudioComponentDescription desc;
++    AudioComponentDescription desc = {};
+     OSStatus sc;
  
-     memset(&desc, 0, sizeof(desc));
+-    memset(&desc, 0, sizeof(desc));
      desc.componentType = kAudioUnitType_Output;
 -    desc.componentSubType = kAudioUnitSubType_HALOutput;
 +    desc.componentSubType = (dataflow == eRender && follow_default)
@@ -381,7 +586,7 @@ index b9c6e705..02ba9cb8 100644
      desc.componentManufacturer = kAudioUnitManufacturer_Apple;
  
      if(!(comp = AudioComponentFindNext(NULL, &desc))){
-@@ -543,12 +696,14 @@ static AudioComponentInstance get_audiounit(EDataFlow dataflow, AudioDeviceID ad
+@@ -543,12 +886,14 @@ static AudioComponentInstance get_audiounit(EDataFlow dataflow, AudioDeviceID ad
          }
      }
  
@@ -402,7 +607,7 @@ index b9c6e705..02ba9cb8 100644
      }
  
      return unit;
-@@ -604,6 +759,8 @@ static HRESULT ca_get_audiodesc(AudioStreamBasicDescription *desc,
+@@ -604,6 +949,8 @@ static HRESULT ca_get_audiodesc(AudioStreamBasicDescription *desc,
      return S_OK;
  }
  
@@ -411,7 +616,7 @@ index b9c6e705..02ba9cb8 100644
  static HRESULT ca_setup_audiounit(EDataFlow dataflow, AudioComponentInstance unit,
                                    const WAVEFORMATEX *fmt, AudioStreamBasicDescription *dev_desc,
                                    AudioConverterRef *converter)
-@@ -676,9 +833,14 @@ static HRESULT ca_setup_audiounit(EDataFlow dataflow, AudioComponentInstance uni
+@@ -676,9 +1023,14 @@ static HRESULT ca_setup_audiounit(EDataFlow dataflow, AudioComponentInstance uni
              return osstatus_to_hresult(sc);
          }
  
@@ -428,7 +633,7 @@ index b9c6e705..02ba9cb8 100644
          layout.mNumberChannelDescriptions = 0;
  
          sc = AudioUnitSetProperty(unit, kAudioUnitProperty_AudioChannelLayout,
-@@ -733,12 +895,21 @@ static NTSTATUS unix_create_stream(void *args)
+@@ -733,12 +1085,21 @@ static NTSTATUS unix_create_stream(void *args)
          params->result = E_OUTOFMEMORY;
          return STATUS_SUCCESS;
      }
@@ -450,7 +655,7 @@ index b9c6e705..02ba9cb8 100644
  
      stream->period = params->period;
      stream->period_frames = muldiv(params->period, stream->fmt->nSamplesPerSec, 10000000);
-@@ -746,12 +917,18 @@ static NTSTATUS unix_create_stream(void *args)
+@@ -746,12 +1107,31 @@ static NTSTATUS unix_create_stream(void *args)
      stream->flow = params->flow;
      stream->flags = params->flags;
      stream->share = params->share;
@@ -464,13 +669,27 @@ index b9c6e705..02ba9cb8 100644
      stream->bufsize_frames = muldiv(params->duration, stream->fmt->nSamplesPerSec, 10000000);
      if(params->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
          stream->bufsize_frames -= stream->bufsize_frames % stream->period_frames;
- 
+-
 -    if(!(stream->unit = get_audiounit(stream->flow, stream->dev_id))){
++    else if(stream->flow == eRender && stream->period_frames){
++        /* In shared mode, ensure the ring buffer accommodates CoreAudio's
++         * actual HAL I/O buffer size (typically 512 frames @ 48 kHz = 10.67 ms)
++         * so 10 ms (480-frame) WASAPI clients like XAudio2/FAudio keep >= 2
++         * HAL callbacks of jitter headroom instead of starving at beat boundaries. */
++        UINT32 hal_frames = ca_query_hal_buffer_frames(ca_stream_live_device(stream),
++                eRender, stream->fmt->nSamplesPerSec);
++        UINT32 min_frames = stream->period_frames * 4;
++        if(hal_frames && hal_frames * 3 > min_frames)
++            min_frames = hal_frames * 3;
++        if(stream->bufsize_frames < min_frames)
++            stream->bufsize_frames = min_frames;
++    }
++
 +    if(!(stream->unit = get_audiounit(stream->flow, stream->dev_id, stream->follow_default))){
          params->result = AUDCLNT_E_DEVICE_INVALIDATED;
          goto end;
      }
-@@ -782,14 +959,10 @@ static NTSTATUS unix_create_stream(void *args)
+@@ -782,14 +1162,10 @@ static NTSTATUS unix_create_stream(void *args)
          goto end;
      }
  
@@ -489,7 +708,7 @@ index b9c6e705..02ba9cb8 100644
  
      size = stream->bufsize_frames * stream->fmt->nBlockAlign;
      if(NtAllocateVirtualMemory(GetCurrentProcess(), (void **)&stream->local_buffer, zero_bits,
-@@ -803,12 +976,34 @@ static NTSTATUS unix_create_stream(void *args)
+@@ -803,12 +1179,34 @@ static NTSTATUS unix_create_stream(void *args)
          stream->cap_bufsize_frames = muldiv(params->duration, stream->dev_desc.mSampleRate, 10000000);
          stream->cap_buffer = malloc(stream->cap_bufsize_frames * stream->fmt->nBlockAlign);
      }
@@ -524,7 +743,7 @@ index b9c6e705..02ba9cb8 100644
          free(stream->fmt);
          free(stream);
      } else {
-@@ -827,16 +1022,36 @@ static NTSTATUS unix_release_stream( void *args )
+@@ -827,16 +1225,36 @@ static NTSTATUS unix_release_stream( void *args )
  
      if(params->timer_thread){
          stream->please_quit = TRUE;
@@ -562,7 +781,7 @@ index b9c6e705..02ba9cb8 100644
      free(stream->resamp_buffer);
      free(stream->wrap_buffer);
      free(stream->cap_buffer);
-@@ -1000,85 +1215,144 @@ static DWORD get_channel_mask(unsigned int channels)
+@@ -1000,85 +1418,144 @@ static DWORD get_channel_mask(unsigned int channels)
      return 0;
  }
  
@@ -714,8 +933,8 @@ index b9c6e705..02ba9cb8 100644
  
 -        params->fmt->dwChannelMask = get_channel_mask(params->fmt->Format.nChannels);
 +        fmt->dwChannelMask = get_channel_mask(fmt->Format.nChannels);
-+    }
-+
+     }
+ 
 +    return S_OK;
 +}
 +
@@ -735,14 +954,14 @@ index b9c6e705..02ba9cb8 100644
 +    if(FAILED(hr)){
 +        params->result = hr;
 +        return STATUS_SUCCESS;
-     }
- 
++    }
++
 +    addr.mScope = get_scope(params->flow);
 +    addr.mElement = 0;
      addr.mSelector = kAudioDevicePropertyNominalSampleRate;
      size = sizeof(Float64);
      sc = AudioObjectGetPropertyData(dev_id, &addr, 0, NULL, &size, &rate);
-@@ -1111,7 +1385,7 @@ static NTSTATUS unix_is_format_supported(void *args)
+@@ -1111,7 +1588,7 @@ static NTSTATUS unix_is_format_supported(void *args)
      AudioComponentInstance unit;
      const AudioDeviceID dev_id = dev_id_from_device(params->device);
  
@@ -751,7 +970,7 @@ index b9c6e705..02ba9cb8 100644
  
      converter = NULL;
      params->result = ca_setup_audiounit(params->flow, unit, params->fmt_in, &dev_desc, &converter);
-@@ -1247,7 +1521,7 @@ static NTSTATUS unix_get_buffer_size(void *args)
+@@ -1247,7 +1724,7 @@ static NTSTATUS unix_get_buffer_size(void *args)
      return STATUS_SUCCESS;
  }
  
@@ -760,7 +979,7 @@ index b9c6e705..02ba9cb8 100644
  {
      AudioObjectPropertyAddress addr;
      AudioStreamID *ids;
-@@ -1255,11 +1529,11 @@ static HRESULT ca_get_max_stream_latency(struct coreaudio_stream *stream, UInt32
+@@ -1255,11 +1732,11 @@ static HRESULT ca_get_max_stream_latency(struct coreaudio_stream *stream, UInt32
      OSStatus sc;
      int nstreams, i;
  
@@ -774,7 +993,7 @@ index b9c6e705..02ba9cb8 100644
      if(sc != noErr){
          WARN("Unable to get size for _Streams property: %x\n", (int)sc);
          return osstatus_to_hresult(sc);
-@@ -1269,7 +1543,7 @@ static HRESULT ca_get_max_stream_latency(struct coreaudio_stream *stream, UInt32
+@@ -1269,7 +1746,7 @@ static HRESULT ca_get_max_stream_latency(struct coreaudio_stream *stream, UInt32
      if(!ids)
          return E_OUTOFMEMORY;
  
@@ -783,7 +1002,7 @@ index b9c6e705..02ba9cb8 100644
      if(sc != noErr){
          WARN("Unable to get _Streams property: %x\n", (int)sc);
          free(ids);
-@@ -1303,18 +1577,31 @@ static NTSTATUS unix_get_latency(void *args)
+@@ -1303,18 +1780,31 @@ static NTSTATUS unix_get_latency(void *args)
  {
      struct get_latency_params *params = args;
      struct coreaudio_stream *stream = handle_get_stream(params->stream);
@@ -816,7 +1035,7 @@ index b9c6e705..02ba9cb8 100644
      if(sc != noErr){
          WARN("Couldn't get _Latency property: %x\n", (int)sc);
          os_unfair_lock_unlock(&stream->lock);
-@@ -1322,7 +1609,7 @@ static NTSTATUS unix_get_latency(void *args)
+@@ -1322,7 +1812,7 @@ static NTSTATUS unix_get_latency(void *args)
          return STATUS_SUCCESS;
      }
  
@@ -825,7 +1044,7 @@ index b9c6e705..02ba9cb8 100644
      if(FAILED(params->result)){
          os_unfair_lock_unlock(&stream->lock);
          return STATUS_SUCCESS;
-@@ -1350,6 +1637,11 @@ static NTSTATUS unix_get_current_padding(void *args)
+@@ -1350,6 +1840,11 @@ static NTSTATUS unix_get_current_padding(void *args)
      struct coreaudio_stream *stream = handle_get_stream(params->stream);
  
      os_unfair_lock_lock(&stream->lock);
@@ -837,7 +1056,7 @@ index b9c6e705..02ba9cb8 100644
      *params->padding = get_current_padding_nolock(stream);
      os_unfair_lock_unlock(&stream->lock);
      params->result = S_OK;
-@@ -1360,20 +1652,51 @@ static NTSTATUS unix_start(void *args)
+@@ -1360,20 +1855,52 @@ static NTSTATUS unix_start(void *args)
  {
      struct start_params *params = args;
      struct coreaudio_stream *stream = handle_get_stream(params->stream);
@@ -857,6 +1076,7 @@ index b9c6e705..02ba9cb8 100644
      else{
          stream->playing = TRUE;
 +        stream->cb_frames_accum = 0;
++        stream->underrun_fade_in = FALSE;
 +        need_start = !stream->unit_started;
 +        if(stream->event && stream->cb_sem_valid && !stream->cb_pending){
 +            stream->cb_pending = TRUE;
@@ -890,7 +1110,7 @@ index b9c6e705..02ba9cb8 100644
      return STATUS_SUCCESS;
  }
  
-@@ -1381,18 +1704,36 @@ static NTSTATUS unix_stop(void *args)
+@@ -1381,18 +1908,36 @@ static NTSTATUS unix_stop(void *args)
  {
      struct stop_params *params = args;
      struct coreaudio_stream *stream = handle_get_stream(params->stream);
@@ -927,15 +1147,16 @@ index b9c6e705..02ba9cb8 100644
      return STATUS_SUCCESS;
  }
  
-@@ -1417,6 +1758,7 @@ static NTSTATUS unix_reset(void *args)
+@@ -1417,6 +1962,8 @@ static NTSTATUS unix_reset(void *args)
          stream->wri_offs_frames = 0;
          stream->cap_offs_frames = 0;
          stream->cap_held_frames = 0;
 +        stream->cb_frames_accum = 0;
++        stream->underrun_fade_in = FALSE;
          params->result = S_OK;
      }
  
-@@ -1428,26 +1770,107 @@ static NTSTATUS unix_timer_loop(void *args)
+@@ -1428,26 +1975,132 @@ static NTSTATUS unix_timer_loop(void *args)
  {
      struct timer_loop_params *params = args;
      struct coreaudio_stream *stream = handle_get_stream(params->stream);
@@ -945,15 +1166,22 @@ index b9c6e705..02ba9cb8 100644
 -    delay.QuadPart = -stream->period;
 -    NtQueryPerformanceCounter(&last, NULL);
 -    next.QuadPart = last.QuadPart + stream->period;
++    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++
 +    if(stream->cb_sem_valid){
 +        /* While playing, drive WASAPI buffer events from CoreAudio's RT
 +         * callback Mach semaphore so cadence stays locked to hardware without
-+         * timer drift. When stopped (after Stop()/Reset()), keep the CoreAudio
-+         * AudioUnit stopped but continue delivering periodic WASAPI events on
-+         * semaphore timeout until Release(), matching Windows WASAPI behavior. */
++         * timer drift. Join the stream's CoreAudio HAL AudioWorkgroup so the
++         * wakeup thread schedules inside the same RT deadline budget as the
++         * HAL I/O thread on Apple Silicon. When stopped (after Stop()/Reset()),
++         * keep the AudioUnit stopped but continue delivering periodic WASAPI
++         * events on semaphore timeout until Release(), matching Windows WASAPI. */
 +        LONGLONG idle_ns = (LONGLONG)stream->period * 100; /* 100ns -> ns */
 +        LONGLONG play_ns = idle_ns * 2;
 +        mach_timespec_t ts_idle, ts_play;
++        os_workgroup_t wg = NULL;
++        os_workgroup_join_token_s wg_token = {};
++        BOOL wg_joined = FALSE, wg_attempted = FALSE;
 +
 +        if(idle_ns < 2000000LL) idle_ns = 2000000LL;
 +        if(idle_ns > 100000000LL) idle_ns = 100000000LL;
@@ -975,6 +1203,22 @@ index b9c6e705..02ba9cb8 100644
 +            is_playing = stream->playing;
 +            os_unfair_lock_unlock(&stream->lock);
 +
++            if(is_playing && !wg_attempted){
++                wg_attempted = TRUE;
++                wg = ca_copy_audio_workgroup(stream);
++                if(wg){
++                    if(os_workgroup_join(wg, &wg_token) == 0)
++                        wg_joined = TRUE;
++                    else{
++                        os_release(wg);
++                        wg = NULL;
++                    }
++                }
++            }
+ 
+-    while(!stream->please_quit){
+-        NtSetEvent(stream->event, NULL);
+-        NtDelayExecution(FALSE, &delay);
 +            kr = semaphore_timedwait(stream->cb_sem, is_playing ? ts_play : ts_idle);
 +
 +            if(stream->please_quit) break;
@@ -1016,13 +1260,15 @@ index b9c6e705..02ba9cb8 100644
 +                }
 +                pthread_mutex_unlock(&stream->unit_lock);
 +            }
- 
--    while(!stream->please_quit){
--        NtSetEvent(stream->event, NULL);
--        NtDelayExecution(FALSE, &delay);
++
 +            if(should_signal)
 +                NtSetEvent(stream->event, NULL);
 +        }
++
++        if(wg_joined && wg)
++            os_workgroup_leave(wg, &wg_token);
++        if(wg)
++            os_release(wg);
 +        return STATUS_SUCCESS;
 +    }
 +
@@ -1033,33 +1279,37 @@ index b9c6e705..02ba9cb8 100644
 +        delay.QuadPart = -stream->period;
          NtQueryPerformanceCounter(&last, NULL);
 +        next.QuadPart = last.QuadPart + stream->period;
++
++        while(!stream->please_quit){
++            NtSetEvent(stream->event, NULL);
++            NtDelayExecution(FALSE, &delay);
++            NtQueryPerformanceCounter(&last, NULL);
  
 -        adjust = next.QuadPart - last.QuadPart;
 -        if(adjust > stream->period / 2)
 -            adjust = stream->period / 2;
 -        else if(adjust < -stream->period / 2)
 -            adjust = -stream->period / 2;
-+        while(!stream->please_quit){
-+            NtSetEvent(stream->event, NULL);
-+            NtDelayExecution(FALSE, &delay);
-+            NtQueryPerformanceCounter(&last, NULL);
- 
--        delay.QuadPart = -(stream->period + adjust);
--        next.QuadPart += stream->period;
 +            adjust = next.QuadPart - last.QuadPart;
 +            if(adjust > stream->period / 2)
 +                adjust = stream->period / 2;
 +            else if(adjust < -stream->period / 2)
 +                adjust = -stream->period / 2;
-+
+ 
+-        delay.QuadPart = -(stream->period + adjust);
+-        next.QuadPart += stream->period;
 +            delay.QuadPart = -(stream->period + adjust);
 +            next.QuadPart += stream->period;
 +        }
      }
  
      return STATUS_SUCCESS;
-@@ -1462,6 +1885,11 @@ static NTSTATUS unix_get_render_buffer(void *args)
+@@ -1460,8 +2113,15 @@ static NTSTATUS unix_get_render_buffer(void *args)
+     SIZE_T size;
+     UINT32 pad;
  
++    ca_producer_join_workgroup(stream);
++
      os_unfair_lock_lock(&stream->lock);
  
 +    if(stream->invalidated){
@@ -1070,7 +1320,7 @@ index b9c6e705..02ba9cb8 100644
      pad = get_current_padding_nolock(stream);
  
      if(stream->getbuf_last){
-@@ -1518,7 +1946,9 @@ static NTSTATUS unix_release_render_buffer(void *args)
+@@ -1518,7 +2178,9 @@ static NTSTATUS unix_release_render_buffer(void *args)
  
      os_unfair_lock_lock(&stream->lock);
  
@@ -1081,7 +1331,7 @@ index b9c6e705..02ba9cb8 100644
          stream->getbuf_last = 0;
          params->result = S_OK;
      }else if(!stream->getbuf_last)
-@@ -1564,6 +1994,11 @@ static NTSTATUS unix_get_capture_buffer(void *args)
+@@ -1564,6 +2226,11 @@ static NTSTATUS unix_get_capture_buffer(void *args)
  
      os_unfair_lock_lock(&stream->lock);
  
@@ -1093,7 +1343,7 @@ index b9c6e705..02ba9cb8 100644
      if(stream->getbuf_last){
          params->result = AUDCLNT_E_OUT_OF_ORDER;
          goto end;
-@@ -1617,7 +2052,9 @@ static NTSTATUS unix_release_capture_buffer(void *args)
+@@ -1617,7 +2284,9 @@ static NTSTATUS unix_release_capture_buffer(void *args)
  
      os_unfair_lock_lock(&stream->lock);
  
@@ -1104,7 +1354,7 @@ index b9c6e705..02ba9cb8 100644
          stream->getbuf_last = 0;
          params->result = S_OK;
      }else if(!stream->getbuf_last)
-@@ -1645,6 +2082,12 @@ static NTSTATUS unix_get_next_packet_size(void *args)
+@@ -1645,6 +2314,12 @@ static NTSTATUS unix_get_next_packet_size(void *args)
  
      os_unfair_lock_lock(&stream->lock);
  
@@ -1117,7 +1367,7 @@ index b9c6e705..02ba9cb8 100644
      capture_resample(stream);
  
      if(stream->held_frames >= stream->period_frames)
-@@ -1664,17 +2107,20 @@ static NTSTATUS unix_get_position(void *args)
+@@ -1664,17 +2339,20 @@ static NTSTATUS unix_get_position(void *args)
      struct coreaudio_stream *stream = handle_get_stream(params->stream);
      LARGE_INTEGER stamp;
  
@@ -1144,7 +1394,7 @@ index b9c6e705..02ba9cb8 100644
          *params->pos *= stream->fmt->nBlockAlign;
  
      if(params->qpctime){
-@@ -1693,10 +2139,12 @@ static NTSTATUS unix_get_frequency(void *args)
+@@ -1693,10 +2371,12 @@ static NTSTATUS unix_get_frequency(void *args)
      struct get_frequency_params *params = args;
      struct coreaudio_stream *stream = handle_get_stream(params->stream);
  
@@ -1157,7 +1407,7 @@ index b9c6e705..02ba9cb8 100644
  
      params->result = S_OK;
      return STATUS_SUCCESS;
-@@ -1715,12 +2163,120 @@ static NTSTATUS unix_is_started(void *args)
+@@ -1715,12 +2395,119 @@ static NTSTATUS unix_is_started(void *args)
      return STATUS_SUCCESS;
  }
  
@@ -1251,7 +1501,7 @@ index b9c6e705..02ba9cb8 100644
 +        params->result = E_FAIL;
 +        return STATUS_SUCCESS;
 +    }
-+
+ 
 +    if(IsEqualGUID(&params->prop->fmtid, &PKEY_AudioEndpoint_GUID)){
 +        switch(params->prop->pid){
 +        case 0: /* PKEY_AudioEndpoint_FormFactor */
@@ -1261,8 +1511,7 @@ index b9c6e705..02ba9cb8 100644
 +            return STATUS_SUCCESS;
 +        case 3: /* PKEY_AudioEndpoint_PhysicalSpeakers */
 +        {
-+            WAVEFORMATEXTENSIBLE fmt;
-+            memset(&fmt, 0, sizeof(fmt));
++            WAVEFORMATEXTENSIBLE fmt = {};
 +            if(SUCCEEDED(get_device_channel_layout(dev_id, params->flow, &fmt)) && fmt.dwChannelMask){
 +                params->value->vt = VT_UI4;
 +                params->value->ulVal = fmt.dwChannelMask;
@@ -1274,12 +1523,12 @@ index b9c6e705..02ba9cb8 100644
 +        }
 +        }
 +    }
- 
++
 +    params->result = E_NOTIMPL;
      return STATUS_SUCCESS;
  }
  
-@@ -1728,31 +2284,19 @@ static NTSTATUS unix_set_volumes(void *args)
+@@ -1728,31 +2515,51 @@ static NTSTATUS unix_set_volumes(void *args)
  {
      struct set_volumes_params *params = args;
      struct coreaudio_stream *stream = handle_get_stream(params->stream);
@@ -1300,29 +1549,60 @@ index b9c6e705..02ba9cb8 100644
 -
 -    for (i = 1; i <= stream->fmt->nChannels; ++i) {
 -        const float vol = level * params->session_volumes[i - 1] * params->volumes[i - 1];
--
--        prop_addr.mElement = i;
- 
--        sc = AudioObjectSetPropertyData(stream->dev_id, &prop_addr, 0, NULL, sizeof(float), &vol);
--        if (sc != noErr) {
--            WARN("Couldn't set channel #%u volume: %x\n", i, (int)sc);
--        }
-+    /* Apply WASAPI master/session/channel volumes in software per stream
-+     * (in ca_render_cb) instead of mutating macOS system hardware volume via
-+     * kAudioDevicePropertyVolumeScalar, which clobbered host volume on built-in
-+     * speakers and silently failed on HDMI/USB/Bluetooth devices. */
++    BOOL use_hw_vol = FALSE, hw_ok = FALSE;
++    float hw_gain = 1.0f;
++
++    /* Apply WASAPI master/session/channel volumes per stream without ever
++     * mutating macOS system hardware volume (kAudioDevicePropertyVolumeScalar).
++     * When all channels share a uniform 0..1 gain on a render AudioUnit, use
++     * CoreAudio's native per-AudioUnit kHALOutputParam_Volume parameter (zero
++     * RT callback overhead); otherwise reset kHALOutputParam_Volume to 1.0 and
++     * apply per-channel gains in ca_render_cb (vDSP_vsmul for float32).
++     * Hold unit_lock across the read-modify-AudioUnitSetParameter sequence
++     * (strict lock order: unit_lock -> lock) so concurrent SetVolumes calls
++     * cannot reorder hardware vs software gain state. */
++    pthread_mutex_lock(&stream->unit_lock);
 +    os_unfair_lock_lock(&stream->lock);
 +    if (stream->channel_volumes && stream->fmt)
 +    {
 +        ca_compute_channel_gains(stream->fmt->nChannels, params->master_volume,
 +                params->session_volumes, params->volumes,
 +                stream->channel_volumes, &stream->volume_unity, &stream->volume_muted);
-     }
++        if (stream->flow == eRender &&
++            ca_gains_uniform(stream->fmt->nChannels, stream->channel_volumes, &hw_gain) &&
++            hw_gain <= 1.0f)
++        {
++            use_hw_vol = TRUE;
++        }
++        else
++        {
++            hw_gain = 1.0f;
++            stream->hw_volume_active = FALSE;
++        }
++    }
 +    os_unfair_lock_unlock(&stream->lock);
+ 
+-        prop_addr.mElement = i;
++    if (stream->flow == eRender)
++    {
++        if (stream->unit &&
++            AudioUnitSetParameter(stream->unit, kHALOutputParam_Volume,
++                kAudioUnitScope_Global, 0, hw_gain, 0) == noErr && use_hw_vol)
++            hw_ok = TRUE;
+ 
+-        sc = AudioObjectSetPropertyData(stream->dev_id, &prop_addr, 0, NULL, sizeof(float), &vol);
+-        if (sc != noErr) {
+-            WARN("Couldn't set channel #%u volume: %x\n", i, (int)sc);
+-        }
++        os_unfair_lock_lock(&stream->lock);
++        stream->hw_volume_active = hw_ok;
++        os_unfair_lock_unlock(&stream->lock);
+     }
++    pthread_mutex_unlock(&stream->unit_lock);
  
      return STATUS_SUCCESS;
  }
-@@ -1778,6 +2322,82 @@ static NTSTATUS unix_set_event_handle(void *args)
+@@ -1778,6 +2585,82 @@ static NTSTATUS unix_set_event_handle(void *args)
      return STATUS_SUCCESS;
  }
  
@@ -1405,7 +1685,7 @@ index b9c6e705..02ba9cb8 100644
  const unixlib_entry_t __wine_unix_call_funcs[] =
  {
      unix_process_attach,
-@@ -1806,7 +2426,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+@@ -1806,7 +2689,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
      unix_get_position,
      unix_set_volumes,
      unix_set_event_handle,
@@ -1414,7 +1694,7 @@ index b9c6e705..02ba9cb8 100644
      unix_not_implemented,
      unix_is_started,
      unix_get_prop_value,
-@@ -2262,7 +2882,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+@@ -2262,7 +3145,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
      unix_wow64_get_position,
      unix_wow64_set_volumes,
      unix_wow64_set_event_handle,
@@ -1425,10 +1705,10 @@ index b9c6e705..02ba9cb8 100644
      unix_wow64_get_prop_value,
 diff --git a/dlls/winecoreaudio.drv/volume_scale.h b/dlls/winecoreaudio.drv/volume_scale.h
 new file mode 100644
-index 00000000..7a9c5009
+index 00000000..ff44bbd7
 --- /dev/null
 +++ b/dlls/winecoreaudio.drv/volume_scale.h
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,201 @@
 +/*
 + * Per-stream PCM volume scaling helpers for winecoreaudio.drv.
 + * Kept header-only with zero Wine/CoreAudio dependencies so host unit tests
@@ -1566,6 +1846,60 @@ index 00000000..7a9c5009
 +                else if (v > 255.0) v = 255.0;
 +                else if (v < 0.0) v = 0.0;
 +                s[idx] = (uint8_t)(v + 0.5);
++            }
++        }
++        break;
++    }
++    default:
++        break;
++    }
++}
++
++static inline int ca_gains_uniform(unsigned int nch, const float *gains, float *out_gain)
++{
++    unsigned int ch;
++
++    if (!nch || !gains) return 0;
++    for (ch = 1; ch < nch; ++ch)
++        if (gains[ch] != gains[0])
++            return 0;
++    if (out_gain) *out_gain = gains[0];
++    return 1;
++}
++
++static inline void ca_fade_pcm_frames(void *buf, unsigned int frames,
++        unsigned int nch, enum ca_sample_format fmt, int fade_in)
++{
++    unsigned int f, ch;
++
++    if (!frames || !nch) return;
++
++    switch (fmt)
++    {
++    case CA_FMT_FLOAT32:
++    {
++        float *s = (float *)buf;
++        float inv = 1.0f / (float)frames;
++        for (f = 0; f < frames; ++f)
++        {
++            float g = fade_in ? ((float)f * inv) : ((float)(frames - 1 - f) * inv);
++            for (ch = 0; ch < nch; ++ch)
++                s[f * nch + ch] *= g;
++        }
++        break;
++    }
++    case CA_FMT_PCM16:
++    {
++        int16_t *s = (int16_t *)buf;
++        double inv = 1.0 / (double)frames;
++        for (f = 0; f < frames; ++f)
++        {
++            double g = fade_in ? ((double)f * inv) : ((double)(frames - 1 - f) * inv);
++            for (ch = 0; ch < nch; ++ch)
++            {
++                unsigned int idx = f * nch + ch;
++                double v = (double)s[idx] * g;
++                s[idx] = (int16_t)(v >= 0.0 ? v + 0.5 : v - 0.5);
 +            }
 +        }
 +        break;

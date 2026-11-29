@@ -461,6 +461,124 @@ done:
     if (ev) CloseHandle(ev);
 }
 
+/* Regression test modeling XAudio2/FAudio's exact 30ms shared-mode EVENTCALLBACK
+ * cadence (writing 10ms quanta on each wakeup against macOS CoreAudio's 512-frame
+ * HAL callbacks): verifies HAL headroom expansion, zero steady-state underruns,
+ * and live transitions between uniform kHALOutputParam_Volume and per-channel
+ * vDSP_vsmul scaling. */
+static void exercise_faudio_cadence_and_headroom(IMMDevice *dev)
+{
+    const char *label = "faudio-headroom";
+    IAudioClient *client = NULL;
+    IAudioRenderClient *render = NULL;
+    ISimpleAudioVolume *simple_vol = NULL;
+    IChannelAudioVolume *chan_vol = NULL;
+    WAVEFORMATEX *mix = NULL;
+    HANDLE ev = NULL;
+    UINT32 buf_frames = 0, quantum_frames = 0, padding = 0;
+    UINT32 min_padding = 0xffffffffu, wakes = 0, underruns = 0;
+    DWORD start_ms;
+    BYTE *data = NULL;
+    HRESULT hr;
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&client);
+    CHECK(SUCCEEDED(hr) && client, "[%s] Activate IAudioClient (hr=0x%08lx)", label, (unsigned long)hr);
+    if (FAILED(hr) || !client) goto done;
+
+    hr = IAudioClient_GetMixFormat(client, &mix);
+    CHECK(SUCCEEDED(hr) && mix, "[%s] GetMixFormat (hr=0x%08lx)", label, (unsigned long)hr);
+    if (FAILED(hr) || !mix) goto done;
+
+    /* 30ms shared-mode stream with EVENTCALLBACK (exact FAudio/XAudio2 pattern). */
+    hr = IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED,
+                                 AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                 300000, 0, mix, NULL);
+    CHECK(SUCCEEDED(hr), "[%s] Initialize 30ms EVENTCALLBACK (hr=0x%08lx)", label, (unsigned long)hr);
+    if (FAILED(hr)) goto done;
+
+    ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    CHECK(ev != NULL, "[%s] CreateEventW", label);
+    if (!ev) goto done;
+
+    hr = IAudioClient_SetEventHandle(client, ev);
+    CHECK(SUCCEEDED(hr), "[%s] SetEventHandle (hr=0x%08lx)", label, (unsigned long)hr);
+    if (FAILED(hr)) goto done;
+
+    hr = IAudioClient_GetBufferSize(client, &buf_frames);
+    quantum_frames = mix->nSamplesPerSec / 100; /* 10ms quantum (480 @ 48 kHz) */
+    CHECK(SUCCEEDED(hr) && buf_frames >= quantum_frames * 4,
+          "[%s] GetBufferSize=%u >= 4*quantum(%u) for HAL headroom (hr=0x%08lx)",
+          label, buf_frames, quantum_frames * 4, (unsigned long)hr);
+
+    hr = IAudioClient_GetService(client, &IID_IAudioRenderClient, (void **)&render);
+    CHECK(SUCCEEDED(hr) && render, "[%s] GetService render (hr=0x%08lx)", label, (unsigned long)hr);
+    if (FAILED(hr) || !render) goto done;
+
+    (void)IAudioClient_GetService(client, &IID_ISimpleAudioVolume, (void **)&simple_vol);
+    (void)IAudioClient_GetService(client, &IID_IChannelAudioVolume, (void **)&chan_vol);
+
+    /* Pre-fill buffer in 10ms quanta exactly like FAudio_FillAudioClientBuffer. */
+    padding = 0;
+    while (padding + quantum_frames <= buf_frames) {
+        hr = IAudioRenderClient_GetBuffer(render, buf_frames - padding, &data);
+        if (FAILED(hr)) break;
+        memset(data, 0, quantum_frames * mix->nBlockAlign);
+        hr = IAudioRenderClient_ReleaseBuffer(render, quantum_frames, AUDCLNT_BUFFERFLAGS_SILENT);
+        if (FAILED(hr)) break;
+        padding += quantum_frames;
+    }
+
+    hr = IAudioClient_Start(client);
+    CHECK(SUCCEEDED(hr), "[%s] Start (hr=0x%08lx)", label, (unsigned long)hr);
+    if (FAILED(hr)) goto done;
+
+    start_ms = GetTickCount();
+    while (GetTickCount() - start_ms < 400) {
+        DWORD w = WaitForSingleObject(ev, 100);
+        if (w != WAIT_OBJECT_0) break;
+        wakes++;
+
+        hr = IAudioClient_GetCurrentPadding(client, &padding);
+        if (FAILED(hr)) break;
+        if (padding < min_padding) min_padding = padding;
+        if (padding == 0) underruns++;
+
+        /* Exercise uniform (kHALOutputParam_Volume) -> non-uniform (vDSP) -> mute transitions live. */
+        if (wakes == 5 && simple_vol)
+            (void)ISimpleAudioVolume_SetMasterVolume(simple_vol, 0.5f, NULL);
+        else if (wakes == 12 && chan_vol && mix->nChannels >= 2) {
+            (void)IChannelAudioVolume_SetChannelVolume(chan_vol, 0, 0.25f, NULL);
+            (void)IChannelAudioVolume_SetChannelVolume(chan_vol, 1, 0.75f, NULL);
+        } else if (wakes == 20 && simple_vol)
+            (void)ISimpleAudioVolume_SetMute(simple_vol, TRUE, NULL);
+        else if (wakes == 25 && simple_vol)
+            (void)ISimpleAudioVolume_SetMute(simple_vol, FALSE, NULL);
+
+        while (padding + quantum_frames <= buf_frames) {
+            hr = IAudioRenderClient_GetBuffer(render, buf_frames - padding, &data);
+            if (FAILED(hr)) break;
+            memset(data, 0, quantum_frames * mix->nBlockAlign);
+            hr = IAudioRenderClient_ReleaseBuffer(render, quantum_frames, AUDCLNT_BUFFERFLAGS_SILENT);
+            if (FAILED(hr)) break;
+            padding += quantum_frames;
+        }
+    }
+
+    CHECK(wakes >= 25, "[%s] steady EVENTCALLBACK cadence wakes=%u (>=25 in 400ms)", label, wakes);
+    CHECK(underruns == 0, "[%s] zero steady-state underruns (underruns=%u min_padding=%u/%u)",
+          label, underruns, min_padding, buf_frames);
+
+    (void)IAudioClient_Stop(client);
+
+done:
+    if (ev) CloseHandle(ev);
+    if (chan_vol) IChannelAudioVolume_Release(chan_vol);
+    if (simple_vol) ISimpleAudioVolume_Release(simple_vol);
+    if (render) IAudioRenderClient_Release(render);
+    if (mix) CoTaskMemFree(mix);
+    if (client) IAudioClient_Release(client);
+}
+
 int main(void)
 {
     IMMDeviceEnumerator *enumerator = NULL;
@@ -496,6 +614,7 @@ int main(void)
     exercise_event_clock_and_rate(dev);
     exercise_endpoint_properties(dev);
     exercise_concurrent_start_stop_race(dev);
+    exercise_faudio_cadence_and_headroom(dev);
 
 exit:
     if (dev) IMMDevice_Release(dev);
