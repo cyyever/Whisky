@@ -1,20 +1,17 @@
 #!/bin/bash
 #
-# clang-tidy-scan.sh <dxvk|mesa> [file-regex]
+# clang-tidy-scan.sh <dxvk|mesa|wine> [file-regex]
 #
 # Runs the repo's curated clang-tidy check set (see .clang-tidy at the root)
-# against one vendored backend, using the compile_commands.json that its meson
-# build already emitted. Writes a teed report to the scratch dir. Analysis only:
-# never builds, never applies fixes.
+# against one vendored backend. For dxvk/mesa it uses the compile_commands.json
+# emitted by meson; for wine it directly scans Whisky's patched C23 Unixlib and
+# arm64 wineserver sources without needing bear. Writes a teed report to the
+# scratch dir. Analysis only: never builds, never applies fixes.
 #
-# Backends and their compile DBs (meson auto-emits compile_commands.json):
-#   dxvk        vendor/dxvk/build.w64   — D3D9/D3D11, C++, mingw cross (UPSTREAM)
+# Backends:
+#   dxvk        vendor/dxvk/build.w64    — D3D9/D3D11, C++, mingw cross (UPSTREAM)
 #   mesa        vendor/mesa/build-x86_64 — KosmicKrisp Vulkan driver, C (UPSTREAM)
-#
-# The optional second arg is a file regex passed to run-clang-tidy. It defaults
-# to that backend's OWN src/ subtree so pinned upstream deps and subprojects are
-# not scanned. proton-wine is intentionally absent: its autotools build emits no
-# compile_commands.json — regenerate with `bear -- make` once the build works.
+#   wine        vendor/proton-wine       — Whisky-patched Wine Unixlib & arm64 wineserver (C23)
 
 set -euo pipefail
 
@@ -35,7 +32,7 @@ mkdir -p "$SCRATCH"
 report="$SCRATCH/clang-tidy-${backend}.txt"
 
 usage() {
-    echo "usage: clang-tidy-scan.sh <dxvk|mesa> [file-regex]" >&2
+    echo "usage: clang-tidy-scan.sh <dxvk|mesa|wine> [file-regex]" >&2
     exit 2
 }
 
@@ -142,6 +139,65 @@ case "$backend" in
     mesa)
         builddir="vendor/mesa/build-x86_64"
         default_regex="vendor/mesa/src/kosmickrisp/"
+        ;;
+    wine)
+        sdk="$(xcrun --show-sdk-path)"
+        wine_build="$PROJECT_DIR/vendor/proton-wine/build"
+        [ -d "$wine_build/include" ] || {
+            echo "ERROR: $wine_build/include missing — configure/build proton-wine first" >&2
+            exit 1
+        }
+        echo "=== clang-tidy scan: wine (C23 Unixlib & arm64 wineserver) -> $report ==="
+        : > "$report"
+        wine_files=(
+            vendor/proton-wine/dlls/winecoreaudio.drv/coreaudio.c
+            vendor/proton-wine/dlls/ntdll/unix/msync_obj.c
+            vendor/proton-wine/dlls/ntdll/unix/msync_select.c
+            vendor/proton-wine/dlls/ntdll/unix/msync_shm.c
+            vendor/proton-wine/dlls/ntdll/unix/msync_wait.c
+            vendor/proton-wine/server/msync.c
+            vendor/proton-wine/server/mach.c
+            vendor/proton-wine/server/registry.c
+        )
+        for wf in "${wine_files[@]}"; do
+            [ -f "$wf" ] || continue
+            if [ -n "$regex" ] && ! printf '%s\n' "$wf" | grep -Eq "$regex"; then
+                continue
+            fi
+            echo "--- scanning $wf ---" | tee -a "$report"
+            case "$wf" in
+                vendor/proton-wine/server/*)
+                    clang-tidy --quiet "$wf" -- \
+                        -target arm64-apple-macos"$WHISKY_MACOS_DEPLOYMENT_TARGET" \
+                        -isysroot "$sdk" -std=gnu23 -D__WINESRC__ -DWINE_UNIX_LIB \
+                        -DBINDIR='"/usr/local/bin"' -DDATADIR='"/usr/local/share"' \
+                        -I"$wine_build/server" -Ivendor/proton-wine/server \
+                        -I"$wine_build/include" -Ivendor/proton-wine/include \
+                        -Qunused-arguments 2>&1 | tee -a "$report" || true
+                    ;;
+                vendor/proton-wine/dlls/ntdll/unix/*)
+                    clang-tidy --quiet "$wf" -- \
+                        -target x86_64-apple-macos"$WHISKY_MACOS_DEPLOYMENT_TARGET" \
+                        -isysroot "$sdk" -std=gnu23 -D__WINESRC__ -DWINE_UNIX_LIB \
+                        -D_NTSYSTEM_ -D_ACRTIMP= -DWINBASEAPI= \
+                        -I"$wine_build/dlls/ntdll" -Ivendor/proton-wine/dlls/ntdll \
+                        -I"$wine_build/include" -Ivendor/proton-wine/include \
+                        -Qunused-arguments 2>&1 | tee -a "$report" || true
+                    ;;
+                *)
+                    wdir="$(dirname "$wf")"
+                    wrel="${wdir#vendor/proton-wine/}"
+                    clang-tidy --quiet "$wf" -- \
+                        -target x86_64-apple-macos"$WHISKY_MACOS_DEPLOYMENT_TARGET" \
+                        -isysroot "$sdk" -std=gnu23 -D__WINESRC__ -DWINE_UNIX_LIB \
+                        -I"$wine_build/$wrel" -I"$wdir" \
+                        -I"$wine_build/include" -Ivendor/proton-wine/include \
+                        -Qunused-arguments 2>&1 | tee -a "$report" || true
+                    ;;
+            esac
+        done
+        echo "=== done: $report ==="
+        exit 0
         ;;
     ""|-h|--help)
         usage

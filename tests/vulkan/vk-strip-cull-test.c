@@ -37,8 +37,8 @@
 #include "quad_frag.h"
 #include "quad_attr_vert.h"
 
-#define W 64
-#define H 64
+static constexpr uint32_t W = 64;
+static constexpr uint32_t H = 64;
 #define VK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { printf("FAIL  %s = %d\n", #x, r_); return 1; } } while (0)
 
 static VkInstance inst;
@@ -255,7 +255,7 @@ int main(void) {
      * so binding at byte offsets 2 and 6 draws the identical quad -- Metal
      * constrains indexBufferOffset, and a translator that rounds or rebases
      * it shifts every index and degenerates one triangle: the artifact. */
-    static const uint16_t quad_idx[] = {
+    static constexpr uint16_t quad_idx[] = {
         0,1,2, 2,1,3,
         0,1,2, 2,1,3,
     };
@@ -276,7 +276,7 @@ int main(void) {
      * FANV_OFF slots 0-3, [4,5,6,7] the lower-right-only fan at slots 4-7.
      * uint16 indices with restart disabled is exactly the shape that sends a
      * TRIANGLE_FAN through KosmicKrisp's kk_unroll_geometry. */
-    static const uint16_t fan_idx[20] = { 0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19 };
+    static constexpr uint16_t fan_idx[20] = { 0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19 };
     VkDeviceMemory fanmem;
     VkBuffer fanibuf = make_buffer(sizeof(fan_idx), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -293,14 +293,14 @@ int main(void) {
      *                                DXVK's UP suballocation produces
      * Everything else is 0x77 filler: a fetch from the wrong slot lands far
      * off-screen instead of accidentally forming the same quad. */
-    #define STRIDE 28
+    static constexpr uint32_t STRIDE = 28;
     /* Fan-stress vertices sit past the blit-shape phase's rotating region
      * (STRIDE*12+4 + 2*1024 bytes) so nothing per-frame rewrites them. */
-    #define FANV_OFF (STRIDE * 12 + 4 + 2048 + 256)
+    static constexpr uint32_t FANV_OFF = STRIDE * 12 + 4 + 2048 + 256;
     unsigned char vtx_data[FANV_OFF + 20 * STRIDE];
     memset(vtx_data, 0x77, sizeof(vtx_data));
     {
-        static const float quad_pos[4][2] = { {-1,-1}, {-1,1}, {1,-1}, {1,1} };
+        static constexpr float quad_pos[4][2] = { {-1,-1}, {-1,1}, {1,-1}, {1,1} };
         for (int v = 0; v < 4; v++) {
             memcpy(vtx_data + v * STRIDE,           quad_pos[v], 8);
             memcpy(vtx_data + (4 + v) * STRIDE,     quad_pos[v], 8);
@@ -312,12 +312,12 @@ int main(void) {
          * collapsed (T1 only), and all vertices off-screen (nothing draws).
          * The stress below alternates perimeter-full vs T2-only so the two
          * in-flight command buffers unroll DIFFERENT index content. */
-        static const float fan_perim[4][2] = { {-1,-1}, {1,-1}, {1,1}, {-1,1} };
-        static const float fan_lr[4][2] = { {-1,-1}, {-1,-1}, {1,-1}, {1,1} };
-        static const float fan_ul[4][2] = { {-1,-1}, {-1,1}, {1,-1}, {1,-1} };
+        static constexpr float fan_perim[4][2] = { {-1,-1}, {1,-1}, {1,1}, {-1,1} };
+        static constexpr float fan_lr[4][2] = { {-1,-1}, {-1,-1}, {1,-1}, {1,1} };
+        static constexpr float fan_ul[4][2] = { {-1,-1}, {-1,1}, {1,-1}, {1,-1} };
         /* Genuinely off-screen: every coordinate >= 5, so no triangle crosses
          * the viewport (unlike +-90, which spans NDC and COVERS it). */
-        static const float fan_off[4][2] = { {5,5}, {6,5}, {5,6}, {6,6} };
+        static constexpr float fan_off[4][2] = { {5,5}, {6,5}, {5,6}, {6,6} };
         for (int v = 0; v < 4; v++) {
             memcpy(vtx_data + FANV_OFF + v * STRIDE,          quad_pos[v], 8);
             memcpy(vtx_data + FANV_OFF + (4 + v) * STRIDE,    fan_lr[v], 8);
@@ -606,7 +606,8 @@ int main(void) {
      * read the OTHER parity's data, and the full-quad frame loses exactly
      * one triangle. */
     {
-        enum { FRAMES = 400, INFLIGHT = 2 };
+        static constexpr int FRAMES = 400;
+        static constexpr int INFLIGHT = 2;
         VkCommandBuffer cmds[INFLIGHT];
         VkFence fences[INFLIGHT];
         VkBuffer rb[INFLIGHT];
@@ -653,9 +654,9 @@ int main(void) {
                 int slot = frame & 1;
                 VkDeviceSize off = STRIDE * 12 + 4 + slot * 1024;
                 unsigned char *dst = vtx_map + off;
-                static const float fullq[6][2] = {
+                static constexpr float fullq[6][2] = {
                     {-1,-1},{-1,1},{1,-1},  {1,-1},{-1,1},{1,1} };
-                static const float halfq[6][2] = {
+                static constexpr float halfq[6][2] = {
                     {-1,1},{1,1},{1,-1},    {1,-1},{1,1},{1,-1} }; /* LR tri, T2 degenerate */
                 const float (*src)[2] = slot ? halfq : fullq;
                 for (int v = 0; v < 6; v++)
@@ -714,7 +715,9 @@ int main(void) {
         /* 2000 unroll kernel launches per frame is real GPU work (~ms), the
          * backlog under which a following command buffer could begin while
          * this one still executes. */
-        enum { FRAMES = 400, INFLIGHT = 2, DRAWS = 2000 };
+        static constexpr int FRAMES = 400;
+        static constexpr int INFLIGHT = 2;
+        static constexpr int DRAWS = 2000;
         static const struct { const char *name; VkPrimitiveTopology topo; } topologies[] = {
             { "fan  ", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN },
             { "strip", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP },

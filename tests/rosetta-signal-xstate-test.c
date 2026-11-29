@@ -261,19 +261,19 @@ static int test_gs_invalid_offset(void)
 /* =========================================================================
  * Case 3: AVX2 YMM0/YMM7/YMM15 preservation & modification across VEH
  * ========================================================================= */
-static const uint64_t g_ymm0_in[4]  = {
+static constexpr uint64_t g_ymm0_in[4]  = {
     0x1111111122222222ULL, 0x3333333344444444ULL,
     0x5555555566666666ULL, 0x7777777788888888ULL
 };
-static const uint64_t g_ymm7_in[4]  = {
+static constexpr uint64_t g_ymm7_in[4]  = {
     0x0123456789abcdefULL, 0xfedcba9876543210ULL,
     0xdeadbeefcafebabeULL, 0x13579bdf2468ace0ULL
 };
-static const uint64_t g_ymm15_in[4] = {
+static constexpr uint64_t g_ymm15_in[4] = {
     0xaaaaaaaaaaaaaaaaULL, 0xbbbbbbbbbbbbbbbbULL,
     0xccccccccccccccccULL, 0xddddddddddddddddULL
 };
-static const uint64_t g_ymm0_mod_hi[2] = {
+static constexpr uint64_t g_ymm0_mod_hi[2] = {
     0xa5a5a5a55a5a5a5aULL, 0x0f0f0f0ff0f0f0f0ULL
 };
 

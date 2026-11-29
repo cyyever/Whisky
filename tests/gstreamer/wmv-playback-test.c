@@ -32,7 +32,7 @@
 
 typedef HRESULT (WINAPI *PFN_WMCreateSyncReader)( IUnknown *, DWORD, IWMSyncReader ** );
 
-#define WANT_SAMPLES 5
+static constexpr int WANT_SAMPLES = 5;
 
 int main( int argc, char *argv[] )
 {

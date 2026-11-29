@@ -16,9 +16,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#define VERTS 6
-#define STRIDE 16
-#define FILLED_OFFSET 256 /* BufferFilledSize counter, after the vertex data */
+static constexpr UINT VERTS = 6;
+static constexpr UINT STRIDE = 16;
+static constexpr UINT FILLED_OFFSET = 256; /* BufferFilledSize counter, after the vertex data */
 #define CHECK(hr, msg) do { if (FAILED(hr)) { printf("%s: 0x%08lx\n", msg, (unsigned long)(hr)); return 1; } } while (0)
 
 static const char *VS_SRC =

@@ -10,8 +10,8 @@
 #include "tri_vert.h"
 #include "tri_frag.h"
 
-#define W 64
-#define H 64
+static constexpr uint32_t W = 64;
+static constexpr uint32_t H = 64;
 #define VK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { printf("%s = %d\n", #x, r_); return 1; } } while (0)
 
 static VkInstance inst;

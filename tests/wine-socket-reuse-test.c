@@ -44,7 +44,7 @@ static void ok_(int cond, const char *name, const char *detail)
  * for documentation and never reachable. Connecting there fails, which is
  * exactly the "prior failure" we need to poison a socket with. */
 #define UNROUTABLE_IP "192.0.2.1"
-#define UNROUTABLE_PORT 9
+static constexpr unsigned short UNROUTABLE_PORT = 9;
 
 static struct sockaddr_in addr_of(const char *ip, unsigned short port)
 {

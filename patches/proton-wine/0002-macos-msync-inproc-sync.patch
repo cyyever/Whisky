@@ -114,8 +114,8 @@ index 00000000..e8855e4c
 + * Block allocation and server lookups (get_inproc_sync_fd) run under
 + * fd_cache_mutex — the exact same mutex NtClose() holds around msync_close() +
 + * close_handle — closing the close-vs-populate race completely. */
-+#define MSYNC_LIST_BLOCK_SIZE  8192
-+#define MSYNC_LIST_ENTRIES     64
++static constexpr unsigned int MSYNC_LIST_BLOCK_SIZE = 8192;
++static constexpr unsigned int MSYNC_LIST_ENTRIES    = 64;
 +
 +static uint64_t *msync_list[MSYNC_LIST_ENTRIES];
 +static uint64_t msync_list_initial_block[MSYNC_LIST_BLOCK_SIZE];
@@ -1353,7 +1353,7 @@ index 00000000..584d0ac9
 +    unsigned int shm_idx[MAXIMUM_WAIT_OBJECTS + 1];
 +} mach_unregister_message_t;
 +
-+static const mach_msg_bits_t msgh_bits_complex_send = MACH_MSGH_BITS_SET(
++static constexpr mach_msg_bits_t msgh_bits_complex_send = MACH_MSGH_BITS_SET(
 +    MACH_MSG_TYPE_COPY_SEND, 0, 0, MACH_MSGH_BITS_COMPLEX );
 +
 +static inline mach_msg_return_t server_register_wait( semaphore_t sem, unsigned int msgh_id,
@@ -1906,7 +1906,7 @@ index 00000000..235a3b89
 +};
 +
 +/* "/wine-" + up to 16 hex digits of inode + "-msync" + NUL, exactly. */
-+#define MSYNC_SHM_NAME_LEN 29
++static constexpr size_t MSYNC_SHM_NAME_LEN = 29;
 +
 +static inline void msync_shm_name( char *name, unsigned long long ino )
 +{
@@ -1928,8 +1928,8 @@ index 00000000..235a3b89
 + * needs only 1024 page-table pointers (8 KiB) on 16 KiB Apple Silicon pages
 + * (or 4096 pointers = 32 KiB on 4 KiB pages). Pre-allocating the pointer table
 + * completely eliminates realloc() races between threads. */
-+#define MSYNC_MAX_INDEX     0x100000u
-+#define MSYNC_SHM_SLOT_SIZE 16u
++static constexpr unsigned int MSYNC_MAX_INDEX     = 0x100000u;
++static constexpr unsigned int MSYNC_SHM_SLOT_SIZE = 16u;
 +
 +/* One 16-byte slot per object:
 + *   [0..1] type-specific payload; word [0] is always the readiness word
@@ -2367,7 +2367,7 @@ index 00000000..6e62de37
 +#include "msync.h"
 +#include "wine/msync_abi.h"
 +
-+#define MAX_INDEX MSYNC_MAX_INDEX
++static constexpr unsigned int MAX_INDEX = MSYNC_MAX_INDEX;
 +
 +static int is_msync_initialized;
 +
@@ -2893,7 +2893,7 @@ index 00000000..6e62de37
 +}
 +
 +static char shm_name[MSYNC_SHM_NAME_LEN];
-+static const off_t shm_size = (off_t)MAX_INDEX * MSYNC_SHM_SLOT_SIZE;
++static constexpr off_t shm_size = (off_t)MAX_INDEX * MSYNC_SHM_SLOT_SIZE;
 +static struct msync_shm_map shm_map;
 +static pthread_t message_thread;
 +

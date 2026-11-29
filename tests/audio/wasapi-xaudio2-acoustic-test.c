@@ -20,9 +20,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const GUID TEST_SUBTYPE_IEEE_FLOAT = {
+static constexpr GUID TEST_SUBTYPE_IEEE_FLOAT = {
     0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 }
 };
+static constexpr double kTwoPi = 6.28318530717958647692;
+static constexpr double kToneHz = 440.0;
 
 /* Minimal XAudio2 2.7 COM definitions (matches xaudio2_7.dll on Windows & Wine). */
 DEFINE_GUID(CLSID_XAudio2_7, 0x5a508685, 0xa254, 0x4fba, 0x9b, 0x82, 0x9a, 0x24, 0xb0, 0x03, 0x06, 0xaf);
@@ -182,7 +184,7 @@ static int run_wasapi_mode(const char *mode, DWORD duration_ms)
         float *f = (float *)p;
         for (UINT32 i = 0; i < quantum; ++i) {
             float s = 0.25f * sinf((float)phase);
-            phase += 2.0 * 3.14159265358979323846 * 440.0 / (double)mix->nSamplesPerSec;
+            phase += kTwoPi * kToneHz / (double)mix->nSamplesPerSec;
             for (UINT32 c = 0; c < mix->nChannels; ++c)
                 f[i * mix->nChannels + c] = s;
         }
@@ -209,7 +211,7 @@ static int run_wasapi_mode(const char *mode, DWORD duration_ms)
             float *f = (float *)p;
             for (UINT32 i = 0; i < quantum; ++i) {
                 float s = 0.25f * sinf((float)phase);
-                phase += 2.0 * 3.14159265358979323846 * 440.0 / (double)mix->nSamplesPerSec;
+                phase += kTwoPi * kToneHz / (double)mix->nSamplesPerSec;
                 for (UINT32 c = 0; c < mix->nChannels; ++c)
                     f[i * mix->nChannels + c] = s;
             }
@@ -240,11 +242,13 @@ static int run_xaudio2_6ch(DWORD duration_ms)
     IXA27Voice *master = NULL, *src = NULL;
     WAVEFORMATEXTENSIBLE fmt = {};
     /* Exact 6->2 downmix matrix used by Ultra Street Fighter IV. */
-    const float matrix[12] = {
+    static constexpr float matrix[12] = {
         1.0f, 0.0f, 0.7071068f, 0.0f, 0.7071068f, 0.0f,
         0.0f, 1.0f, 0.7071068f, 0.0f, 0.0f,       0.7071068f,
     };
-    enum { NUM_BUFS = 8, BUF_FRAMES = 512, CH = 6 };
+    static constexpr UINT32 NUM_BUFS = 8;
+    static constexpr UINT32 BUF_FRAMES = 512;
+    static constexpr UINT32 CH = 6;
     float *pcm[NUM_BUFS] = {};
     UINT32 next_buf = 0;
     double phase = 0.0;
@@ -299,7 +303,7 @@ static int run_xaudio2_6ch(DWORD duration_ms)
             float *out = pcm[next_buf];
             for (UINT32 i = 0; i < BUF_FRAMES; ++i) {
                 float s = 0.25f * sinf((float)phase);
-                phase += 2.0 * 3.14159265358979323846 * 440.0 / 48000.0;
+                phase += kTwoPi * kToneHz / 48000.0;
                 out[i * CH + 0] = s; /* FL */
                 out[i * CH + 1] = s; /* FR */
                 out[i * CH + 2] = 0.0f;

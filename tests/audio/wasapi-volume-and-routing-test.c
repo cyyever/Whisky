@@ -299,10 +299,10 @@ done:
 
 static void exercise_endpoint_properties(IMMDevice *dev)
 {
-    static const PROPERTYKEY pkey_form_factor = {
+    static constexpr PROPERTYKEY pkey_form_factor = {
         { 0x1da5d803, 0xd492, 0x4edd, { 0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e } }, 0
     };
-    static const PROPERTYKEY pkey_physical_speakers = {
+    static constexpr PROPERTYKEY pkey_physical_speakers = {
         { 0x1da5d803, 0xd492, 0x4edd, { 0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e } }, 3
     };
     IPropertyStore *store = NULL;

@@ -21,7 +21,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define N 64
+static constexpr UINT N = 64;
 #define CHECK(hr, msg) do { if (FAILED(hr)) { printf("%s: 0x%08lx\n", msg, (unsigned long)(hr)); return 1; } } while (0)
 
 static const char *CS_SRC =

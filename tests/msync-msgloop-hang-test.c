@@ -48,12 +48,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_EVENTS   8
-#define WORKERS      4
+static constexpr int   MAX_EVENTS = 8;
+static constexpr int   WORKERS    = 4;
 #define WM_PROBE     (WM_APP + 1)
-#define PROBE_MS     100      /* how often the detector pokes the pump */
-#define ANSWER_MS    1000     /* a live pump answers WM_NULL far inside this */
-#define MAX_STALLS   3        /* proven by then; no value in watching it hang */
+static constexpr DWORD PROBE_MS   = 100;   /* how often the detector pokes the pump */
+static constexpr DWORD ANSWER_MS  = 1000;  /* a live pump answers WM_NULL far inside this */
+static constexpr int   MAX_STALLS = 3;     /* proven by then; no value in watching it hang */
 
 struct scenario
 {

@@ -23,7 +23,7 @@
 #include <windows.h>
 #include <stdio.h>
 
-#define PUMP_TIMEOUT_MS 300
+static constexpr DWORD PUMP_TIMEOUT_MS = 300;
 
 struct scan
 {
@@ -66,8 +66,8 @@ int main( void )
 {
     struct scan scan = {};
 
-    printf( "Probing every visible top-level window with WM_NULL (%d ms timeout).\n",
-            PUMP_TIMEOUT_MS );
+    printf( "Probing every visible top-level window with WM_NULL (%lu ms timeout).\n",
+            (unsigned long)PUMP_TIMEOUT_MS );
     printf( "HUNG = the owning thread is not draining its queue.\n\n" );
 
     EnumWindows( visit, (LPARAM)&scan );

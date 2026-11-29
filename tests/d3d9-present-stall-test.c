@@ -41,11 +41,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define STALL_MS 2000          /* a windowed Present is ~16 ms; 2 s is a hang */
+static constexpr DWORD STALL_MS   = 2000;  /* a windowed Present is ~16 ms; 2 s is a hang */
 /* The failure under test is a PERMANENT block: the main thread never comes
  * back, so main()'s own verdict is unreachable and only the watchdog can end
  * the run. It exits the process itself once the stall is beyond argument. */
-#define GIVE_UP_MS 30000
+static constexpr DWORD GIVE_UP_MS = 30000;
 
 static volatile LONG  g_frames;          /* bumped after each Present returns */
 static volatile LONG  g_active = 1;      /* WM_ACTIVATEAPP tracks cmd-tab     */
@@ -193,10 +193,10 @@ int main(int argc, char **argv)
     printf("\npresented %ld frames; worst Present(): %ld ms active, %ld ms switched away\n",
            (long)g_frames, (long)g_worst_active, (long)g_worst_away);
     if (g_stalled) {
-        printf("FAIL  Present() stalled past %d ms -- the game's window-switch freeze,\n"
-               "      reproduced without the game\n", STALL_MS);
+        printf("FAIL  Present() stalled past %lu ms -- the game's window-switch freeze,\n"
+               "      reproduced without the game\n", (unsigned long)STALL_MS);
         return 2;
     }
-    printf("pass  no stall over %d ms\n", STALL_MS);
+    printf("pass  no stall over %lu ms\n", (unsigned long)STALL_MS);
     return 0;
 }

@@ -42,9 +42,9 @@
 #include <stdlib.h>
 #include <math.h>
 
-#define TONE_HZ     440
-#define SAMPLE_RATE 44100
-#define TONE_MS     1500
+static constexpr DWORD TONE_HZ     = 440;
+static constexpr DWORD SAMPLE_RATE = 44100;
+static constexpr DWORD TONE_MS     = 1500;
 
 static HWND g_win;
 
