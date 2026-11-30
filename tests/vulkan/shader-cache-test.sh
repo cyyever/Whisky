@@ -30,7 +30,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/whisky-kk-cache-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 echo "=== 1. Compile native x86_64 vk_triangle probe ==="
-"$CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -O2 -Wall -Wextra -ftrivial-auto-var-init=zero \
+"$CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -O2 -Wall -Wextra -Werror -ftrivial-auto-var-init=zero \
     -I"$VK_HEADERS" -I"$PROJECT_DIR/tests/vulkan" \
     "$PROJECT_DIR/tests/vulkan/vk_triangle.c" \
     -L"$VK_LIB_DIR" -lvulkan.1 -Wl,-rpath,"$VK_LIB_DIR" \

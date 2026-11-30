@@ -54,14 +54,21 @@ else
     echo "PASS: 0 legacy C99 '= {0}' initializers in tests/, scripts/, and patches/proton-wine/"
 fi
 
-echo "=== 4. Check compiler hardening flags in scripts/lib/common.sh ==="
+echo "=== 4. Check compiler hardening flags in scripts/lib/common.sh & build-kosmickrisp-x86.sh ==="
 COMMON="$PROJECT_DIR/scripts/lib/common.sh"
+KK_BUILD="$PROJECT_DIR/scripts/build-kosmickrisp-x86.sh"
 if grep -q -- '-ftrivial-auto-var-init=zero' "$COMMON" \
    && grep -q -- 'clang23-macos-x86_64' "$COMMON" \
    && grep -q -- '-std=gnu23' "$COMMON"; then
     echo "PASS: scripts/lib/common.sh enforces -std=gnu23 and -ftrivial-auto-var-init=zero"
 else
     echo "FAIL: scripts/lib/common.sh missing -std=gnu23 or -ftrivial-auto-var-init=zero"
+    FAILURES=$((FAILURES + 1))
+fi
+if grep -q -- '-Dc_std=gnu23' "$KK_BUILD" && grep -q -- '-Dcpp_std=c++26' "$KK_BUILD"; then
+    echo "PASS: scripts/build-kosmickrisp-x86.sh enforces -Dc_std=gnu23 and -Dcpp_std=c++26"
+else
+    echo "FAIL: scripts/build-kosmickrisp-x86.sh missing -Dc_std=gnu23 or -Dcpp_std=c++26"
     FAILURES=$((FAILURES + 1))
 fi
 

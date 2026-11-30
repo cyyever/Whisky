@@ -33,6 +33,7 @@ NINJA_JOBS=(-j "$(whisky_ncpu)")
 # This payload only needs the Vulkan-on-Metal driver. Media playback is
 # provided separately by Wine/GStreamer, not Mesa video drivers.
 minimal_options=(
+    -Dc_std=gnu23
     -Dcpp_std=c++26
     -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled
     -Dgbm=disabled -Dvideo-codecs= -Dvulkan-layers= -Dtools=
