@@ -2,7 +2,7 @@
 set -e
 
 # Build DXVK -- d3d9 and d3d8, 32- and 64-bit PE,
-# cross-compiled with mingw-w64 -- and install them as the Wine *builtin* DLLs,
+# cross-compiled with llvm-mingw (Clang) -- and install them as the Wine *builtin* DLLs,
 # overwriting wined3d's (broken for D3D9 on macOS, and capped at feature level 9_3
 # for D3D11 on its GL 2.1). Mullion provides D3D10/11/12 and DXGI directly on Metal.
 # proton-wine patch 0006 defaults the shipped DLLs to
@@ -10,14 +10,14 @@ set -e
 # through winevulkan on KosmicKrisp.
 #
 # d3d8 is a thin wrapper over DXVK's d3d9 (it calls Direct3DCreate9 from d3d9.dll),
-# and d3d10core over its d3d11, so each ships with the DLL it wraps.
+# so it ships with the DLL it wraps. D3D10/11 and DXGI are not built here at all.
 # Transform feedback (stream output) comes from patches/mesa/0004, a backport of
 # mesa!44928; drop that patch once the MR lands upstream.
 # Must run AFTER `make proton`, which rebuilds Wine/lib; build-proton-x86.sh
 # restores these builtins from the build trees, so the order only matters on the
 # first build.
 #
-# Requires: ARM brew mingw-w64 + meson + ninja. The ~/.local/bin meson has a
+# Requires: vendor/llvm-mingw23 + meson + ninja (+ ccache, optional). The ~/.local/bin meson has a
 # broken interpreter — keep it off PATH.
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -32,13 +32,27 @@ LLVM_MINGW_BIN="$(whisky_llvm_mingw_dir)"
 CROSS_DIR="$PROJECT_DIR/build"
 mkdir -p "$CROSS_DIR"
 
+# Meson only auto-wraps the *native* compiler in ccache; a cross-file with bare
+# compiler paths is never wrapped, so every one of the ~430 DXVK TUs would
+# compile uncached. Emit the compiler as a ['ccache', '<cc>'] list instead.
+dxvk_meson_compiler() {  # <absolute compiler path>
+    if whisky_ccache_on; then echo "['ccache', '$1']"; else echo "['$1']"; fi
+}
+
+# Turn "-a -b=c" into the meson array literal "['-a','-b=c']".
+dxvk_meson_flags() {  # <flags...>
+    local out="" f
+    for f in "$@"; do out+="${out:+,}'$f'"; done
+    echo "[$out]"
+}
+
 write_dxvk_cross() {
     local out="$1" prefix="$2" cpu_family="$3" cpu="$4"
     local tmp="$out.tmp.$$"
     cat > "$tmp" <<EOF
 [binaries]
-c = '$LLVM_MINGW_BIN/${prefix}-clang'
-cpp = '$LLVM_MINGW_BIN/${prefix}-clang++'
+c = $(dxvk_meson_compiler "$LLVM_MINGW_BIN/${prefix}-clang")
+cpp = $(dxvk_meson_compiler "$LLVM_MINGW_BIN/${prefix}-clang++")
 ar = '$LLVM_MINGW_BIN/${prefix}-ar'
 strip = '$LLVM_MINGW_BIN/${prefix}-strip'
 windres = '$LLVM_MINGW_BIN/${prefix}-windres'
@@ -72,6 +86,9 @@ apply_patches "$DXVK_SRC" "$PROJECT_DIR/patches/dxvk" DXVK
 MESON_OPTS=(
     -Dcpp_std=c++26
     -Ddxbc-spirv:cpp_std=c++26
+    # Only D3D8/D3D9 are built, and those consume dxbc-spirv's SM1-3 frontend
+    # (dxbc_spv::sm3). The SM4/SM5 (dxbc/) frontend is only used by D3D10/11.
+    -Ddxbc-spirv:enable_sm5=false
     # Manufacturer names from hwdata's pnp.ids are diagnostic-only and not
     # needed to enumerate displays or render games. The macOS build host has
     # no hwdata package, so disable this build-time lookup table explicitly.
@@ -97,30 +114,38 @@ if [ "${WHISKY_DXVK_DEBUG:-0}" = 1 ]; then
     MESON_OPTS+=( --buildtype debugoptimized )
     echo "=== DXVK: keeping symbols (WHISKY_DXVK_DEBUG=1) ==="
 else
-    MESON_OPTS+=( --buildtype release --strip )
+    # No --strip: it only acts during `meson install`, and this script copies
+    # the DLLs straight out of the build tree. A release build emits no DWARF.
+    MESON_OPTS+=( --buildtype release )
 fi
 
 setup_arch() {  # <cross-file> <build-dir> <install-subdir>
     local cross_file="$1" build_dir="$2" subdir="$3"
     # Clang natively handles Win32/Win64 32-byte stack realignment (avoiding
     # MinGW GCC Bug 54412), so DXVK's util_bit.h allows full x86-64-v3 / haswell.
-    local arch_opts=()
-    if [ "$subdir" = "win32" ]; then
-        arch_opts=(
-            "-Dc_args=['-march=haswell','-mprefer-vector-width=128','-mfpmath=sse']"
-            "-Dcpp_args=['-march=haswell','-mprefer-vector-width=128','-mfpmath=sse']"
-        )
-    else
-        arch_opts=(
-            "-Dc_args=['-march=x86-64-v3','-mprefer-vector-width=128']"
-            "-Dcpp_args=['-march=x86-64-v3','-mprefer-vector-width=128']"
-        )
-    fi
+    local arch_flags arch_opts=()
+    if [ "$subdir" = "win32" ]; then arch_flags="$WHISKY_I386_ARCH_FLAGS"
+    else arch_flags="$WHISKY_X86_64_ARCH_FLAGS"; fi
+    # shellcheck disable=SC2086  # intentional word-splitting of the flag list
+    local meson_flags; meson_flags="$(dxvk_meson_flags $arch_flags)"
+    arch_opts=( "-Dc_args=$meson_flags" "-Dcpp_args=$meson_flags" )
     local cmd_file="$DXVK_SRC/$build_dir/meson-private/cmd_line.txt"
+    # A build dir configured before ccache wrapping (or with ccache since turned
+    # off) has the wrong compiler baked in; the compiler can't be swapped by a
+    # plain --reconfigure, so recreate it.
+    local ccache_stale=0
+    if [ -f "$DXVK_SRC/$build_dir/build.ninja" ]; then
+        if whisky_ccache_on; then
+            grep -q 'ccache' "$DXVK_SRC/$build_dir/build.ninja" || ccache_stale=1
+        else
+            ! grep -q 'ccache' "$DXVK_SRC/$build_dir/build.ninja" || ccache_stale=1
+        fi
+    fi
     if [ ! -d "$DXVK_SRC/$build_dir" ]; then
         echo "=== Configuring DXVK ($subdir, Clang) ==="
         (cd "$DXVK_SRC" && meson setup --cross-file "$cross_file" "${MESON_OPTS[@]}" "${arch_opts[@]}" "$build_dir")
-    elif ! grep -Fq "$cross_file" "$cmd_file" 2>/dev/null ||
+    elif [ "$ccache_stale" -eq 1 ] ||
+         ! grep -Fq "$cross_file" "$cmd_file" 2>/dev/null ||
          ! meson configure "$DXVK_SRC/$build_dir" 2>/dev/null | grep -q 'libdisplay-info:pnp-ids'; then
         echo "=== Recreating DXVK configuration ($subdir, switching to Clang cross-file) ==="
         (cd "$DXVK_SRC" && meson setup --wipe --cross-file "$cross_file" "${MESON_OPTS[@]}" "${arch_opts[@]}" "$build_dir")
@@ -142,7 +167,7 @@ build_arch() {  # <build-dir> <wine-arch-dir>
     echo "=== Building DXVK ($wine_arch) ==="
     local dll total jobs
     # Both arches build at once, so whisky_ncpu is always split between them
-    # (prevents 2x10 ninja workers from spawning 20 g++ processes on 8 cores).
+    # (prevents 2x10 ninja workers from spawning 20 clang++ processes on 8 cores).
     total=$(whisky_ncpu) || return 1
     jobs=(-j "$(( total / 2 > 0 ? total / 2 : 1 ))")
     ninja -C "$DXVK_SRC/$build_dir" "${jobs[@]}" "${DXVK_DLLS[@]/#/src/}"
