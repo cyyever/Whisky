@@ -34,7 +34,13 @@ static VkShaderModule module(const uint32_t *code, size_t bytes) {
     VkShaderModule m; vkCreateShaderModule(dev, &ci, NULL, &m); return m;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    bool require_cache = false;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--require-cache") == 0)
+            require_cache = true;
+    }
+
     VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
     app.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
@@ -59,6 +65,7 @@ int main(void) {
     qci.queueFamilyIndex = qfam; qci.queueCount = 1; qci.pQueuePriorities = &prio;
     VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     f13.dynamicRendering = VK_TRUE;
+    f13.pipelineCreationCacheControl = VK_TRUE;
     VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     dci.pNext = &f13; dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &qci;
     VK(vkCreateDevice(phys, &dci, NULL, &dev));
@@ -121,12 +128,23 @@ int main(void) {
     VkPipelineRenderingCreateInfo prc = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
     prc.colorAttachmentCount = 1; prc.pColorAttachmentFormats = &colfmt;
     VkGraphicsPipelineCreateInfo gpci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    if (require_cache)
+        gpci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
     gpci.pNext = &prc; gpci.stageCount = 2; gpci.pStages = stages;
     gpci.pVertexInputState = &vi; gpci.pInputAssemblyState = &ia; gpci.pViewportState = &vps;
     gpci.pRasterizationState = &rs; gpci.pMultisampleState = &ms; gpci.pColorBlendState = &cb;
     gpci.layout = layout;
-    VkPipeline pipe; VK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, NULL, &pipe));
-    printf("pipeline: OK\n");
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkResult pipe_res = vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, NULL, &pipe);
+    if (pipe_res == VK_PIPELINE_COMPILE_REQUIRED) {
+        printf("pipeline: COMPILE_REQUIRED\n");
+        return 2;
+    }
+    if (pipe_res != VK_SUCCESS) {
+        printf("vkCreateGraphicsPipelines = %d\n", pipe_res);
+        return 1;
+    }
+    printf("pipeline: OK%s\n", require_cache ? " (cache hit)" : "");
 
     /* Record + submit. */
     VkCommandPoolCreateInfo cpci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
@@ -182,5 +200,18 @@ int main(void) {
     printf("center RGBA = %u,%u,%u,%u (want 0,255,0,255)\n", c[0], c[1], c[2], c[3]);
     int green = (c[0] == 0 && c[1] == 255 && c[2] == 0);
     printf(green ? "ALL OK (KK renders correctly)\n" : "BLACK (KK graphics bug reproduced without Wine/vkd3d)\n");
+    vkUnmapMemory(dev, bmem);
+    vkDestroyCommandPool(dev, pool, NULL);
+    vkDestroyPipeline(dev, pipe, NULL);
+    vkDestroyPipelineLayout(dev, layout, NULL);
+    vkDestroyShaderModule(dev, stages[0].module, NULL);
+    vkDestroyShaderModule(dev, stages[1].module, NULL);
+    vkDestroyBuffer(dev, buf, NULL);
+    vkFreeMemory(dev, bmem, NULL);
+    vkDestroyImageView(dev, view, NULL);
+    vkDestroyImage(dev, img, NULL);
+    vkFreeMemory(dev, imem, NULL);
+    vkDestroyDevice(dev, NULL);
+    vkDestroyInstance(inst, NULL);
     return green ? 0 : 1;
 }

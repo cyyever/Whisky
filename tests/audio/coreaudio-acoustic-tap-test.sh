@@ -135,16 +135,16 @@ run_tap_case() {
     fi
 
     sleep 0.20
-    local rt63_count=0 hi46_count=0
+    local rt97_count=0 hi46_count=0
     if [ "$check_prio" -eq 1 ]; then
-        read -r rt63_count hi46_count < <(
+        read -r rt97_count hi46_count < <(
             ps -M -o pri= -p "$target_pid" 2>/dev/null | awk '
                 NR > 1 {
                     p = $NF
-                    if (p == "63R") rt++
+                    if (p == "97R") rt97++
                     if (p ~ /^(4[6-9]|[5-9][0-9])[RT]$/) hi++
                 }
-                END { printf "%d %d\n", rt + 0, hi + 0 }
+                END { printf "%d %d\n", rt97 + 0, hi + 0 }
             '
         )
     fi
@@ -165,13 +165,13 @@ run_tap_case() {
     local metrics
     metrics="$(cat "$tapout")"
     if [ "$check_prio" -eq 1 ]; then
-        echo "[$mode] $metrics rt63=$rt63_count hi46=$hi46_count"
+        echo "[$mode] $metrics rt97=$rt97_count hi46=$hi46_count"
     else
         echo "[$mode] $metrics"
     fi
 
-    if [ "$check_prio" -eq 1 ] && { [ "$rt63_count" -lt 1 ] || [ "$hi46_count" -lt 2 ]; }; then
-        echo "FAIL [$mode]: audio scheduling promotion failed (rt63=$rt63_count need>=1, hi46=$hi46_count need>=2)"
+    if [ "$check_prio" -eq 1 ] && { [ "$rt97_count" -lt 2 ] || [ "$hi46_count" -lt 2 ]; }; then
+        echo "FAIL [$mode]: AudioWorkgroup RT promotion failed (rt97=$rt97_count need>=2, hi46=$hi46_count need>=2)"
         FAILURES=$((FAILURES + 1))
         return 0
     fi

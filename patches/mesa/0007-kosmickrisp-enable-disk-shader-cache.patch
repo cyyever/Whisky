@@ -1,0 +1,75 @@
+Subject: [PATCH] kosmickrisp: initialize vk.disk_cache and vk.mem_cache for persistent shader caching
+
+KosmicKrisp already implements kk_shader_serialize(), kk_deserialize_shader(),
+kk_physical_device_free_disk_cache(), and even retains the orphaned
+fail_disk_cache / fail_mem_cache cleanup labels, but neither
+kk_physical_device_init_pipeline_cache() nor kk_CreateDevice() ever created
+pdev->vk.disk_cache or dev->vk.mem_cache. As a result, apps passing
+VK_NULL_HANDLE for pipelineCache (including DXVK) had zero in-memory or
+on-disk pipeline caching and re-ran SPIR-V -> NIR -> MSL on every launch.
+
+Initialize pdev->vk.disk_cache (keyed by Metal registry_id, driver build SHA,
+and drirc flags) and dev->vk.mem_cache (weak_ref=true) and destroy mem_cache
+in kk_DestroyDevice().
+
+---
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 17e9f10e..cbd85fb7 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -314,6 +314,15 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+       dev->has_queue = true;
+    }
+ 
++   struct vk_pipeline_cache_create_info cache_info = {
++      .weak_ref = true,
++   };
++   dev->vk.mem_cache = vk_pipeline_cache_create(&dev->vk, &cache_info, NULL);
++   if (dev->vk.mem_cache == NULL) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto fail_queue;
++   }
++
+    result = kk_device_init_meta(dev);
+    if (result != VK_SUCCESS)
+       goto fail_mem_cache;
+@@ -347,6 +356,8 @@ fail_query_table:
+ fail_meta:
+    kk_device_finish_meta(dev);
+ fail_mem_cache:
++   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
++fail_queue:
+    if (dev->has_queue) {
+       kk_queue_finish(dev, &dev->queue);
+       dev->has_queue = false;
+@@ -382,6 +393,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    kk_device_finish_lib(dev);
+    kk_query_table_finish(dev, &dev->occlusion_queries);
+    kk_destroy_sampler_heap(dev, &dev->samplers);
++   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
+ 
+    /* Geometry heap */
+    if (dev->heap)
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -992,6 +992,19 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
+    STATIC_ASSERT(BLAKE3_KEY_LEN >= VK_UUID_SIZE);
+    memcpy(pdev->vk.properties.pipelineCacheUUID, blake3, VK_UUID_SIZE);
+    memcpy(pdev->vk.properties.shaderBinaryUUID, blake3, VK_UUID_SIZE);
++
++#ifdef ENABLE_SHADER_CACHE
++   char renderer[32];
++   snprintf(renderer, sizeof(renderer), "KK_%llx",
++            (unsigned long long)mtl_device_get_registry_id(pdev->mtl_dev_handle));
++
++   char timestamp[BLAKE3_HEX_LEN];
++   _mesa_blake3_format(timestamp, blake3);
++
++   const uint64_t driver_flags =
++      instance->drirc.misc.position_always_invariant ? 1ull : 0ull;
++   pdev->vk.disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
++#endif
+ }
+ 
+ static void
