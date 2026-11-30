@@ -12,12 +12,10 @@ diff --git a/src/dxvk/dxvk_pipemanager.cpp b/src/dxvk/dxvk_pipemanager.cpp
 index 39e3cf0f..4f7f4803 100644
 --- a/src/dxvk/dxvk_pipemanager.cpp
 +++ b/src/dxvk/dxvk_pipemanager.cpp
-@@ -89,6 +89,10 @@ namespace dxvk {
+@@ -89,6 +89,8 @@ namespace dxvk {
  
        if (m_device->config().numCompilerThreads > 0)
          coreCount = m_device->config().numCompilerThreads;
-+      else if (!m_device->features().extGraphicsPipelineLibrary.graphicsPipelineLibrary)
-+        coreCount = std::max(2u, coreCount / 2u);
 +      else if (!m_device->features().extGraphicsPipelineLibrary.graphicsPipelineLibrary)
 +        coreCount = std::max(2u, coreCount / 2u);
  
