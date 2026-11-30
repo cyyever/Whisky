@@ -9,7 +9,6 @@
 #include <optional>
 #include <string>
 #include <thread>
-#include <type_traits>
 #include <vector>
 #include "util/thread.h"
 #include "util/util_bit.h"
@@ -86,16 +85,6 @@ static void guard(bool selfMove) {
   contender.join();
 }
 
-// Accept the old enum return type so historical sources still compile. An enum
-// has no empty state: this deliberately rejects the old out-of-range sentinel.
-template<typename T> static bool present(const T& value) {
-  if constexpr (std::is_enum_v<T>) return true;
-  else return value.has_value();
-}
-template<typename T> static auto state(const T& value) {
-  if constexpr (std::is_enum_v<T>) return value;
-  else return *value;
-}
 static void sampler() {
   const std::pair<D3DTEXTURESTAGESTATETYPE, d3d9::D3DSAMPLERSTATETYPE> mappings[] = {
     {D3DTSS_ADDRESSU, d3d9::D3DSAMP_ADDRESSU}, {D3DTSS_ADDRESSV, d3d9::D3DSAMP_ADDRESSV},
@@ -106,10 +95,10 @@ static void sampler() {
   };
   for (auto [from, to] : mappings) {
     auto result = dxvk::GetSamplerStateType9(from);
-    CHECK(present(result) && state(result) == to, "incorrect sampler mapping");
+    CHECK(result == to, "incorrect sampler mapping");
   }
   for (auto input : {D3DTSS_COLOROP, D3DTSS_ALPHAOP, D3DTSS_TEXCOORDINDEX, D3DTSS_TEXTURETRANSFORMFLAGS})
-    CHECK(!present(dxvk::GetSamplerStateType9(input)), "unmapped stage must be empty, not an invalid enum");
+    CHECK(!dxvk::GetSamplerStateType9(input), "unmapped stage must be empty, not an invalid enum");
 }
 
 static void rendering() {
