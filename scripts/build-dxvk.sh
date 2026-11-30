@@ -81,7 +81,7 @@ write_dxvk_cross "$DXVK_CROSS64" "x86_64-w64-mingw32" "x86_64" "x86_64"
 echo "=== Building DXVK from $DXVK_SRC ==="
 
 check_submodule_pin vendor/dxvk DXVK
-apply_patches "$DXVK_SRC" "$PROJECT_DIR/patches/dxvk" DXVK
+# DXVK fixes live in the pinned cyyever/dxvk default branch.
 
 MESON_OPTS=(
     -Dcpp_std=c++26
