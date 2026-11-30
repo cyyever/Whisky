@@ -9,7 +9,6 @@ def section(root, file, pattern)
   matches.first.fetch(0)
 end
 parts = {}
-parts['wait'] = section(root, 'util/thread.h', /(    template<typename Clock, typename Duration>\n    std::cv_status wait_until.*?)(?=    template<typename Rep, typename Period>\n    std::cv_status wait_for)/m)
 parts['seek'] = section(root, 'util/util_file.cpp', /(    bool seek\(size_t offset, DWORD method\).*?^    \})/m)
 parts['edid'] = section(root, 'wsi/win32/wsi_monitor_win32.cpp', /WsiEdidData Win32WsiDriver::(getMonitorEdid\(HMONITOR hMonitor\).*?^  \})/m)
 parts['swizzle'] = section(root, 'd3d8/d3d8_shader.cpp', /(            if \([^\n]*token & D3DVS_.*?^            \})/m)
@@ -22,7 +21,7 @@ Dir.mktmpdir('dxvk-audit') do |tmp|
   parts.each { |name, code| File.write(File.join(tmp, name + '.inc'), code) }
   exe = File.join(tmp, 'probe')
   cc = ENV.fetch('CXX', '/opt/homebrew/opt/llvm/bin/clang++')
-  abort 'compile failed' unless system(cc, '-std=c++26', '-I'+tmp, '-I'+root+'/include/native/windows',
+  abort 'compile failed' unless system(cc, '-std=c++26', '-I'+tmp, '-I'+root+'/src', '-I'+root+'/include/native/windows',
     '-I'+root+'/include/native/directx', File.join(__dir__, 'probe.cpp'), '-o', exe)
   exit(system(exe) ? 0 : 1)
 end

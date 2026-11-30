@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <memory>
+#include "util/thread.h"
 #include <string>
 #include <utility>
 #include <windows.h>
@@ -16,19 +18,6 @@ static void check(bool ok, const char* name) {
   failures += !ok;
 }
 
-namespace dxvk { using mutex = std::mutex; }
-struct Clock : std::chrono::steady_clock {
-  static std::chrono::time_point<Clock> now() { return {}; }
-};
-struct Wait {
-  long long requested = 0;
-  template<class... A> auto wait_for(std::unique_lock<std::mutex>&, Clock::duration d, A...) {
-    requested = std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
-    if constexpr (sizeof...(A)) return false;
-    else return std::cv_status::timeout;
-  }
-#include "wait.inc"
-};
 static int seeks;
 static bool SetFilePointerEx(HANDLE h, LARGE_INTEGER, void*, DWORD) {
   ++seeks;
@@ -86,16 +75,16 @@ struct Device {
 };
 
 int main() {
-  Wait cv;
-  std::mutex mutex;
+  using Clock = std::chrono::steady_clock;
+  dxvk::condition_variable cv;
+  dxvk::mutex mutex;
   std::unique_lock lock(mutex);
-  auto time = Clock::now() + std::chrono::milliseconds(25);
-  cv.wait_until(lock,time);
-  std::printf("wait duration: %lld ms\n",cv.requested);
-  check(cv.requested == 25, "future deadline, plain overload");
-  cv.requested = 0;
-  cv.wait_until(lock,time,[]{return false;});
-  check(cv.requested == 25, "future deadline, predicate overload");
+  auto deadline = Clock::now() + std::chrono::milliseconds(25);
+  while (cv.wait_until(lock, deadline) != std::cv_status::timeout) { }
+  check(Clock::now() >= deadline, "plain wait reaches deadline");
+  deadline = Clock::now() + std::chrono::milliseconds(25);
+  bool ready = cv.wait_until(lock, deadline, [] { return false; });
+  check(!ready && Clock::now() >= deadline, "predicate wait reaches deadline");
   File f{INVALID_HANDLE_VALUE};
   check(!f.seek(0,0), "invalid file seek reports failure");
   check(!seeks, "invalid file seek avoids Win32 call");
