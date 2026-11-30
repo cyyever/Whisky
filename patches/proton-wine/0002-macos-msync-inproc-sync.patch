@@ -1272,10 +1272,10 @@ index 00000000..8917f307
 +#endif /* __APPLE__ */
 diff --git a/dlls/ntdll/unix/msync_wait.c b/dlls/ntdll/unix/msync_wait.c
 new file mode 100644
-index 00000000..584d0ac9
+index 00000000..b12976f7
 --- /dev/null
 +++ b/dlls/ntdll/unix/msync_wait.c
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,398 @@
 +/*
 + * mach semaphore-based synchronization objects (blocking wait primitives)
 + *
@@ -1512,6 +1512,13 @@ index 00000000..584d0ac9
 +    if (ret == -ETIMEDOUT)
 +        return STATUS_TIMEOUT;
 +
++    /* Check readiness BEFORE destroyed state: objects like I/O completion ports
++     * signal their sync object in close_handle immediately before destroying
++     * it, so woken waiters must observe the signal rather than stalling forever
++     * in destroyed_wait(). */
++    if (msync_ready( wait_obj, tid ))
++        return STATUS_PENDING;
++
 +    if (is_destroyed( &wait_obj, 1 ))
 +        return destroyed_wait( end );
 +
@@ -1552,13 +1559,13 @@ index 00000000..584d0ac9
 +    unsigned int msgh_id;
 +    struct msync *objs[MAXIMUM_WAIT_OBJECTS + 1];
 +
++    if (check_shm_contention( wait_objs, count, tid ))
++        return STATUS_PENDING;
++
 +    count = resize_wait_objs( wait_objs, objs, count );
 +
 +    if (count == 1) return msync_wait_single( objs[0], end, tid );
 +    if (!count) return destroyed_wait( end );
-+
-+    if (check_shm_contention( objs, count, tid ))
-+        return STATUS_PENDING;
 +
 +    sem = msync_thread_semaphore();
 +    if (!sem) return STATUS_PENDING;
@@ -1611,6 +1618,9 @@ index 00000000..584d0ac9
 +    } while (kr == KERN_ABORTED);
 +
 +    server_remove_wait( msgh_id, objs, count );
++
++    if (check_shm_contention( objs, count, tid ))
++        return STATUS_PENDING;
 +
 +    if (is_destroyed( objs, count ))
 +        return destroyed_wait( end );

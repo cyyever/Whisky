@@ -9,9 +9,12 @@
 #   2. WASAPI SetMute(TRUE) produces absolute zero PCM
 #   3. WASAPI asymmetric per-channel volume (Accelerate vDSP_vsmul) exact L/R split
 #   4. 32-bit WoW64 xaudio2_7.dll 6ch->2ch SetOutputMatrix continuous playback
-#   5. Zero audio underrun dropouts (max interior silence gap <= 16 frames)
-#   6. Zero err:msync: lines under WINEMSYNC=1
-#   7. Host macOS output volume and mute state completely untouched
+#   5. Zero audio underrun dropouts (max interior silence gap <= 16 frames),
+#      including under 4x P-core CPU contention + two 45ms producer stalls
+#   6. CoreAudio HAL AudioWorkgroup RT priority (PRI 63R) on BOTH timer AND
+#      WASAPI/FAudio render producer threads even after pre-Start GetBuffer()
+#   7. Zero err:msync: lines under WINEMSYNC=1
+#   8. Host macOS output volume and mute state completely untouched
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -94,7 +97,7 @@ WINEPREFIX="$PREFIX" WINEMSYNC=1 WINEDEBUG=-all "$WINE64" cmd /c exit 0 >/dev/nu
 FAILURES=0
 
 run_tap_case() {
-    local mode="$1" wine_bin="$2" exe="$3" check_awk="$4"
+    local mode="$1" wine_bin="$2" exe="$3" check_awk="$4" check_prio="${5:-0}"
     local outlog="$WORK/${mode}.out"
     local errlog="$WORK/${mode}.err"
     local tapout="$WORK/${mode}.tap"
@@ -131,7 +134,20 @@ run_tap_case() {
         return 0
     fi
 
-    sleep 0.15
+    sleep 0.20
+    local rt63_count=0 hi46_count=0
+    if [ "$check_prio" -eq 1 ]; then
+        read -r rt63_count hi46_count < <(
+            ps -M -o pri= -p "$target_pid" 2>/dev/null | awk '
+                NR > 1 {
+                    p = $NF
+                    if (p == "63R") rt++
+                    if (p ~ /^(4[6-9]|[5-9][0-9])[RT]$/) hi++
+                }
+                END { printf "%d %d\n", rt + 0, hi + 0 }
+            '
+        )
+    fi
     local tap_rc=0
     "$WORK/process-tap-probe" "$target_pid" 1200 >"$tapout" 2>"$WORK/${mode}.taperr" || tap_rc=$?
     wait "$runner_pid" || true
@@ -148,7 +164,17 @@ run_tap_case() {
 
     local metrics
     metrics="$(cat "$tapout")"
-    echo "[$mode] $metrics"
+    if [ "$check_prio" -eq 1 ]; then
+        echo "[$mode] $metrics rt63=$rt63_count hi46=$hi46_count"
+    else
+        echo "[$mode] $metrics"
+    fi
+
+    if [ "$check_prio" -eq 1 ] && { [ "$rt63_count" -lt 1 ] || [ "$hi46_count" -lt 2 ]; }; then
+        echo "FAIL [$mode]: audio scheduling promotion failed (rt63=$rt63_count need>=1, hi46=$hi46_count need>=2)"
+        FAILURES=$((FAILURES + 1))
+        return 0
+    fi
 
     if grep -q "err:msync:" "$errlog"; then
         echo "FAIL [$mode]: unexpected err:msync: in Wine stderr:"
@@ -175,7 +201,7 @@ run_tap_case() {
 
 echo "=== 2. Run silent CoreAudio Process Tap acoustic & continuity checks ==="
 run_tap_case "wasapi-unity"   "$WINE64" "$WORK/acoustic64.exe" \
-    'm["frames"] > 30000 && m["l_peak"] >= 0.20 && m["l_peak"] <= 0.30 && m["r_peak"] >= 0.20 && m["r_peak"] <= 0.30 && m["max_gap"] <= 16'
+    'm["frames"] > 30000 && m["l_peak"] >= 0.20 && m["l_peak"] <= 0.30 && m["r_peak"] >= 0.20 && m["r_peak"] <= 0.30 && m["max_gap"] <= 16' 1
 
 run_tap_case "wasapi-hwvol"   "$WINE64" "$WORK/acoustic64.exe" \
     'm["frames"] > 30000 && m["l_peak"] >= 0.045 && m["l_peak"] <= 0.080 && m["r_peak"] >= 0.045 && m["r_peak"] <= 0.080 && m["max_gap"] <= 16'
@@ -186,9 +212,12 @@ run_tap_case "wasapi-mute"    "$WINE64" "$WORK/acoustic64.exe" \
 run_tap_case "wasapi-vdsp-lr" "$WINE64" "$WORK/acoustic64.exe" \
     'm["frames"] > 30000 && m["l_peak"] >= 0.10 && m["l_peak"] <= 0.15 && m["r_peak"] <= 0.001 && m["max_gap"] <= 16'
 
+run_tap_case "wasapi-prefill-stall" "$WINE64" "$WORK/acoustic64.exe" \
+    'm["frames"] > 30000 && m["l_peak"] >= 0.20 && m["l_peak"] <= 0.30 && m["r_peak"] >= 0.20 && m["r_peak"] <= 0.30 && m["max_gap"] <= 16' 1
+
 if [ -x "$WORK/acoustic32.exe" ]; then
     run_tap_case "xaudio2-6ch" "$WINE32" "$WORK/acoustic32.exe" \
-        'm["frames"] > 30000 && m["l_peak"] >= 0.15 && m["r_peak"] >= 0.15 && m["max_gap"] <= 16'
+        'm["frames"] > 30000 && m["l_peak"] >= 0.15 && m["r_peak"] >= 0.15 && m["max_gap"] <= 16' 1
 fi
 
 AFTER="$(get_host_vol)"

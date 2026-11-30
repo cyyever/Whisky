@@ -216,6 +216,7 @@ if [ -x "$WINE" ]; then
             fi
         }
         run_case "msync-multi-wait-stress" run_msync_multi_wait_stress
+        run_case "proton-ntdll-sync"       bash "$PROJECT_DIR/tests/proton-ntdll-sync-test.sh"
         run_case "steam-appid-unix-env" \
             run_pe "steam-appid-unix-env" "tests/steam-appid-unix-env-test.c" "" "-u SteamGameId -u SteamAppId -u STEAM_COMPAT_APP_ID"
         run_case "ws2_32-sockopt" \
@@ -427,7 +428,21 @@ EOF
             -I"$wine_src/build/dlls/winemac.drv" -I"$wine_src/dlls/winemac.drv" \
             -I"$wine_src/build/include" -I"$wine_src/include" \
             -D__WINESRC__ -DWINE_UNIX_LIB
-        echo "PASS: UBSan trap-mode compile clean for dsoundrender, asfreader, socket, cocoa_window"
+        "$SAN_CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -O1 -g -fsanitize=undefined,nullability,local-bounds,float-divide-by-zero \
+            -fsanitize-trap=undefined,nullability,local-bounds,float-divide-by-zero \
+            -c -o "$TMPDIR_SAN/coreaudio.o" "$wine_src/dlls/winecoreaudio.drv/coreaudio.c" \
+            -I"$wine_src/build/dlls/winecoreaudio.drv" -I"$wine_src/dlls/winecoreaudio.drv" \
+            -I"$wine_src/build/include" -I"$wine_src/include" \
+            -D__WINESRC__ -DWINE_UNIX_LIB
+        for ms in msync_obj msync_select msync_shm msync_wait; do
+            "$SAN_CC" -arch x86_64 -isysroot "$SDK" -std=gnu23 -O1 -g -fsanitize=undefined,nullability,local-bounds,float-divide-by-zero \
+                -fsanitize-trap=undefined,nullability,local-bounds,float-divide-by-zero \
+                -c -o "$TMPDIR_SAN/${ms}.o" "$wine_src/dlls/ntdll/unix/${ms}.c" \
+                -I"$wine_src/build/dlls/ntdll" -I"$wine_src/dlls/ntdll" \
+                -I"$wine_src/build/include" -I"$wine_src/include" \
+                -D__WINESRC__ -D_NTSYSTEM_ -D_ACRTIMP= -DWINBASEAPI= -DWINE_UNIX_LIB
+        done
+        echo "PASS: UBSan trap-mode compile clean for dsoundrender, asfreader, socket, cocoa_window, coreaudio, msync"
     }
     run_case "wine-modules-ubsan-compile" check_patched_modules_ubsan
 fi

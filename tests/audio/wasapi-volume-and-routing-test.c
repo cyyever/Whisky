@@ -506,9 +506,9 @@ static void exercise_faudio_cadence_and_headroom(IMMDevice *dev)
 
     hr = IAudioClient_GetBufferSize(client, &buf_frames);
     quantum_frames = mix->nSamplesPerSec / 100; /* 10ms quantum (480 @ 48 kHz) */
-    CHECK(SUCCEEDED(hr) && buf_frames >= quantum_frames * 4,
-          "[%s] GetBufferSize=%u >= 4*quantum(%u) for HAL headroom (hr=0x%08lx)",
-          label, buf_frames, quantum_frames * 4, (unsigned long)hr);
+    CHECK(SUCCEEDED(hr) && buf_frames >= quantum_frames * 8,
+          "[%s] GetBufferSize=%u >= 8*quantum(%u) for HAL+stall headroom (hr=0x%08lx)",
+          label, buf_frames, quantum_frames * 8, (unsigned long)hr);
 
     hr = IAudioClient_GetService(client, &IID_IAudioRenderClient, (void **)&render);
     CHECK(SUCCEEDED(hr) && render, "[%s] GetService render (hr=0x%08lx)", label, (unsigned long)hr);

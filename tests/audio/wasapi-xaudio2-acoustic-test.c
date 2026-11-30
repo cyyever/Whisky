@@ -3,12 +3,15 @@
  *
  * Driven by tests/audio/coreaudio-acoustic-tap-test.sh, which captures real
  * post-AudioUnit PCM silently (CATapMutedWhenTapped) to verify:
- *   - wasapi-unity   : 440 Hz stereo sine at master=1.0 (zero dropouts, peak ~0.25)
- *   - wasapi-hwvol   : uniform master=0.25 via kHALOutputParam_Volume (peak ~0.0625)
- *   - wasapi-mute    : SetMute(TRUE) -> absolute silence (active_frames == 0)
- *   - wasapi-vdsp-lr : asymmetric L=0.5 / R=0.0 via Accelerate vDSP_vsmul
- *   - xaudio2-6ch    : 32-bit xaudio2_7.dll 6ch->2ch SetOutputMatrix streaming
- *                      (exact Ultra Street Fighter IV audio path)
+ *   - wasapi-unity         : 440 Hz stereo sine at master=1.0 (zero dropouts, peak ~0.25)
+ *   - wasapi-hwvol         : uniform master=0.25 via kHALOutputParam_Volume (peak ~0.0625)
+ *   - wasapi-mute          : SetMute(TRUE) -> absolute silence (active_frames == 0)
+ *   - wasapi-vdsp-lr       : asymmetric L=0.5 / R=0.0 via Accelerate vDSP_vsmul
+ *   - wasapi-prefill-stall : pre-Start GetBuffer() + 4 CPU-burn threads + two 45ms
+ *                            producer stalls (verifies post-Start AudioWorkgroup
+ *                            PRI 63R join + 60ms HAL/stall headroom with 0 dropouts)
+ *   - xaudio2-6ch          : 32-bit xaudio2_7.dll 6ch->2ch SetOutputMatrix streaming
+ *                            (exact Ultra Street Fighter IV audio path)
  */
 #define COBJMACROS
 #include <windows.h>
@@ -16,6 +19,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,6 +111,19 @@ typedef struct {
 
 struct IXA27Voice { const IXA27VoiceVtbl *lpVtbl; };
 
+static volatile LONG g_stop_burn = 0;
+
+static DWORD WINAPI cpu_burn_worker(void *arg)
+{
+    (void)arg;
+    volatile uint64_t acc = 0x123456789abcdef0ULL;
+    while (!InterlockedCompareExchange(&g_stop_burn, 0, 0)) {
+        for (int i = 0; i < 4096; ++i)
+            acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+    }
+    return (DWORD)acc;
+}
+
 static int run_wasapi_mode(const char *mode, DWORD duration_ms)
 {
     IMMDeviceEnumerator *en = NULL;
@@ -117,6 +134,10 @@ static int run_wasapi_mode(const char *mode, DWORD duration_ms)
     IChannelAudioVolume *cv = NULL;
     WAVEFORMATEX *mix = NULL;
     HANDLE ev = NULL;
+    HANDLE burn_threads[4] = {};
+    UINT32 burn_count = 0;
+    bool inject_stalls = false;
+    bool stall1_done = false, stall2_done = false;
     UINT32 buf = 0, quantum = 0, pad = 0;
     double phase = 0.0;
     HRESULT hr;
@@ -170,6 +191,9 @@ static int run_wasapi_mode(const char *mode, DWORD duration_ms)
             IChannelAudioVolume_SetChannelVolume(cv, 0, 0.5f, NULL);
             IChannelAudioVolume_SetChannelVolume(cv, 1, 0.0f, NULL);
         }
+    } else if (strcmp(mode, "wasapi-prefill-stall") == 0) {
+        if (sv) ISimpleAudioVolume_SetMasterVolume(sv, 1.0f, NULL);
+        inject_stalls = true;
     } else {
         fprintf(stderr, "Unknown WASAPI mode: %s\n", mode);
         goto done;
@@ -195,6 +219,13 @@ static int run_wasapi_mode(const char *mode, DWORD duration_ms)
 
     hr = IAudioClient_Start(cl);
     if (FAILED(hr)) goto done;
+    if (inject_stalls) {
+        InterlockedExchange(&g_stop_burn, 0);
+        for (UINT32 t = 0; t < 4; ++t) {
+            HANDLE h = CreateThread(NULL, 0, cpu_burn_worker, NULL, 0, NULL);
+            if (h) burn_threads[burn_count++] = h;
+        }
+    }
     printf("AUDIO_STARTED\n");
     fflush(stdout);
 
@@ -202,6 +233,16 @@ static int run_wasapi_mode(const char *mode, DWORD duration_ms)
     while (GetTickCount() - t0 < duration_ms) {
         if (WaitForSingleObject(ev, 100) != WAIT_OBJECT_0)
             continue;
+        if (inject_stalls) {
+            DWORD elapsed = GetTickCount() - t0;
+            if (!stall1_done && elapsed >= 450) {
+                stall1_done = true;
+                Sleep(45);
+            } else if (!stall2_done && elapsed >= 950) {
+                stall2_done = true;
+                Sleep(45);
+            }
+        }
         if (FAILED(IAudioClient_GetCurrentPadding(cl, &pad)))
             break;
         while (pad + quantum <= buf) {
@@ -225,6 +266,12 @@ static int run_wasapi_mode(const char *mode, DWORD duration_ms)
     ret = 0;
 
 done:
+    if (burn_count) {
+        InterlockedExchange(&g_stop_burn, 1);
+        WaitForMultipleObjects(burn_count, burn_threads, TRUE, 2000);
+        for (UINT32 t = 0; t < burn_count; ++t)
+            CloseHandle(burn_threads[t]);
+    }
     if (ev) CloseHandle(ev);
     if (cv) IChannelAudioVolume_Release(cv);
     if (sv) ISimpleAudioVolume_Release(sv);
