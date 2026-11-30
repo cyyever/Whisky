@@ -7,14 +7,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
-#include <mutex>
-namespace dxvk { using mutex = std::mutex; }  // thread.h needs windows.h; util_lazy.h is not self-contained
 #include "util/util_bit.h"
 #include "util/util_lazy.h"
 #include "util/util_math.h"
+#include "util/util_small_vector.h"
 
 static int g_failures = 0;
 
@@ -77,10 +77,64 @@ static void test_lazy() {
   }
 }
 
+// Lazy must retry after a throwing constructor and forward move-only arguments.
+struct RetryPayload {
+  explicit RetryPayload(std::unique_ptr<int> value) : value(std::move(value)) {
+    if (!this->value) throw std::runtime_error("retry");
+  }
+  std::unique_ptr<int> value;
+};
+
+static void test_lazy_retry() {
+  dxvk::Lazy<RetryPayload> lazy;
+  bool threw = false;
+  try { lazy.get(std::unique_ptr<int>{}); }
+  catch (const std::runtime_error&) { threw = true; }
+  CHECK(threw, "Lazy: constructor exception propagated");
+  auto& object = lazy.get(std::make_unique<int>(42));
+  CHECK(*object.value == 42, "Lazy: retry initializes object");
+  auto unused = std::make_unique<int>(7);
+  CHECK(&lazy.get(std::move(unused)) == &object && unused,
+    "Lazy: initialized object does not consume arguments");
+}
+
+template<typename T>
+static void test_bitmask() {
+  unsigned count = 0;
+  for ([[maybe_unused]] auto bit : dxvk::bit::BitMask<T>(T(0))) count++;
+  CHECK(count == 0, "BitMask: empty mask has no entries");
+  const T highest = T(1) << (sizeof(T) * 8 - 1);
+  for (auto bit : dxvk::bit::BitMask<T>(T(highest | 1))) {
+    CHECK(bit == (count ? sizeof(T) * 8 - 1 : 0), "BitMask: lowest and highest bits");
+    count++;
+  }
+  CHECK(count == 2, "BitMask: visits each set bit once");
+}
+
+static void test_small_vector_storage() {
+  struct alignas(64) Item {
+    std::unique_ptr<int> value;
+    explicit Item(int n) : value(std::make_unique<int>(n)) { }
+  };
+  dxvk::small_vector<Item, 2> values;
+  for (int i = 0; i < 5; i++) {
+    values.emplace_back(i);
+    for (int j = 0; j <= i; j++) {
+      CHECK(reinterpret_cast<uintptr_t>(&values[j]) % alignof(Item) == 0,
+        "small_vector: inline and heap storage preserve alignment");
+      CHECK(*values[j].value == j, "small_vector: growth preserves nontrivial objects");
+    }
+  }
+}
+
 int main() {
   test_bitvector();
   test_align();
   test_lazy();
+  test_lazy_retry();
+  test_bitmask<uint32_t>();
+  test_bitmask<uint64_t>();
+  test_small_vector_storage();
   if (g_failures) { std::fprintf(stderr, "%d check(s) failed\n", g_failures); return 1; }
   std::puts("dxvk util regression: all checks passed");
   return 0;

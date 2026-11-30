@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # tests/dxvk-host-sanitizers.sh — build and run host regression tests for DXVK's
-# src/util/ headers under LLVM ASan+UBSan and TSan, in C++17 (the upstream
-# baseline) and C++26 (what Whisky builds with).
+# src/util/ headers under LLVM ASan+UBSan and TSan in C++26, required by
+# the cyyever/dxvk fork.
 #
 # DXVK upstream has no unit tests and its CI never uses Clang or sanitizers, so
 # bugs like bitvector::set() shifting by >= 32 or the racy Lazy<T> only show up
@@ -27,7 +27,7 @@ SRC="$PROJECT_DIR/tests/dxvk/util_regression.cpp"
 BASE=(-arch arm64 -isysroot "$SDK" -O1 -g -fno-omit-frame-pointer
       -Wno-deprecated-declarations -I"$DXVK/src" -I"$DXVK/include")
 
-for std in c++17 c++26; do
+for std in c++26; do
     "$CXX" "${BASE[@]}" -std="$std" -fsanitize=address,undefined -fno-sanitize-recover=all \
         "$SRC" -o "$WORK/asan-$std"
     UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
