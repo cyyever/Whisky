@@ -6,12 +6,13 @@ import sys
 source, work = map(Path, sys.argv[1:])
 
 
-def extract(filename, start, next_function, output):
+def extract(filename, start, next_function, output, comment_boundary=True):
     path = source / filename
     text = path.read_text()
     begin = text.index(start)
     end = text.index(next_function, begin)
-    end = text.rfind('/***********************************************************************', begin, end)
+    if comment_boundary:
+        end = text.rfind('/***********************************************************************', begin, end)
     if end <= begin:
         raise ValueError(f'Cannot locate end of {start} in {path}')
     line = text[:begin].count('\n') + 1
@@ -22,3 +23,7 @@ extract('cocoa_event.m', 'void OnMainThread(dispatch_block_t block)',
         'macdrv_create_event_queue', 'on-main-thread.inc')
 extract('window.c', '#define APP_FOCUS_ACTIVE',
         'macdrv_window_maximize_requested', 'focus-handlers.inc')
+extract('cocoa_event.m', '    - (void) postEventObject:',
+        '    - (void) postEvent:', 'event-post.inc', comment_boundary=False)
+extract('cocoa_event.m', '    - (MacDrvEvent*) getEventMatchingMask:',
+        '    - (void) discardEventsPassingTest:', 'event-get.inc', comment_boundary=False)
