@@ -1,0 +1,101 @@
+Subject: [PATCH] msync: use standard atomics for handle cache publication
+
+Use atomic block pointers and atomic packed cache entries, initializing dynamic
+blocks before release publication. Preserve acquire reads and sequentially
+consistent close exchanges; retain fd_cache_mutex ownership for cache writers.
+
+---
+diff --git a/dlls/ntdll/unix/msync_obj.c b/dlls/ntdll/unix/msync_obj.c
+--- a/dlls/ntdll/unix/msync_obj.c
++++ b/dlls/ntdll/unix/msync_obj.c
+@@ -41,8 +41,8 @@
+ static constexpr unsigned int MSYNC_LIST_BLOCK_SIZE = 8192;
+ static constexpr unsigned int MSYNC_LIST_ENTRIES    = 64;
+
+-static uint64_t *msync_list[MSYNC_LIST_ENTRIES];
+-static uint64_t msync_list_initial_block[MSYNC_LIST_BLOCK_SIZE];
++static _Atomic(_Atomic(uint64_t) *) msync_list[MSYNC_LIST_ENTRIES];
++static _Atomic(uint64_t) msync_list_initial_block[MSYNC_LIST_BLOCK_SIZE];
+
+ static inline UINT_PTR handle_to_index( HANDLE handle, UINT_PTR *entry )
+ {
+@@ -78,7 +78,7 @@
+ static void add_to_list( HANDLE handle, enum msync_type type, unsigned int shm_idx, unsigned int access )
+ {
+     UINT_PTR entry, idx;
+-    uint64_t *block;
++    _Atomic(uint64_t) *block;
+
+     if (is_pseudo_handle( handle )) return;
+
+@@ -89,37 +89,40 @@
+         return;
+     }
+
+-    block = __atomic_load_n( &msync_list[entry], __ATOMIC_RELAXED );
++    block = atomic_load_explicit( &msync_list[entry], memory_order_relaxed );
+     if (!block)
+     {
+         if (!entry) block = msync_list_initial_block;
+         else
+         {
+-            auto ptr = anon_mmap_alloc( MSYNC_LIST_BLOCK_SIZE * sizeof(uint64_t),
++            auto ptr = anon_mmap_alloc( MSYNC_LIST_BLOCK_SIZE * sizeof(*block),
+                                         PROT_READ | PROT_WRITE );
+             if (ptr == MAP_FAILED) return;
+             block = ptr;
++            for (unsigned int i = 0; i < MSYNC_LIST_BLOCK_SIZE; ++i)
++                atomic_init( &block[i], 0 );
+         }
+-        __atomic_store_n( &msync_list[entry], block, __ATOMIC_RELEASE );
+-    }
+-
+-    __atomic_store_n( &block[idx], pack_cache_entry( type, shm_idx, access ), __ATOMIC_RELEASE );
++        atomic_store_explicit( &msync_list[entry], block, memory_order_release );
++    }
++
++    atomic_store_explicit( &block[idx], pack_cache_entry( type, shm_idx, access ), memory_order_release );
+ }
+
+ [[nodiscard]] static bool get_cached_object( HANDLE handle, struct msync *out )
+ {
+     UINT_PTR entry, idx;
+-    uint64_t *block, packed;
++    _Atomic(uint64_t) *block;
++    uint64_t packed;
+
+     if (!handle || is_pseudo_handle( handle )) return false;
+
+     idx = handle_to_index( handle, &entry );
+     if (entry >= MSYNC_LIST_ENTRIES) return false;
+
+-    block = __atomic_load_n( &msync_list[entry], __ATOMIC_ACQUIRE );
++    block = atomic_load_explicit( &msync_list[entry], memory_order_acquire );
+     if (!block) return false;
+
+-    packed = __atomic_load_n( &block[idx], __ATOMIC_ACQUIRE );
++    packed = atomic_load_explicit( &block[idx], memory_order_acquire );
+     if (!packed) return false;
+
+     unpack_cache_entry( packed, out );
+@@ -190,7 +193,7 @@
+ NTSTATUS msync_close( HANDLE handle )
+ {
+     UINT_PTR entry, idx;
+-    uint64_t *block;
++    _Atomic(uint64_t) *block;
+
+     TRACE( "%p.\n", handle );
+
+@@ -198,8 +201,8 @@
+
+     idx = handle_to_index( handle, &entry );
+     if (entry < MSYNC_LIST_ENTRIES &&
+-        (block = __atomic_load_n( &msync_list[entry], __ATOMIC_ACQUIRE )))
+-    {
+-        if (__atomic_exchange_n( &block[idx], 0, __ATOMIC_SEQ_CST ))
++        (block = atomic_load_explicit( &msync_list[entry], memory_order_acquire )))
++    {
++        if (atomic_exchange_explicit( &block[idx], 0, memory_order_seq_cst ))
+             return STATUS_SUCCESS;
+     }
