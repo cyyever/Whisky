@@ -26,3 +26,9 @@ for sanitizer in address,undefined thread; do
             "$WORK/$name-$sanitizer"
     done
 done
+# Cross-process visibility needs a real shared mapping, separately from TSan.
+/opt/homebrew/opt/llvm/bin/clang -std=gnu23 -O1 -g \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$ROOT/vendor/proton-wine/include" "$ROOT/tests/msync-shared-atomics.c" \
+    -o "$WORK/shared-address,undefined"
+"$WORK/shared-address,undefined"

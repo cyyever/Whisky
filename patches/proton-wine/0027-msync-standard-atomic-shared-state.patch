@@ -1,0 +1,592 @@
+Subject: [PATCH] msync: use standard atomic words for shared synchronization
+
+Require lock-free 32-bit atomic words with the existing size and alignment.
+Convert client and server accesses together while preserving builtin memory
+orders and the fixed 16-byte shared slot layout.
+
+---
+diff --git a/include/wine/msync_abi.h b/include/wine/msync_abi.h
+--- a/include/wine/msync_abi.h
++++ b/include/wine/msync_abi.h
+@@ -85,6 +85,8 @@
+ static constexpr unsigned int MSYNC_MAX_INDEX     = 0x10'0000u;
+ static constexpr unsigned int MSYNC_SHM_SLOT_SIZE = 16u;
+ static_assert( MSYNC_SHM_SLOT_SIZE == 4 * sizeof(int) );
++static_assert( ATOMIC_INT_LOCK_FREE == 2 );
++static_assert( sizeof(atomic_int) == 4 && _Alignof(atomic_int) == _Alignof(int) );
+ static_assert( MSYNC_MAX_INDEX <= (1u << 24) );
+
+ /* One 16-byte slot per object:
+@@ -92,8 +94,8 @@
+  *          (__ulock_wait2 parks on it, mach_message_pump re-checks it).
+  *   [2]    alive flag (1 = live, 0 = free/destroyed).
+  *   [3]    registered multi-waiter count on the server's mach message pump. */
+-[[nodiscard]] static inline int *msync_shm_alive( void *shm )    { return (int *)shm + 2; }
+-[[nodiscard]] static inline int *msync_shm_regcount( void *shm ) { return (int *)shm + 3; }
++[[nodiscard]] static inline atomic_int *msync_shm_alive( void *shm )    { return (atomic_int *)shm + 2; }
++[[nodiscard]] static inline atomic_int *msync_shm_regcount( void *shm ) { return (atomic_int *)shm + 3; }
+
+ struct msync_shm_map
+ {
+@@ -188,7 +190,7 @@
+ {
+     __ulock_wake( UL_COMPARE_AND_WAIT_SHARED | ULF_WAKE_ALL, shm, 0 );
+
+-    if (!__atomic_load_n( msync_shm_regcount( shm ), __ATOMIC_ACQUIRE ))
++    if (!atomic_load_explicit( msync_shm_regcount( shm ), memory_order_acquire ))
+         return false;
+
+     header->msgh_bits = MACH_MSGH_BITS_REMOTE( MACH_MSG_TYPE_COPY_SEND );
+diff --git a/dlls/ntdll/unix/msync_private.h b/dlls/ntdll/unix/msync_private.h
+--- a/dlls/ntdll/unix/msync_private.h
++++ b/dlls/ntdll/unix/msync_private.h
+@@ -102,24 +102,24 @@
+
+ struct semaphore
+ {
+-    int count;
+-    int max;
++    atomic_int count;
++    atomic_int max;
+ };
+ static_assert( sizeof(struct semaphore) == 8 );
+ static_assert( offsetof(struct semaphore, count) == 0 );
+
+ struct event
+ {
+-    int signaled;
+-    int unused;
++    atomic_int signaled;
++    atomic_int unused;
+ };
+ static_assert( sizeof(struct event) == 8 );
+ static_assert( offsetof(struct event, signaled) == 0 );
+
+ struct mutex
+ {
+-    int tid;
+-    int count;
++    atomic_int tid;
++    atomic_int count;
+ };
+ static_assert( sizeof(struct mutex) == 8 );
+ static_assert( offsetof(struct mutex, tid) == 0 );
+@@ -139,8 +139,8 @@
+     return type == MSYNC_AUTO_EVENT || type == MSYNC_MANUAL_EVENT;
+ }
+
+-[[nodiscard]] static inline int *msync_alive( const struct msync *obj )    { return msync_shm_alive( obj->shm ); }
+-[[nodiscard]] static inline int *msync_regcount( const struct msync *obj ) { return msync_shm_regcount( obj->shm ); }
++[[nodiscard]] static inline atomic_int *msync_alive( const struct msync *obj )    { return msync_shm_alive( obj->shm ); }
++[[nodiscard]] static inline atomic_int *msync_regcount( const struct msync *obj ) { return msync_shm_regcount( obj->shm ); }
+
+ static inline LONGLONG update_timeout( ULONGLONG end )
+ {
+@@ -155,13 +155,13 @@
+     int val;
+
+     if (obj->type != MSYNC_MUTEX) return 0;
+-    val = __atomic_load_n( (const int *)obj->shm, __ATOMIC_ACQUIRE );
++    val = atomic_load_explicit( (const atomic_int *)obj->shm, memory_order_acquire );
+     return (!val || val == ~0) ? tid : val;
+ }
+
+ [[nodiscard]] static inline bool msync_ready( const struct msync *obj, int tid )
+ {
+-    auto val = __atomic_load_n( (const int *)obj->shm, __ATOMIC_SEQ_CST );
++    auto val = atomic_load_explicit( (const atomic_int *)obj->shm, memory_order_seq_cst );
+
+     if (obj->type == MSYNC_MUTEX)
+         return val == 0 || val == ~0 || val == tid;
+@@ -176,10 +176,9 @@
+     case MSYNC_SEMAPHORE:
+     {
+         auto semaphore = (struct semaphore *)obj->shm;
+-        auto current = __atomic_load_n( &semaphore->count, __ATOMIC_ACQUIRE );
+-
+-        if (current && __atomic_compare_exchange_n( &semaphore->count, &current,
+-                current - 1, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED ))
++        auto current = atomic_load_explicit( &semaphore->count, memory_order_acquire );
++
++        if (current && atomic_compare_exchange_strong_explicit( &semaphore->count, &current, current - 1, memory_order_release, memory_order_relaxed ))
+             return STATUS_SUCCESS;
+         return STATUS_PENDING;
+     }
+@@ -188,19 +187,17 @@
+         auto mutex = (struct mutex *)obj->shm;
+         int owner = 0;
+
+-        if (__atomic_load_n( &mutex->tid, __ATOMIC_ACQUIRE ) == tid)
++        if (atomic_load_explicit( &mutex->tid, memory_order_acquire ) == tid)
+         {
+             mutex->count++;
+             return STATUS_SUCCESS;
+         }
+-        if (__atomic_compare_exchange_n( &mutex->tid, &owner, tid, 0,
+-                __ATOMIC_ACQ_REL, __ATOMIC_RELAXED ))
++        if (atomic_compare_exchange_strong_explicit( &mutex->tid, &owner, tid, memory_order_acq_rel, memory_order_relaxed ))
+         {
+             mutex->count = 1;
+             return STATUS_SUCCESS;
+         }
+-        if (owner == ~0 && __atomic_compare_exchange_n( &mutex->tid, &owner, tid, 0,
+-                __ATOMIC_ACQ_REL, __ATOMIC_RELAXED ))
++        if (owner == ~0 && atomic_compare_exchange_strong_explicit( &mutex->tid, &owner, tid, memory_order_acq_rel, memory_order_relaxed ))
+         {
+             mutex->count = 1;
+             return STATUS_ABANDONED;
+@@ -213,8 +210,7 @@
+         auto event = (struct event *)obj->shm;
+         int signaled = 1;
+
+-        if (__atomic_compare_exchange_n( &event->signaled, &signaled, 0, 0,
+-                __ATOMIC_ACQ_REL, __ATOMIC_RELAXED ))
++        if (atomic_compare_exchange_strong_explicit( &event->signaled, &signaled, 0, memory_order_acq_rel, memory_order_relaxed ))
+             return STATUS_SUCCESS;
+         return STATUS_PENDING;
+     }
+@@ -223,7 +219,7 @@
+     {
+         auto event = (struct event *)obj->shm;
+
+-        if (__atomic_load_n( &event->signaled, __ATOMIC_ACQUIRE ))
++        if (atomic_load_explicit( &event->signaled, memory_order_acquire ))
+             return STATUS_SUCCESS;
+         return STATUS_PENDING;
+     }
+@@ -244,21 +240,21 @@
+         else
+         {
+             mutex->count = 0;
+-            __atomic_store_n( &mutex->tid, 0, __ATOMIC_SEQ_CST );
++            atomic_store_explicit( &mutex->tid, 0, memory_order_seq_cst );
+         }
+         break;
+     }
+     case MSYNC_SEMAPHORE:
+     {
+         auto semaphore = (struct semaphore *)obj->shm;
+-        __atomic_fetch_add( &semaphore->count, 1, __ATOMIC_SEQ_CST );
++        atomic_fetch_add_explicit( &semaphore->count, 1, memory_order_seq_cst );
+         break;
+     }
+     case MSYNC_AUTO_EVENT:
+     case MSYNC_AUTO_SERVER:
+     {
+         auto event = (struct event *)obj->shm;
+-        __atomic_store_n( &event->signaled, 1, __ATOMIC_SEQ_CST );
++        atomic_store_explicit( &event->signaled, 1, memory_order_seq_cst );
+         break;
+     }
+     default:
+diff --git a/dlls/ntdll/unix/msync_obj.c b/dlls/ntdll/unix/msync_obj.c
+--- a/dlls/ntdll/unix/msync_obj.c
++++ b/dlls/ntdll/unix/msync_obj.c
+@@ -239,7 +239,7 @@
+ {
+     struct msync obj;
+     struct semaphore *semaphore;
+-    ULONG current;
++    int current;
+     NTSTATUS ret;
+
+     TRACE( "%p, %u, %p.\n", handle, count, prev );
+@@ -252,11 +252,10 @@
+     semaphore = obj.shm;
+     do
+     {
+-        current = __atomic_load_n( &semaphore->count, __ATOMIC_ACQUIRE );
++        current = atomic_load_explicit( &semaphore->count, memory_order_acquire );
+         if (count > (ULONG)semaphore->max - current)
+             return STATUS_SEMAPHORE_LIMIT_EXCEEDED;
+-    } while (!__atomic_compare_exchange_n( &semaphore->count, (int *)&current, (int)(current + count),
+-                                           0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED ));
++    } while (!atomic_compare_exchange_strong_explicit( &semaphore->count, &current, (int)(current + count), memory_order_seq_cst, memory_order_relaxed ));
+
+     if (prev) *prev = current;
+
+@@ -277,7 +276,7 @@
+         return ret;
+
+     semaphore = obj.shm;
+-    out->CurrentCount = __atomic_load_n( &semaphore->count, __ATOMIC_ACQUIRE );
++    out->CurrentCount = atomic_load_explicit( &semaphore->count, memory_order_acquire );
+     out->MaximumCount = semaphore->max;
+     return STATUS_SUCCESS;
+ }
+@@ -295,7 +294,7 @@
+         return ret;
+
+     event = obj.shm;
+-    if (!(current = __atomic_exchange_n( &event->signaled, 1, __ATOMIC_SEQ_CST )))
++    if (!(current = atomic_exchange_explicit( &event->signaled, 1, memory_order_seq_cst )))
+         signal_all( &obj );
+
+     if (prev) *prev = current;
+@@ -315,7 +314,7 @@
+         return ret;
+
+     event = obj.shm;
+-    current = __atomic_exchange_n( &event->signaled, 0, __ATOMIC_SEQ_CST );
++    current = atomic_exchange_explicit( &event->signaled, 0, memory_order_seq_cst );
+
+     if (prev) *prev = current;
+     return STATUS_SUCCESS;
+@@ -334,12 +333,12 @@
+         return ret;
+
+     event = obj.shm;
+-    if (!(current = __atomic_exchange_n( &event->signaled, 1, __ATOMIC_SEQ_CST )))
++    if (!(current = atomic_exchange_explicit( &event->signaled, 1, memory_order_seq_cst )))
+         signal_all( &obj );
+
+     sched_yield();
+
+-    __atomic_store_n( &event->signaled, 0, __ATOMIC_SEQ_CST );
++    atomic_store_explicit( &event->signaled, 0, memory_order_seq_cst );
+
+     if (prev) *prev = current;
+     return STATUS_SUCCESS;
+@@ -358,7 +357,7 @@
+         return ret;
+
+     event = obj.shm;
+-    out->EventState = __atomic_load_n( &event->signaled, __ATOMIC_ACQUIRE );
++    out->EventState = atomic_load_explicit( &event->signaled, memory_order_acquire );
+     out->EventType  = (obj.type == MSYNC_AUTO_EVENT ? SynchronizationEvent : NotificationEvent);
+     return STATUS_SUCCESS;
+ }
+@@ -375,14 +374,14 @@
+         return ret;
+
+     mutex = obj.shm;
+-    if (__atomic_load_n( &mutex->tid, __ATOMIC_ACQUIRE ) != (int)GetCurrentThreadId())
++    if (atomic_load_explicit( &mutex->tid, memory_order_acquire ) != (int)GetCurrentThreadId())
+         return STATUS_MUTANT_NOT_OWNED;
+
+     if (prev) *prev = 1 - mutex->count;
+
+     if (!--mutex->count)
+     {
+-        __atomic_store_n( &mutex->tid, 0, __ATOMIC_SEQ_CST );
++        atomic_store_explicit( &mutex->tid, 0, memory_order_seq_cst );
+         signal_all( &obj );
+     }
+
+@@ -403,7 +402,7 @@
+         return ret;
+
+     mutex = obj.shm;
+-    tid = __atomic_load_n( &mutex->tid, __ATOMIC_ACQUIRE );
++    tid = atomic_load_explicit( &mutex->tid, memory_order_acquire );
+     out->CurrentCount   = (tid && tid != ~0) ? (1 - mutex->count) : 1;
+     out->OwnedByCaller  = (tid == (int)GetCurrentThreadId());
+     out->AbandonedState = (tid == ~0);
+diff --git a/dlls/ntdll/unix/msync_wait.c b/dlls/ntdll/unix/msync_wait.c
+--- a/dlls/ntdll/unix/msync_wait.c
++++ b/dlls/ntdll/unix/msync_wait.c
+@@ -101,7 +101,7 @@
+     {
+         is_mutex = wait_objs[i]->type == MSYNC_MUTEX ? 1 : 0;
+         message.shm_idx[i] = wait_objs[i]->shm_idx | (is_mutex << 28);
+-        __atomic_add_fetch( msync_regcount( wait_objs[i] ), 1, __ATOMIC_SEQ_CST );
++        atomic_fetch_add_explicit( msync_regcount( wait_objs[i] ), 1, memory_order_seq_cst );
+     }
+
+     message.prolog.header.msgh_size = sizeof(mach_register_message_prolog_t) +
+@@ -122,11 +122,10 @@
+
+     do
+     {
+-        old_val = __atomic_load_n( msync_regcount( obj ), __ATOMIC_SEQ_CST );
++        old_val = atomic_load_explicit( msync_regcount( obj ), memory_order_seq_cst );
+         if (old_val <= 0) break;
+         new_val = old_val - 1;
+-    } while (!__atomic_compare_exchange_n( msync_regcount( obj ), &old_val,
+-                                           new_val, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST ));
++    } while (!atomic_compare_exchange_strong_explicit( msync_regcount( obj ), &old_val, new_val, memory_order_seq_cst, memory_order_seq_cst ));
+ }
+
+ static inline void release_registrations( struct msync **wait_objs, const int count )
+@@ -190,7 +189,7 @@
+     int i;
+
+     for (i = 0; i < count; i++)
+-        if (__atomic_load_n( msync_alive( objs[i] ), __ATOMIC_RELAXED ))
++        if (atomic_load_explicit( msync_alive( objs[i] ), memory_order_relaxed ))
+             return false;
+
+     return true;
+@@ -216,7 +215,7 @@
+     {
+         val = msync_wait_value( wait_obj, tid );
+
+-        if (__atomic_load_n( (int *)addr, __ATOMIC_ACQUIRE ) != val)
++        if (atomic_load_explicit( (atomic_int *)addr, memory_order_acquire ) != val)
+             return STATUS_PENDING;
+
+         if (end)
+@@ -254,7 +253,7 @@
+     for (read_index = 0; read_index < count; read_index++)
+     {
+         if (wait_objs[read_index] &&
+-            __atomic_load_n( msync_alive( wait_objs[read_index] ), __ATOMIC_RELAXED ))
++            atomic_load_explicit( msync_alive( wait_objs[read_index] ), memory_order_relaxed ))
+         {
+             objs[write_index++] = wait_objs[read_index];
+         }
+@@ -373,13 +372,13 @@
+
+     if (alertable && apc_obj && apc_obj->shm)
+     {
+-        if (__atomic_load_n( (int *)apc_obj->shm, __ATOMIC_SEQ_CST ))
++        if (atomic_load_explicit( (atomic_int *)apc_obj->shm, memory_order_seq_cst ))
+             return STATUS_USER_APC;
+
+         wait_objs[1] = apc_obj;
+         status = msync_wait_multiple( wait_objs, 2, end, tid );
+
+-        if (__atomic_load_n( (int *)apc_obj->shm, __ATOMIC_SEQ_CST ))
++        if (atomic_load_explicit( (atomic_int *)apc_obj->shm, memory_order_seq_cst ))
+             return STATUS_USER_APC;
+     }
+     else
+diff --git a/dlls/ntdll/unix/msync_select.c b/dlls/ntdll/unix/msync_select.c
+--- a/dlls/ntdll/unix/msync_select.c
++++ b/dlls/ntdll/unix/msync_select.c
+@@ -48,7 +48,7 @@
+     {
+         if (alertable)
+         {
+-            if (__atomic_load_n( (int *)apc_obj->shm, __ATOMIC_SEQ_CST ))
++            if (atomic_load_explicit( (atomic_int *)apc_obj->shm, memory_order_seq_cst ))
+                 return msync_wait_user_apc();
+         }
+
+@@ -109,7 +109,7 @@
+     {
+         bool abandoned = false;
+
+-        if (alertable && __atomic_load_n( (int *)apc_obj->shm, __ATOMIC_SEQ_CST ))
++        if (alertable && atomic_load_explicit( (atomic_int *)apc_obj->shm, memory_order_seq_cst ))
+             return msync_wait_user_apc();
+
+         for (i = 0; i < (int)count; i++)
+diff --git a/server/msync.c b/server/msync.c
+--- a/server/msync.c
++++ b/server/msync.c
+@@ -315,26 +315,25 @@
+
+ [[nodiscard]] static void *get_shm( unsigned int idx );
+
+-[[nodiscard]] static inline int *msync_alive( void *shm )    { return msync_shm_alive( shm ); }
+-[[nodiscard]] static inline int *msync_regcount( void *shm ) { return msync_shm_regcount( shm ); }
++[[nodiscard]] static inline atomic_int *msync_alive( void *shm )    { return msync_shm_alive( shm ); }
++[[nodiscard]] static inline atomic_int *msync_regcount( void *shm ) { return msync_shm_regcount( shm ); }
+
+ [[nodiscard]] static inline void *get_valid_shm( unsigned int idx )
+ {
+     return valid_shm_idx( idx ) ? get_shm( idx ) : nullptr;
+ }
+
+-static inline void drop_regcount( int *shm )
++static inline void drop_regcount( atomic_int *shm )
+ {
+     int old_val, new_val;
+
+     if (!shm) return;
+     do
+     {
+-        old_val = __atomic_load_n( msync_regcount( shm ), __ATOMIC_SEQ_CST );
++        old_val = atomic_load_explicit( msync_regcount( shm ), memory_order_seq_cst );
+         if (old_val <= 0) break;
+         new_val = old_val - 1;
+-    } while (!__atomic_compare_exchange_n( msync_regcount( shm ), &old_val,
+-                                           new_val, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST ));
++    } while (!atomic_compare_exchange_strong_explicit( msync_regcount( shm ), &old_val, new_val, memory_order_seq_cst, memory_order_seq_cst ));
+ }
+
+ /* Reclaim any Mach semaphore send rights and sem_nodes left behind when a
+@@ -352,7 +351,7 @@
+             while (group->nodes_head)
+             {
+                 auto node = group->nodes_head;
+-                drop_regcount( (int *)get_valid_shm( node->shm_idx ) );
++                drop_regcount( (atomic_int *)get_valid_shm( node->shm_idx ) );
+                 unlink_sem_node( node );
+             }
+         }
+@@ -364,7 +363,7 @@
+ {
+     struct sem_node *current;
+     struct sem_list *list;
+-    int *shm;
++    atomic_int *shm;
+
+     if (!valid_shm_idx( shm_idx )) return;
+
+@@ -382,8 +381,8 @@
+
+     if (shm)
+     {
+-        __atomic_store_n( msync_regcount( shm ), 0, __ATOMIC_RELAXED );
+-        __atomic_store_n( msync_alive( shm ), 0, __ATOMIC_SEQ_CST );
++        atomic_store_explicit( msync_regcount( shm ), 0, memory_order_relaxed );
++        atomic_store_explicit( msync_alive( shm ), 0, memory_order_seq_cst );
+         __ulock_wake( UL_COMPARE_AND_WAIT_SHARED | ULF_WAKE_ALL, (void *)shm, 0 );
+     }
+ }
+@@ -418,7 +417,7 @@
+                       0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, 0 );
+ }
+
+-static inline mach_msg_return_t signal_all( unsigned int shm_idx, int *shm )
++static inline mach_msg_return_t signal_all( unsigned int shm_idx, atomic_int *shm )
+ {
+     mach_msg_header_t send_header = {};
+
+@@ -483,7 +482,7 @@
+ {
+     int i, val;
+     unsigned int tid, count, is_mutex;
+-    int *addr;
++    atomic_int *addr;
+     mach_msg_return_t mr;
+     semaphore_t sem;
+     mach_register_message_t receive_message = {};
+@@ -544,15 +543,15 @@
+                 is_mutex = take_flag_bit28( &idx );
+                 indices[i] = idx;
+
+-                if (!(addr = (int *)get_valid_shm( idx )))
++                if (!(addr = (atomic_int *)get_valid_shm( idx )))
+                 {
+                     wake = true;
+                     break;
+                 }
+-                val = __atomic_load_n( addr, __ATOMIC_SEQ_CST );
++                val = atomic_load_explicit( addr, memory_order_seq_cst );
+                 if ((is_mutex && (val == 0 || val == ~0 || val == (int)tid)) ||
+                     (!is_mutex && val != 0) ||
+-                    !__atomic_load_n( msync_alive( addr ), __ATOMIC_SEQ_CST ))
++                    !atomic_load_explicit( msync_alive( addr ), memory_order_seq_cst ))
+                 {
+                     wake = true;
+                     break;
+@@ -683,7 +682,7 @@
+         fatal_error( "could not allocate msync shm page table\n" );
+
+     shm = get_shm( 0 );
+-    __atomic_store_n( msync_alive( shm ), 1, __ATOMIC_SEQ_CST );
++    atomic_store_explicit( msync_alive( shm ), 1, memory_order_seq_cst );
+
+     MACH_CHECK_ERROR( mach_port_allocate( mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &receive_port ),
+                       "mach_port_allocate" );
+@@ -749,7 +748,7 @@
+ unsigned int msync_alloc_shm( int low, int high )
+ {
+     unsigned int shm_idx, tries = 0;
+-    int *shm;
++    atomic_int *shm;
+
+     if (!is_msync_initialized)
+         return 0;
+@@ -761,7 +760,7 @@
+         if (!shm_idx) shm_idx = 1;
+         shm = get_shm( shm_idx );
+         if (!shm) fatal_error( "msync: failed to map shm slot %u\n", shm_idx );
+-        if (!__atomic_load_n( msync_alive( shm ), __ATOMIC_ACQUIRE ))
++        if (!atomic_load_explicit( msync_alive( shm ), memory_order_acquire ))
+             break;
+
+         shm_idx = (shm_idx + 1) % MAX_INDEX;
+@@ -773,26 +772,26 @@
+     shm_idx_counter = (shm_idx + 1) % MAX_INDEX;
+
+     /* Initialize payload and regcount BEFORE publishing alive = 1. */
+-    __atomic_store_n( &shm[0], low, __ATOMIC_RELAXED );
+-    __atomic_store_n( &shm[1], high, __ATOMIC_RELAXED );
+-    __atomic_store_n( msync_regcount( shm ), 0, __ATOMIC_RELAXED );
+-    __atomic_store_n( msync_alive( shm ), 1, __ATOMIC_SEQ_CST );
++    atomic_store_explicit( &shm[0], low, memory_order_relaxed );
++    atomic_store_explicit( &shm[1], high, memory_order_relaxed );
++    atomic_store_explicit( msync_regcount( shm ), 0, memory_order_relaxed );
++    atomic_store_explicit( msync_alive( shm ), 1, memory_order_seq_cst );
+
+     return shm_idx;
+ }
+
+ struct msync_event
+ {
+-    int signaled;
+-    int unused;
++    atomic_int signaled;
++    atomic_int unused;
+ };
+ static_assert( sizeof(struct msync_event) == 8 );
+ static_assert( offsetof(struct msync_event, signaled) == 0 );
+
+ struct msync_mutex
+ {
+-    int tid;
+-    int count;
++    atomic_int tid;
++    atomic_int count;
+ };
+ static_assert( sizeof(struct msync_mutex) == 8 );
+ static_assert( offsetof(struct msync_mutex, tid) == 0 );
+@@ -807,8 +806,8 @@
+     if (!valid_shm_idx( shm_idx )) return;
+
+     event = get_shm( shm_idx );
+-    if (!__atomic_exchange_n( &event->signaled, 1, __ATOMIC_SEQ_CST ))
+-        signal_all( shm_idx, (int *)event );
++    if (!atomic_exchange_explicit( &event->signaled, 1, memory_order_seq_cst ))
++        signal_all( shm_idx, (atomic_int *)event );
+ }
+
+ void msync_clear_shm( unsigned int shm_idx )
+@@ -821,7 +820,7 @@
+     if (!valid_shm_idx( shm_idx )) return;
+
+     event = get_shm( shm_idx );
+-    __atomic_store_n( &event->signaled, 0, __ATOMIC_SEQ_CST );
++    atomic_store_explicit( &event->signaled, 0, memory_order_seq_cst );
+ }
+
+ void msync_destroy_semaphore( unsigned int shm_idx )
+@@ -842,7 +841,7 @@
+     if (!valid_shm_idx( shm_idx )) return;
+
+     mutex = get_shm( shm_idx );
+-    tid = __atomic_load_n( &mutex->tid, __ATOMIC_SEQ_CST );
++    tid = atomic_load_explicit( &mutex->tid, memory_order_seq_cst );
+     if (tid && tid != ~0 && get_ptid_entry( (unsigned int)tid ))
+     {
+         struct retained_mutex *ret = malloc( sizeof(*ret) );
+@@ -864,13 +863,13 @@
+     if (!valid_shm_idx( shm_idx )) return;
+
+     mutex = get_shm( shm_idx );
+-    if (__atomic_load_n( &mutex->tid, __ATOMIC_SEQ_CST ) == (int)tid)
++    if (atomic_load_explicit( &mutex->tid, memory_order_seq_cst ) == (int)tid)
+     {
+         if (debug_level)
+             fprintf( stderr, "msync_abandon_mutex: idx=%u tid=%04x\n", shm_idx, tid );
+         mutex->count = 0;
+-        __atomic_store_n( &mutex->tid, ~0, __ATOMIC_SEQ_CST );
+-        signal_all( shm_idx, (int *)mutex );
++        atomic_store_explicit( &mutex->tid, ~0, memory_order_seq_cst );
++        signal_all( shm_idx, (atomic_int *)mutex );
+     }
+ }
+
+@@ -884,7 +883,7 @@
+     LIST_FOR_EACH_ENTRY_SAFE( ret, next, &retained_mutexes, struct retained_mutex, entry )
+     {
+         struct msync_mutex *mutex = get_shm( ret->shm_idx );
+-        int owner = __atomic_load_n( &mutex->tid, __ATOMIC_SEQ_CST );
++        int owner = atomic_load_explicit( &mutex->tid, memory_order_seq_cst );
+
+         if (owner == 0 || owner == ~0 || !get_ptid_entry( (unsigned int)owner ))
+         {
