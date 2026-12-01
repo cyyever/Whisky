@@ -85,7 +85,9 @@ try:
                 if focus.returncode and not any(marker in log.read_text(errors="replace")
                                                 for marker in ("PASS ", "FAIL ")):
                     raise RuntimeError(f"Could not restore probe focus; see {log}")
-                code = process.wait(timeout=15)
+                # The probe itself allows 45 seconds for the event handshake,
+                # plus bounded worker cleanup. Let it report its own verdict.
+                code = process.wait(timeout=60)
                 contents = log.read_text(errors="replace")
                 passed = code == 0 and "WORKER_DRAINED" in contents and "PASS " in contents
                 failures += not passed

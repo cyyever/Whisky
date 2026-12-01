@@ -1,0 +1,235 @@
+Subject: [PATCH] winemac: order foreground transitions and publish main-thread completion
+
+A notification can be claimed by one GUI thread and finish after another thread
+handles the next notification. Number Cocoa activation notifications and keep a
+single nonblocking owner of foreground changes. Concurrent and reentrant callers
+publish the newest request; the owner applies it before releasing ownership.
+Late handler entry cannot overwrite a newer accepted notification.
+
+Publish OnMainThread completion with standard C acquire/release atomics, retaining
+query-event pumping while waiting for Cocoa. The pipe wakeup alone does not
+synchronize callers that observe completion before entering the wait.
+
+---
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -27,6 +27,9 @@
+
+
+ static NSString* const WineAppWaitQueryResponseMode = @"WineAppWaitQueryResponseMode";
++
++/* App activation notifications are produced only on the Cocoa main thread. */
++static uint64_t app_focus_serial;
+
+ // Private notifications that are reliably dispatched when a window is moved by dragging its titlebar.
+ // The object of the notification is the window being dragged.
+@@ -2249,6 +2252,7 @@
+         [self invalidateGotFocusEvents];
+
+         event = macdrv_create_event(APP_DEACTIVATED, nil);
++        event->app_focus.serial = ++app_focus_serial;
+         /* Deactivation updates process-wide foreground state. A delayed queue
+          * must not replay it after another thread has handled APP_ACTIVATED. */
+         event->deliver = 1;
+@@ -2322,6 +2326,7 @@
+     - (void)applicationWillBecomeActive:(NSNotification *)notification
+     {
+         macdrv_event* event = macdrv_create_event(APP_ACTIVATED, nil);
++        event->app_focus.serial = ++app_focus_serial;
+         event->deliver = 1;
+
+         [eventQueuesLock lock];
+diff --git a/dlls/winemac.drv/cocoa_event.m b/dlls/winemac.drv/cocoa_event.m
+--- a/dlls/winemac.drv/cocoa_event.m
++++ b/dlls/winemac.drv/cocoa_event.m
+@@ -22,6 +22,7 @@
+ #include <sys/event.h>
+ #include <sys/time.h>
+ #include <libkern/OSAtomic.h>
++#include <stdatomic.h>
+
+ #include "macdrv_cocoa.h"
+ #import "cocoa_event.h"
+@@ -493,7 +494,7 @@
+     NSMutableDictionary* threadDict = [[NSThread currentThread] threadDictionary];
+     WineEventQueue* queue = threadDict[WineEventQueueThreadDictionaryKey];
+     dispatch_semaphore_t semaphore = NULL;
+-    __block BOOL finished;
++    __block atomic_bool finished = false;
+
+     if (!queue)
+     {
+@@ -501,10 +502,11 @@
+         dispatch_retain(semaphore);
+     }
+
+-    finished = FALSE;
+     OnMainThreadAsync(^{
+         block();
+-        finished = TRUE;
++        /* Publish the block's results even when the caller observes completion
++         * before waiting on the event queue's pipe. */
++        atomic_store_explicit(&finished, true, memory_order_release);
+         if (queue)
+             [queue signalEventAvailable];
+         else
+@@ -516,20 +518,20 @@
+
+     if (queue)
+     {
+-        while (!finished)
++        while (!atomic_load_explicit(&finished, memory_order_acquire))
+         {
+             @autoreleasepool
+             {
+                 MacDrvEvent* macDrvEvent;
+                 struct kevent kev;
+
+-                while (!finished &&
++                while (!atomic_load_explicit(&finished, memory_order_acquire) &&
+                        (macDrvEvent = [queue getEventMatchingMask:event_mask_for_type(QUERY_EVENT)]))
+                 {
+                     queue->event_handler(macDrvEvent->event);
+                 }
+
+-                if (!finished)
++                if (!atomic_load_explicit(&finished, memory_order_acquire))
+                     kevent(queue->kq, NULL, 0, &kev, 1, NULL);
+             }
+         }
+diff --git a/dlls/winemac.drv/event.c b/dlls/winemac.drv/event.c
+--- a/dlls/winemac.drv/event.c
++++ b/dlls/winemac.drv/event.c
+@@ -386,10 +386,10 @@
+     switch (event->type)
+     {
+     case APP_ACTIVATED:
+-        macdrv_app_activated();
++        macdrv_app_activated(event);
+         break;
+     case APP_DEACTIVATED:
+-        macdrv_app_deactivated();
++        macdrv_app_deactivated(event);
+         break;
+     case APP_QUIT_REQUESTED:
+         macdrv_app_quit_requested(event);
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -222,8 +222,8 @@
+ extern void macdrv_window_frame_changed(HWND hwnd, const macdrv_event *event);
+ extern void macdrv_window_got_focus(HWND hwnd, const macdrv_event *event);
+ extern void macdrv_window_lost_focus(HWND hwnd, const macdrv_event *event);
+-extern void macdrv_app_activated(void);
+-extern void macdrv_app_deactivated(void);
++extern void macdrv_app_activated(const macdrv_event *event);
++extern void macdrv_app_deactivated(const macdrv_event *event);
+ extern void macdrv_app_quit_requested(const macdrv_event *event);
+ extern void macdrv_window_maximize_requested(HWND hwnd);
+ extern void macdrv_window_minimize_requested(HWND hwnd);
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -320,6 +320,9 @@
+     int                 type;
+     macdrv_window       window;
+     union {
++        struct {
++            uint64_t serial;
++        }                                           app_focus;
+         struct {
+             int reason;
+         }                                           app_quit_requested;
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -26,6 +26,7 @@
+ #endif
+
+ #include "config.h"
++#include <stdatomic.h>
+
+ #include <IOKit/pwr_mgt/IOPMLib.h>
+ #define GetCurrentThread Mac_GetCurrentThread
+@@ -1841,9 +1842,16 @@
+  * newly clicked window becomes key; and its fallback walked a keyWindows list
+  * that is only pruned on close, so it could name a window no longer on screen.
+  * The foreground is win32u state, and this is win32u's side of it. */
++/* Low bits hold the requested state and processing ownership, upper bits the
++ * Cocoa notification serial. Only the owner accesses deactivated_foreground;
++ * acquire/release transfers that ownership without blocking another GUI thread.
++ * A 62-bit serial cannot wrap within a process's practical lifetime. */
++#define APP_FOCUS_ACTIVE 1
++#define APP_FOCUS_PROCESSING 2
++static atomic_uint_fast64_t app_focus_state;
+ static HWND deactivated_foreground;
+
+-void macdrv_app_activated(void)
++static void restore_app_foreground(void)
+ {
+     HWND hwnd = deactivated_foreground;
+
+@@ -1873,7 +1881,7 @@
+  *
+  * Handler for APP_DEACTIVATED events.
+  */
+-void macdrv_app_deactivated(void)
++static void clear_app_foreground(void)
+ {
+     HWND foreground = NtUserGetForegroundWindow();
+     DWORD pid = 0;
+@@ -1896,6 +1904,53 @@
+
+
+ /***********************************************************************
++ *              update_app_focus
++ *
++ * Different GUI queues may claim successive activation events before the
++ * preceding handler completes. Keep one owner of the foreground changes and
++ * let other threads (including reentrant calls) record the latest request.
++ * Never wait for that owner: changing foreground can call into those threads.
++ */
++static void update_app_focus(const macdrv_event *event, BOOL active)
++{
++    uint_fast64_t current = atomic_load_explicit(&app_focus_state, memory_order_acquire);
++    uint_fast64_t requested = (event->app_focus.serial << 2) | (active ? APP_FOCUS_ACTIVE : 0);
++
++    do
++    {
++        /* A thread can be delayed after claiming an event from its GUI queue. */
++        if (event->app_focus.serial <= (current >> 2)) return;
++    } while (!atomic_compare_exchange_weak_explicit(&app_focus_state, &current,
++              requested | APP_FOCUS_PROCESSING, memory_order_acq_rel, memory_order_acquire));
++
++    if (current & APP_FOCUS_PROCESSING) return; /* the owner will apply our request */
++    for (;;)
++    {
++        if (requested & APP_FOCUS_ACTIVE) restore_app_foreground();
++        else clear_app_foreground();
++
++        current = requested | APP_FOCUS_PROCESSING;
++        if (atomic_compare_exchange_strong_explicit(&app_focus_state, &current, requested,
++                                                   memory_order_acq_rel, memory_order_acquire))
++            return;
++        /* A newer request arrived during a Win32 call, possibly reentrantly.
++         * Keep ownership until the last accepted notification has been applied. */
++        requested = current & ~(uint_fast64_t)APP_FOCUS_PROCESSING;
++    }
++}
++
++void macdrv_app_activated(const macdrv_event *event)
++{
++    update_app_focus(event, TRUE);
++}
++
++void macdrv_app_deactivated(const macdrv_event *event)
++{
++    update_app_focus(event, FALSE);
++}
++
++
++/***********************************************************************
+  *              macdrv_window_maximize_requested
+  *
+  * Handler for WINDOW_MAXIMIZE_REQUESTED events.

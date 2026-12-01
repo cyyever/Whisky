@@ -6,6 +6,7 @@
 #include <stdio.h>
 
 static HANDLE pause_worker, resume_worker, worker_paused, worker_drained, stop_worker;
+static HANDLE activation_changed;
 static int armed, lost, restored;
 static HWND main_window;
 
@@ -27,6 +28,11 @@ static LRESULT CALLBACK wndproc(HWND window, UINT message, WPARAM wparam, LPARAM
             puts("ACTIVATED");
         }
     }
+    /* A sent activation message may run inside MsgWaitForMultipleObjectsEx
+     * without leaving a queued message to wake that wait. Signal explicitly
+     * so the outer loop rechecks the foreground and worker handshake. */
+    if (window == main_window && message == WM_ACTIVATEAPP && activation_changed)
+        SetEvent(activation_changed);
     return DefWindowProcA(window, message, wparam, lparam);
 }
 
@@ -82,7 +88,9 @@ int main(void)
     worker_paused = CreateEventA(NULL, TRUE, FALSE, NULL);
     worker_drained = CreateEventA(NULL, TRUE, FALSE, NULL);
     stop_worker = CreateEventA(NULL, TRUE, FALSE, NULL);
-    if (!pause_worker || !resume_worker || !worker_paused || !worker_drained || !stop_worker) return 2;
+    activation_changed = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!pause_worker || !resume_worker || !worker_paused || !worker_drained || !stop_worker ||
+        !activation_changed) return 2;
     main_window = CreateWindowExA(0, wc.lpszClassName, "activation-stale-event",
                                  WS_OVERLAPPEDWINDOW | WS_VISIBLE, 120, 100, 480, 240,
                                  NULL, NULL, wc.hInstance, NULL);
@@ -93,8 +101,8 @@ int main(void)
     start = GetTickCount();
     while (GetTickCount() - start < 45000)
     {
-        HANDLE pending;
-        DWORD count = 0, elapsed;
+        HANDLE pending[2] = {activation_changed};
+        DWORD count = 1, elapsed;
         MSG message;
         while (PeekMessageA(&message, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&message);
         if (!paused && GetForegroundWindow() == main_window)
@@ -133,11 +141,11 @@ int main(void)
         }
         /* Time limits only diagnose an incomplete test. Progress is driven by
          * WM_ACTIVATEAPP and the worker's acknowledgements, never by a delay. */
-        if (!armed) { pending = worker_paused; count = 1; }
-        else if (resumed) { pending = worker_drained; count = 1; }
+        if (!armed) pending[count++] = worker_paused;
+        else if (resumed) pending[count++] = worker_drained;
         elapsed = GetTickCount() - start;
         if (elapsed >= 45000) break;
-        if (MsgWaitForMultipleObjectsEx(count, count ? &pending : NULL, 45000 - elapsed,
+        if (MsgWaitForMultipleObjectsEx(count, pending, 45000 - elapsed,
                                         QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED)
             break;
     }
@@ -164,5 +172,6 @@ int main(void)
     CloseHandle(worker_paused);
     CloseHandle(worker_drained);
     CloseHandle(stop_worker);
+    CloseHandle(activation_changed);
     return result;
 }
