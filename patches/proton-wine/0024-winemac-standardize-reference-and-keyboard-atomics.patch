@@ -1,0 +1,207 @@
+Subject: [PATCH] winemac: standardize reference and keyboard state atomics
+
+Use atomic types consistently for event/query references, IME state, keyboard
+layout invalidation and locale-table publication. Preserve existing ordering;
+the atomic locale pointer and layout flag also eliminate mixed plain accesses.
+
+---
+diff --git a/dlls/winemac.drv/cocoa_event.m b/dlls/winemac.drv/cocoa_event.m
+--- a/dlls/winemac.drv/cocoa_event.m
++++ b/dlls/winemac.drv/cocoa_event.m
+@@ -21,7 +21,6 @@
+ #include <sys/types.h>
+ #include <sys/event.h>
+ #include <sys/time.h>
+-#include <libkern/OSAtomic.h>
+ #include <stdatomic.h>
+
+ #include "macdrv_cocoa.h"
+@@ -640,7 +639,7 @@
+     macdrv_event *event;
+
+     event = calloc(1, sizeof(*event));
+-    event->refs = 1;
++    atomic_init(&event->refs, 1);
+     atomic_init(&event->deliver, INT_MAX);
+     event->type = type;
+     event->window = (macdrv_window)[window retain];
+@@ -652,7 +651,7 @@
+  */
+ macdrv_event* macdrv_retain_event(macdrv_event *event)
+ {
+-    OSAtomicIncrement32Barrier(&event->refs);
++    atomic_fetch_add_explicit(&event->refs, 1, memory_order_seq_cst);
+     return event;
+ }
+
+@@ -667,7 +666,7 @@
+ {
+ @autoreleasepool
+ {
+-    if (OSAtomicDecrement32Barrier(&event->refs) <= 0)
++    if (atomic_fetch_sub_explicit(&event->refs, 1, memory_order_seq_cst) <= 1)
+     {
+         switch (event->type)
+         {
+@@ -702,7 +701,7 @@
+     macdrv_query *query;
+
+     query = calloc(1, sizeof(*query));
+-    query->refs = 1;
++    atomic_init(&query->refs, 1);
+     return query;
+ }
+
+@@ -711,7 +710,7 @@
+  */
+ macdrv_query* macdrv_retain_query(macdrv_query *query)
+ {
+-    OSAtomicIncrement32Barrier(&query->refs);
++    atomic_fetch_add_explicit(&query->refs, 1, memory_order_seq_cst);
+     return query;
+ }
+
+@@ -720,7 +719,7 @@
+  */
+ void macdrv_release_query(macdrv_query *query)
+ {
+-    if (OSAtomicDecrement32Barrier(&query->refs) <= 0)
++    if (atomic_fetch_sub_explicit(&query->refs, 1, memory_order_seq_cst) <= 1)
+     {
+         switch (query->type)
+         {
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -316,7 +316,7 @@
+ typedef uint64_t macdrv_event_mask;
+
+ typedef struct macdrv_event {
+-    int                 refs;
++    atomic_int          refs;
+     atomic_int          deliver;
+     int                 type;
+     macdrv_window       window;
+@@ -423,7 +423,7 @@
+ };
+
+ typedef struct macdrv_query {
+-    int                 refs;
++    atomic_int          refs;
+     int                 type;
+     macdrv_window       window;
+     bool                status;
+@@ -548,7 +548,7 @@
+ extern const CFStringRef macdrv_input_source_input_key;
+ extern const CFStringRef macdrv_input_source_type_key;
+ extern const CFStringRef macdrv_input_source_lang_key;
+-extern int macdrv_layout_list_needs_update;
++extern atomic_int macdrv_layout_list_needs_update;
+
+
+ /* clipboard */
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -358,7 +358,7 @@
+ @end
+
+
+-static int g_ime_has_marked_text;
++static atomic_int g_ime_has_marked_text;
+
+ @interface WineContentView : WineBaseView <NSTextInputClient, NSViewLayerContentScaleDelegate>
+ {
+@@ -499,7 +499,7 @@
+     - (void) dealloc
+     {
+         if ([markedText length] > 0)
+-            __atomic_store_n(&g_ime_has_marked_text, 0, __ATOMIC_RELEASE);
++            atomic_store_explicit(&g_ime_has_marked_text, 0, memory_order_release);
+         [markedText release];
+         [glContexts release];
+         [pendingGlContexts release];
+@@ -783,7 +783,7 @@
+     {
+         [markedText deleteCharactersInRange:NSMakeRange(0, [markedText length])];
+         markedTextSelection = NSMakeRange(0, 0);
+-        __atomic_store_n(&g_ime_has_marked_text, 0, __ATOMIC_RELEASE);
++        atomic_store_explicit(&g_ime_has_marked_text, 0, memory_order_release);
+         [[self inputContext] discardMarkedText];
+     }
+
+@@ -878,7 +878,7 @@
+             [markedText replaceCharactersInRange:replacementRange withString:string];
+             markedTextSelection = selectedRange;
+             markedTextSelection.location += replacementRange.location;
+-            __atomic_store_n(&g_ime_has_marked_text, [markedText length] > 0 ? 1 : 0, __ATOMIC_RELEASE);
++            atomic_store_explicit(&g_ime_has_marked_text, [markedText length] > 0 ? 1 : 0, memory_order_release);
+
+             event = macdrv_create_event(IM_SET_TEXT, window);
+             event->im_set_text.himc = [window himc];
+@@ -4123,7 +4123,7 @@
+  */
+ bool macdrv_ime_has_marked_text(void)
+ {
+-    return __atomic_load_n(&g_ime_has_marked_text, __ATOMIC_ACQUIRE) != 0;
++    return atomic_load_explicit(&g_ime_has_marked_text, memory_order_acquire) != 0;
+ }
+
+ bool macdrv_ime_process_key(int keyc, unsigned int flags, int repeat, void *himc)
+diff --git a/dlls/winemac.drv/keyboard.c b/dlls/winemac.drv/keyboard.c
+--- a/dlls/winemac.drv/keyboard.c
++++ b/dlls/winemac.drv/keyboard.c
+@@ -320,9 +320,9 @@
+
+ static pthread_mutex_t layout_list_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+-int macdrv_layout_list_needs_update = TRUE;
+-
+-static const NLS_LOCALE_HEADER *locale_table;
++atomic_int macdrv_layout_list_needs_update = TRUE;
++
++static _Atomic(const NLS_LOCALE_HEADER *) locale_table;
+
+ static int compare_locale_names(const WCHAR *n1, const WCHAR *n2)
+ {
+@@ -384,6 +384,7 @@
+         } *header;
+         LCID system_lcid;
+         LARGE_INTEGER size;
++        const NLS_LOCALE_HEADER *expected = NULL;
+
+         if (NtInitializeNlsFiles((void **)&header, &system_lcid, &size))
+         {
+@@ -391,8 +392,9 @@
+             return 0;
+         }
+
+-        if (InterlockedCompareExchangePointer((void **)&locale_table,
+-                                              (char *)header + header->locales, NULL))
++        if (!atomic_compare_exchange_strong_explicit(&locale_table, &expected,
++                (const NLS_LOCALE_HEADER *)((char *)header + header->locales),
++                memory_order_seq_cst, memory_order_seq_cst))
+             NtUnmapViewOfSection(GetCurrentProcess(), header);
+     }
+
+@@ -472,7 +474,7 @@
+     struct layout *layout;
+     int i;
+
+-    if (!InterlockedExchange((LONG *)&macdrv_layout_list_needs_update, FALSE)) return;
++    if (!atomic_exchange_explicit(&macdrv_layout_list_needs_update, FALSE, memory_order_seq_cst)) return;
+
+     sources = macdrv_create_input_source_list();
+
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -543,7 +543,7 @@
+
+     - (void) enabledKeyboardInputSourcesChanged
+     {
+-        macdrv_layout_list_needs_update = TRUE;
++        atomic_store_explicit(&macdrv_layout_list_needs_update, TRUE, memory_order_seq_cst);
+     }
+
+     - (CGFloat) primaryScreenHeight

@@ -9,6 +9,34 @@
 #include "macdrv_cocoa.h"
 #define ERR(...) ((void)0)
 
+@class WineWindow;
+#include "event-references.inc"
+
+static void concurrent_references(void)
+{
+    macdrv_event *event = macdrv_create_event(APP_ACTIVATED, nil);
+    macdrv_query *query = macdrv_create_query();
+    dispatch_group_t group = dispatch_group_create();
+    for (int i = 0; i < 4; ++i)
+        dispatch_group_async(group, dispatch_get_global_queue(0, 0), ^{
+            @autoreleasepool {
+                for (int j = 0; j < 2000; ++j) {
+                    macdrv_retain_event(event);
+                    macdrv_retain_query(query);
+                    macdrv_release_query(query);
+                    macdrv_release_event(event);
+                }
+            }
+        });
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    assert(atomic_load(&event->refs) == 1);
+    assert(atomic_load(&query->refs) == 1);
+    macdrv_release_event(event);
+    macdrv_release_query(query);
+    dispatch_release(group);
+    puts("PASS: concurrent event/query references and final release");
+}
+
 @interface MacDrvEvent : NSObject { @public macdrv_event *event; }
 @end
 @implementation MacDrvEvent
@@ -140,6 +168,7 @@ static void mouse_coalescing(int first_budget, int second_budget)
 int main(void)
 {
     alarm(60);
+    concurrent_references();
     for (int budget = 0; budget <= 2; ++budget) concurrent_delivery(budget);
     concurrent_delivery(6);
     concurrent_delivery(INT_MAX);
