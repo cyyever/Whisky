@@ -7,6 +7,10 @@ subj='winemac.drv: borderless fullscreen snap, activation foreground restore, Re
 subj=''
   - (0042) server,winemac.drv: RawInput active-window fallback and IME non-output passthrough
 
+Deliver APP_DEACTIVATED once per process, matching APP_ACTIVATED. The
+deactivation handler updates global foreground state; replaying the notification
+on a delayed GUI thread can clear the foreground after activation restored it.
+
 ---
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
 index b2d38fd1..fea0d8df 100644
@@ -60,7 +64,7 @@ index 85d252ab..778e8ff5 100644
  
      - (BOOL) registerEventQueue:(WineEventQueue*)queue;
 diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
-index eb914dca..181a3af7 100644
+index eb914dca..d3374874 100644
 --- a/dlls/winemac.drv/cocoa_app.m
 +++ b/dlls/winemac.drv/cocoa_app.m
 @@ -220,21 +220,52 @@ - (void) dealloc
@@ -121,6 +125,14 @@ index eb914dca..181a3af7 100644
              if (!enable_app_nap)
              {
                  const char *no_lc = getenv("WHISKY_NO_LATENCY_CRITICAL");
+@@ -2220,4 +2251,7 @@ - (void)applicationDidResignActive:(NSNotification *)notification
+         event = macdrv_create_event(APP_DEACTIVATED, nil);
++        /* Deactivation updates process-wide foreground state. A delayed queue
++         * must not replay it after another thread has handled APP_ACTIVATED. */
++        event->deliver = 1;
+
+         [eventQueuesLock lock];
+         for (queue in eventQueues)
 diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
 index 23ecd6da..87ae6304 100644
 --- a/dlls/winemac.drv/cocoa_window.h
