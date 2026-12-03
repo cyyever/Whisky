@@ -16,6 +16,8 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+import AppKit
+import CoreText
 import Foundation
 import SwiftUI
 
@@ -29,6 +31,21 @@ enum ViewWidth {
 enum FlagonTheme {
     /// Primary antique gilded-bronze accent.
     static let goldAccent = Color(red: 0.79, green: 0.63, blue: 0.34)
+
+    /// Cached CoreText descriptor for the bundled Zhongshan Seal Script subset (JFZSKSealScript, SIL OFL 1.1).
+    @MainActor
+    private static let sealFontDescriptor: CTFontDescriptor? = {
+        guard let data = NSDataAsset(name: "FlagonSeal")?.data else { return nil }
+        return CTFontManagerCreateFontDescriptorFromData(data as CFData)
+    }()
+
+    @MainActor
+    static func sealFont(size: CGFloat) -> Font {
+        if let desc = sealFontDescriptor {
+            return Font(CTFontCreateWithFontDescriptor(desc, size, nil))
+        }
+        return .system(size: size, weight: .regular, design: .serif)
+    }
 
     static func gold(for scheme: ColorScheme) -> Color {
         scheme == .dark

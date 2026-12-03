@@ -58,10 +58,6 @@ struct ContentView: View {
                             statusBanner(statusText)
                         }
 
-                        ForEach(availableBottles) { bottle in
-                            BottleLaunchingBanner(bottle: bottle)
-                        }
-
                         LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 14) {
                             ForEach(standaloneBottles) { bottle in
                                 StandaloneAppCard(bottle: bottle, path: $path)
@@ -77,9 +73,9 @@ struct ContentView: View {
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     Text(verbatim: "莫使金樽空对月")
-                        .font(.system(size: 11, weight: .regular, design: .serif))
-                        .tracking(3.5)
-                        .foregroundStyle(gold.opacity(colorScheme == .dark ? 0.30 : 0.42))
+                        .font(FlagonTheme.sealFont(size: 17))
+                        .tracking(5)
+                        .foregroundStyle(gold.opacity(colorScheme == .dark ? 0.38 : 0.48))
                         .padding(.bottom, 12)
                         .padding(.top, 4)
                         .allowsHitTesting(false)
@@ -349,34 +345,6 @@ private struct SharedAppGroupView: View {
         )
         .onChange(of: bottle.settings.pins.count) {
             BottleVM.shared.objectWillChange.send()
-        }
-    }
-}
-
-private struct BottleLaunchingBanner: View {
-    @ObservedObject var bottle: Bottle
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        if !bottle.launchingPrograms.isEmpty, let statusText = bottle.launchingStatus {
-            HStack(spacing: 10) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(statusText)
-                    .font(.callout.weight(.medium))
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                FlagonTheme.statusFill(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(FlagonTheme.gold(for: colorScheme).opacity(0.45), lineWidth: 1)
-            )
-            .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 }
