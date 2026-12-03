@@ -27,7 +27,7 @@ struct WhiskyApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(showSetup: $showSetup)
-                .frame(minWidth: ViewWidth.large, minHeight: 316)
+                .frame(minWidth: 720, minHeight: 460)
                 .environmentObject(BottleVM.shared)
                 .onAppear {
                     NSWindow.allowsAutomaticWindowTabbing = false
@@ -37,6 +37,7 @@ struct WhiskyApp: App {
                     }
                 }
         }
+        .defaultSize(width: 880, height: 580)
         // Don't ask me how this works, it just does
         .handlesExternalEvents(matching: ["{same path of URL?}"])
         .commands {

@@ -1,18 +1,18 @@
 //
 //  PinView.swift
-//  Whisky
+//  Flagon
 //
-//  This file is part of Whisky.
+//  This file is part of Flagon (derived from Whisky).
 //
-//  Whisky is free software: you can redistribute it and/or modify it under the terms
+//  Flagon is free software: you can redistribute it and/or modify it under the terms
 //  of the GNU General Public License as published by the Free Software Foundation,
 //  either version 3 of the License, or (at your option) any later version.
 //
-//  Whisky is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+//  Flagon is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
 //  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 //  See the GNU General Public License for more details.
 //
-//  You should have received a copy of the GNU General Public License along with Whisky.
+//  You should have received a copy of the GNU General Public License along with Flagon.
 //  If not, see https://www.gnu.org/licenses/.
 //
 
@@ -28,74 +28,146 @@ struct PinView: View {
     @State private var showRenameSheet = false
     @State private var name: String = ""
     @State private var pulse = false
+    @State private var isHovered = false
+
+    private static let goldAccent = Color(red: 0.83, green: 0.67, blue: 0.34)
 
     private var isLaunching: Bool {
         bottle.isLaunching(program.url)
     }
 
     var body: some View {
-        VStack {
-            ZStack {
-                if isLaunching {
-                    Circle()
-                        .strokeBorder(Color.accentColor.opacity(pulse ? 0.25 : 0.85), lineWidth: 2.5)
-                        .frame(width: 56, height: 56)
-                        .scaleEffect(pulse ? 1.14 : 0.94)
-                }
-                Group {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                        .frame(width: 52, height: 52)
+
                     if let image {
                         image
                             .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 38, height: 38)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     } else {
                         Image(systemName: "app.dashed")
-                            .resizable()
+                            .font(.system(size: 26, weight: .light))
+                            .foregroundStyle(.secondary)
                     }
-                }
-                .frame(width: 45, height: 45)
-                .opacity(isLaunching ? (pulse ? 0.55 : 0.9) : 1.0)
-                .scaleEffect(isLaunching ? (pulse ? 0.92 : 1.0) : 1.0)
 
-                if isLaunching {
-                    ProgressView()
-                        .controlSize(.regular)
-                        .padding(6)
-                        .background(.regularMaterial, in: Circle())
-                        .shadow(radius: 2)
-                }
-            }
-            .frame(width: 56, height: 56)
-            Spacer()
-            Text(isLaunching ? (bottle.launchingStatus ?? String(localized: "launch.startingShort")) : name)
-                .foregroundStyle(isLaunching ? Color.accentColor : Color.primary)
-                .fontWeight(isLaunching ? .medium : .regular)
-                .multilineTextAlignment(.center)
-                .lineLimit(2, reservesSpace: true)
-        }
-        .frame(width: 96, height: 96)
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isLaunching ? Color.accentColor.opacity(0.10) : Color.clear)
-        )
-        .overlay {
-            if !isLaunching {
-                HStack {
-                    Spacer()
-                    Button {
-                        program.run()
-                    } label: {
-                        Image(systemName: "play.fill")
-                            .resizable()
-                            .foregroundColor(.green)
-                            .frame(width: 16, height: 16)
+                    if isLaunching {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                            .frame(width: 52, height: 52)
+                        ProgressView()
+                            .controlSize(.small)
                     }
-                    .buttonStyle(.plain)
                 }
-                .frame(width: 45, height: 45)
-                .padding(EdgeInsets(top: 0, leading: 0, bottom: 12, trailing: 0))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            isLaunching ? Self.goldAccent.opacity(pulse ? 0.35 : 0.9) : Color.primary.opacity(0.08),
+                            lineWidth: isLaunching ? 1.5 : 0.75
+                        )
+                )
+
+                Spacer(minLength: 4)
+
+                Menu {
+                    ProgramMenuView(program: program, path: $path)
+                    Divider()
+                    Button("button.rename", systemImage: "pencil.line") {
+                        showRenameSheet.toggle()
+                    }
+                    Button("button.showInFinder", systemImage: "folder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([program.url])
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            Circle()
+                                .fill(Color.primary.opacity(isHovered ? 0.08 : 0.0))
+                        )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .opacity(isHovered ? 1.0 : 0.45)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text(
+                    isLaunching
+                        ? (bottle.launchingStatus ?? String(localized: "launch.startingShort"))
+                        : program.url.lastPathComponent
+                )
+                .font(.caption)
+                .foregroundStyle(isLaunching ? Self.goldAccent : .secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            }
+
+            HStack {
+                Spacer()
+                Button {
+                    guard !isLaunching else { return }
+                    program.run()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: isLaunching ? "hourglass" : "play.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text(isLaunching ? String(localized: "launch.startingShort") : "Play")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(
+                                isLaunching
+                                    ? Self.goldAccent.opacity(0.22)
+                                    : (isHovered ? Self.goldAccent : Color.primary.opacity(0.09))
+                            )
+                    )
+                    .foregroundStyle(isHovered && !isLaunching ? Color.black.opacity(0.88) : Color.primary)
+                }
+                .buttonStyle(.plain)
+                .disabled(isLaunching)
             }
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 142, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.regularMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    isLaunching
+                        ? Self.goldAccent.opacity(0.65)
+                        : (isHovered ? Self.goldAccent.opacity(0.45) : Color.primary.opacity(0.09)),
+                    lineWidth: isHovered || isLaunching ? 1.25 : 0.75
+                )
+        )
+        .shadow(color: Color.black.opacity(isHovered ? 0.14 : 0.05), radius: isHovered ? 10 : 4, y: isHovered ? 4 : 2)
+        .scaleEffect(isHovered ? 1.01 : 1.0)
+        .animation(.easeOut(duration: 0.16), value: isHovered)
         .animation(.whiskyDefault, value: isLaunching)
+        .onHover { hovering in
+            isHovered = hovering
+        }
         .onChange(of: isLaunching, initial: true) { _, launching in
             if launching {
                 withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {

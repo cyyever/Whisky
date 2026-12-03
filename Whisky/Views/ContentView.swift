@@ -154,7 +154,7 @@ struct ContentView: View {
     var sidebar: some View {
         ScrollViewReader { proxy in
             List(selection: $selected) {
-                Section {
+                Section("Bottles") {
                     ForEach(filteredBottles) { bottle in
                         Group {
                             if bottle.inFlight {
@@ -204,20 +204,32 @@ struct ContentView: View {
             }
         } else {
             if (bottleVM.bottles.isEmpty || bottleVM.countActive() == 0) && bottlesLoaded {
-                VStack {
-                    Text("main.createFirst")
+                VStack(spacing: 16) {
+                    if let appIcon = NSApp.applicationIconImage {
+                        Image(nsImage: appIcon)
+                            .resizable()
+                            .frame(width: 84, height: 84)
+                            .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
+                    }
+                    VStack(spacing: 6) {
+                        Text("Flagon")
+                            .font(.title2.weight(.semibold))
+                        Text("main.createFirst")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                     Button {
                         showBottleCreation.toggle()
                     } label: {
-                        HStack {
-                            Image(systemName: "plus")
-                            Text("button.createBottle")
-                        }
-                        .padding(6)
+                        Label("button.createBottle", systemImage: "plus")
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(.accentColor)
+                    .controlSize(.large)
+                    .tint(Color(red: 0.83, green: 0.67, blue: 0.34))
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
