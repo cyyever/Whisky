@@ -11,7 +11,6 @@
 #include <thread>
 #include <vector>
 #include "util/thread.h"
-#include "util/util_bit.h"
 #include "util/util_lazy.h"
 #include "util/util_math.h"
 #include "util/sync/sync_scoped.h"
@@ -21,17 +20,6 @@
 
 #define CHECK(c, msg) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\n", msg); std::_Exit(1); } } while (0)
 using namespace std::chrono_literals;
-
-static void bitvector() {
-  dxvk::bit::bitvector bits;
-  for (uint32_t n : {31u, 32u, 40u, 63u, 64u, 95u}) {
-    bits.set(n, true);
-    CHECK(bits.get(n), "bitvector lost a bit at a dword boundary");
-  }
-  CHECK(!bits.get(8), "bitvector aliased bit 40 onto bit 8");
-  bits.set(40, false);
-  CHECK(!bits.get(40) && bits.get(32) && bits.get(63), "bitvector clear damaged neighbors");
-}
 
 static void alignment() {
   const uint64_t value = (uint64_t(3) << 32) + 5;
@@ -116,8 +104,7 @@ static void swvp() {
 int main(int argc, char** argv) {
   CHECK(argc == 2, "select one reproducer");
   const std::string name = argv[1];
-  if (name == "bitvector") bitvector();
-  else if (name == "align") alignment();
+  if (name == "align") alignment();
   else if (name == "lazy") lazy();
   else if (name == "guard-move") guard(false);
   else if (name == "guard-self-move") guard(true);

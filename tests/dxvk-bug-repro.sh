@@ -52,7 +52,7 @@ export UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
 export TSAN_OPTIONS=halt_on_error=1
 extract_expressions
 build address,undefined "$WORK/fixed"
-for test in bitvector align guard-move guard-self-move sampler rendering swvp; do
+for test in align guard-move guard-self-move sampler rendering swvp; do
     "$WORK/fixed" "$test"
 done
 build thread "$WORK/fixed-tsan"

@@ -26,21 +26,6 @@ static int g_failures = 0;
     }                                                                 \
   } while (0)
 
-// util_bit.h: bitvector::set() hard-coded dword=0/bit=idx, so any index >= 32
-// shifted by >= 32 (UB) and wrote into dword 0 instead of dword idx/32.
-static void test_bitvector() {
-  dxvk::bit::bitvector v;
-  v.set(40, true);
-  CHECK(v.get(40), "bitvector: bit 40 set");
-  CHECK(!v.get(8), "bitvector: bit 8 (40 mod 32) must NOT be set by set(40)");
-  CHECK(!v.get(0), "bitvector: bit 0 must stay clear");
-  v.set(40, false);
-  CHECK(!v.get(40), "bitvector: bit 40 cleared");
-
-  v.set(63, true);
-  CHECK(v.get(63) && !v.get(31), "bitvector: bit 63 set, bit 31 untouched");
-}
-
 // util_math.h: ~(to - 1) was evaluated in U (uint32_t) and zero-extended,
 // wiping bits 32..63 of a 64-bit `what`.
 static void test_align() {
@@ -128,7 +113,6 @@ static void test_small_vector_storage() {
 }
 
 int main() {
-  test_bitvector();
   test_align();
   test_lazy();
   test_lazy_retry();

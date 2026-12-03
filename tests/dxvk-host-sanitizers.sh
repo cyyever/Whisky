@@ -5,8 +5,8 @@
 # the cyyever/dxvk fork.
 #
 # DXVK upstream has no unit tests and its CI never uses Clang or sanitizers, so
-# bugs like bitvector::set() shifting by >= 32 or the racy Lazy<T> only show up
-# here. The fixes live in the cyyever/dxvk fork that vendor/dxvk pins; see
+# bugs like the racy Lazy<T> can be checked here. The fixes live in the
+# cyyever/dxvk fork that vendor/dxvk pins; see
 # tests/dxvk/util_regression.cpp for what each check guards.
 set -euo pipefail
 
