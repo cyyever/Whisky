@@ -137,6 +137,8 @@ extern void __attribute__((cdecl))
 test_ebp_leave_ret(float *out, float a, float b);
 extern void __attribute__((cdecl))
 test_x87_cmp_ops(float *out, float a, float b);
+extern void __attribute__((cdecl))
+test_fild_and_gpr0f(float *dst, const uint8_t *lut, int32_t *vals, uint32_t n);
 
 struct reverb_obj {
   float *buf;
@@ -383,6 +385,34 @@ int main(void) {
     }
   }
   assert(cfast == 4 && cslow == 0);
+
+  /* FILD m32 + MOVZX + IMUL imm8 + INC/DEC + AND EAX,imm32 loop test */
+  uint8_t *fild_code = VirtualAlloc(NULL, X87JIT_MAX_BLOCK_BYTES,
+                                    MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  assert(fild_code != NULL);
+  uint32_t ffast = 0, fslow = 0;
+  size_t fwritten = 0;
+  assert(x87jit_build_block(read_self_mem, NULL,
+                            (uint32_t)(uintptr_t)test_fild_and_gpr0f,
+                            (uint32_t)(uintptr_t)&ffast,
+                            (uint32_t)(uintptr_t)&fslow, fild_code,
+                            X87JIT_MAX_BLOCK_BYTES, &fwritten) == X87JIT_OK);
+  assert(VirtualProtect(fild_code, fwritten, PAGE_EXECUTE_READ, &old));
+  assert(FlushInstructionCache(GetCurrentProcess(), fild_code, fwritten));
+  typedef void(__attribute__((cdecl)) * fild_fn)(float *, const uint8_t *, int32_t *, uint32_t);
+  fild_fn jit_fild = (fild_fn)(void *)fild_code;
+  const uint8_t lut[8] = {0x10, 0x23, 0xff, 0x05, 0x81, 0x42, 0x77, 0x99};
+  int32_t va[8] = {-100, 0, 42, 1000, -7, 13, 99999, -54321};
+  int32_t vb[8];
+  memcpy(vb, va, sizeof(va));
+  float fa[8] = {0.5f, 1.5f, -2.0f, 3.25f, 0.0f, 4.0f, -1.25f, 2.5f};
+  float fb[8];
+  memcpy(fb, fa, sizeof(fa));
+  test_fild_and_gpr0f(fa, lut, va, 8);
+  jit_fild(fb, lut, vb, 8);
+  for (unsigned i = 0; i < 8; ++i)
+    assert(fa[i] == fb[i] && va[i] == vb[i]);
+  assert(ffast == 1 && fslow == 0);
 
   printf("block-wine: PASS written=%zu loop_written=%zu fast=%u slow=%u max_err=%g\n",
          written, lwritten, fast_cnt, slow_cnt, (double)max_err);

@@ -234,6 +234,10 @@ enum class InsnKind : uint8_t {
   Grp81_83,
   ShiftC1,
   GprModRM,
+  Gpr0FModRM,
+  IncDecReg,
+  AluEaxImm32,
+  ImulImm,
   TestAhImm8,
   Sahf,
   X87,
@@ -612,19 +616,82 @@ public:
       ins.len = static_cast<uint8_t>(pos - at);
       return ins;
     }
-    if (op == 0x0f && pos < bytes.size() && bytes[pos] >= 0x80 &&
-        bytes[pos] <= 0x8f) {
-      const uint8_t cc = bytes[pos++] & 0xfu;
+    if (op == 0x0f && pos < bytes.size()) {
+      const uint8_t op2 = bytes[pos];
+      if (op2 >= 0x80 && op2 <= 0x8f) {
+        const uint8_t cc = bytes[pos++] & 0xfu;
+        if (bytes.size() - pos < 4)
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        const int32_t rel = std::bit_cast<int32_t>(read_u32_le(bytes, pos));
+        pos += 4;
+        const int64_t tgt = static_cast<int64_t>(pos) + rel;
+        if (tgt < 0 || static_cast<uint64_t>(tgt) >= bytes.size())
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        ins.kind = InsnKind::Jcc;
+        ins.cc = cc;
+        ins.target = static_cast<uint32_t>(tgt);
+        ins.len = static_cast<uint8_t>(pos - at);
+        return ins;
+      }
+      if (op2 == 0xb6 || op2 == 0xb7 || op2 == 0xbe || op2 == 0xbf ||
+          op2 == 0xaf || (op2 >= 0x40 && op2 <= 0x4f)) {
+        ++pos;
+        auto parsed = decode_modrm(bytes.subspan(pos));
+        if (!parsed)
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        ins.op = op2;
+        ins.m = parsed->m;
+        pos += parsed->len;
+        if (ins.m.reg == 4 || ins.m.reg == 5)
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        if (ins.m.mod == 3 && (ins.m.rm == 4 || ins.m.rm == 5) &&
+            op2 != 0xb6 && op2 != 0xbe)
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        ins.kind = InsnKind::Gpr0FModRM;
+        ins.len = static_cast<uint8_t>(pos - at);
+        return ins;
+      }
+      return std::unexpected(X87JIT_UNSUPPORTED);
+    }
+    if (op >= 0x40 && op <= 0x4f) {
+      const unsigned r = op & 7u;
+      if (r == 4 || r == 5)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::IncDecReg;
+      ins.len = 1;
+      return ins;
+    }
+    if (op == 0x05 || op == 0x0d || op == 0x25 || op == 0x2d || op == 0x35 ||
+        op == 0x3d) {
       if (bytes.size() - pos < 4)
         return std::unexpected(X87JIT_UNSUPPORTED);
-      const int32_t rel = std::bit_cast<int32_t>(read_u32_le(bytes, pos));
+      ins.kind = InsnKind::AluEaxImm32;
+      ins.imm = std::bit_cast<int32_t>(read_u32_le(bytes, pos));
       pos += 4;
-      const int64_t tgt = static_cast<int64_t>(pos) + rel;
-      if (tgt < 0 || static_cast<uint64_t>(tgt) >= bytes.size())
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    if (op == 0x69 || op == 0x6b) {
+      auto parsed = decode_modrm(bytes.subspan(pos));
+      if (!parsed)
         return std::unexpected(X87JIT_UNSUPPORTED);
-      ins.kind = InsnKind::Jcc;
-      ins.cc = cc;
-      ins.target = static_cast<uint32_t>(tgt);
+      ins.m = parsed->m;
+      pos += parsed->len;
+      if (ins.m.reg == 4 || ins.m.reg == 5)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      if (ins.m.mod == 3 && (ins.m.rm == 4 || ins.m.rm == 5))
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      if (op == 0x6b) {
+        if (pos >= bytes.size())
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        ins.imm = static_cast<int8_t>(bytes[pos++]);
+      } else {
+        if (bytes.size() - pos < 4)
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        ins.imm = std::bit_cast<int32_t>(read_u32_le(bytes, pos));
+        pos += 4;
+      }
+      ins.kind = InsnKind::ImulImm;
       ins.len = static_cast<uint8_t>(pos - at);
       return ins;
     }
@@ -753,9 +820,15 @@ public:
         op == 0xdd || op == 0xde || op == 0xdf) {
       if (op == 0xda && (pos >= bytes.size() || bytes[pos] != 0xe9))
         return std::unexpected(X87JIT_UNSUPPORTED);
-      if (op == 0xdb &&
-          (pos >= bytes.size() || bytes[pos] < 0xe8 || bytes[pos] > 0xf7))
-        return std::unexpected(X87JIT_UNSUPPORTED);
+      if (op == 0xdb) {
+        if (pos >= bytes.size())
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        const uint8_t mb = bytes[pos];
+        const bool is_fild32 = (mb < 0xc0u) && (((mb >> 3) & 7u) == 0);
+        const bool is_fcomi = (mb >= 0xe8u && mb <= 0xf7u);
+        if (!is_fild32 && !is_fcomi)
+          return std::unexpected(X87JIT_UNSUPPORTED);
+      }
       if (op == 0xdf && (pos >= bytes.size() ||
                          (bytes[pos] != 0xe0 &&
                           (bytes[pos] < 0xe8 || bytes[pos] > 0xf7))))
@@ -855,6 +928,13 @@ public:
               x87_pop();
           }
         }
+        return true;
+      }
+      if (op == 0xdb && m.reg == 0) { // FILD m32
+        if (x87_depth >= 8)
+          return false;
+        const unsigned dst = x87_push();
+        emit_sse_sd_mem(0x2a, dst, m); // cvtsi2sd dst, dword ptr [m]
         return true;
       }
       if ((op == 0xd8 || op == 0xdc) && (m.reg == 2 || m.reg == 3)) {
@@ -1190,6 +1270,30 @@ public:
       emit8(ins.op);
       emit_modrm(m.reg, m);
       return true;
+    case InsnKind::Gpr0FModRM:
+      if (!m.adjust_esp(call_depth, frame_dist, has_frame_ptr))
+        return false;
+      emit8(0x0f);
+      emit8(ins.op);
+      emit_modrm(m.reg, m);
+      return true;
+    case InsnKind::IncDecReg:
+      emit8(ins.op);
+      return true;
+    case InsnKind::AluEaxImm32:
+      emit8(ins.op);
+      emit32(static_cast<uint32_t>(ins.imm));
+      return true;
+    case InsnKind::ImulImm:
+      if (!m.adjust_esp(call_depth, frame_dist, has_frame_ptr))
+        return false;
+      emit8(ins.op);
+      emit_modrm(m.reg, m);
+      if (ins.op == 0x6b)
+        emit8(static_cast<uint8_t>(static_cast<int8_t>(ins.imm)));
+      else
+        emit32(static_cast<uint32_t>(ins.imm));
+      return true;
     case InsnKind::TestAhImm8:
       emit8(0xf6);
       emit8(0xc4);
@@ -1241,6 +1345,8 @@ public:
           return false;
         return m.reg == 3 ? pop_slot() : true;
       }
+      if (op == 0xdb && m.reg == 0)
+        return push_slot();
       if ((op == 0xd8 || op == 0xdc) && (m.reg == 2 || m.reg == 3)) {
         if (st.x87_depth == 0)
           return false;

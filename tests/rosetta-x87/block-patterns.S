@@ -260,6 +260,42 @@ _test_x87_cmp_ops:
  popl %ebp
  ret
 
+/* FILD m32 + 0F B6 (movzx) + IMUL imm8 + INC/DEC + AND EAX, imm32 test:
+ * void __cdecl test_fild_and_gpr0f(float *dst, const uint8_t *lut, const int32_t *vals, uint32_t n) */
+.globl _test_fild_and_gpr0f
+_test_fild_and_gpr0f:
+ pushl %ebp
+ movl %esp, %ebp
+ pushl %esi
+ pushl %edi
+ movl 20(%ebp), %ecx    /* n */
+ testl %ecx, %ecx
+ jbe .Lfild_done
+ movl 8(%ebp), %edi     /* dst */
+ movl 12(%ebp), %esi    /* lut */
+ movl 16(%ebp), %edx    /* vals */
+.Lfild_loop:
+ movzbl (%esi), %eax
+ andl $0x0f, %eax
+ imull $3, %eax, %eax
+ incl %eax
+ fildl (%edx)           /* st0 = (double)vals[i] */
+ fadds (%edi)           /* + dst[i] */
+ movl %eax, (%edx)      /* reuse scratch */
+ fildl (%edx)           /* st0 = (double)((lut[i]&15)*3 + 1) */
+ fmulp %st, %st(1)
+ fstps (%edi)
+ incl %esi
+ addl $4, %edx
+ addl $4, %edi
+ decl %ecx
+ jne .Lfild_loop
+.Lfild_done:
+ popl %edi
+ popl %esi
+ popl %ebp
+ ret
+
 .section .rdata,"dr"
 .align 8
 gain_const:
