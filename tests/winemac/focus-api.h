@@ -7,12 +7,20 @@ extern "C" {
 #endif
 typedef void *HWND;
 typedef unsigned DWORD;
+typedef unsigned UINT;
+typedef uintptr_t WPARAM;
+typedef intptr_t LPARAM;
 typedef bool BOOL;
 #define TRUE true
 #define FALSE false
+#define WM_CANCELMODE 0x001f
 #define TRACE(...) ((void)0)
 typedef struct {
-    struct { uint64_t serial; } app_focus;
+    void *window;
+    union {
+        struct { uint64_t serial; } app_focus;
+        struct { uint64_t serial; } window_lost_focus;
+    };
 } macdrv_event;
 void macdrv_UpdateClipboard(void);
 BOOL can_window_become_foreground(HWND hwnd);
@@ -22,6 +30,8 @@ void NtUserSetForegroundWindowInternal(HWND hwnd);
 void NtUserClipCursor(void *rect);
 DWORD NtUserGetWindowThread(HWND hwnd, DWORD *pid);
 DWORD GetCurrentProcessId(void);
+intptr_t send_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
+void macdrv_window_lost_focus(HWND hwnd, const macdrv_event *event);
 void macdrv_app_activated(const macdrv_event *event);
 void macdrv_app_deactivated(const macdrv_event *event);
 #ifdef __cplusplus

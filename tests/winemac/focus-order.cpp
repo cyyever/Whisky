@@ -21,13 +21,23 @@ static bool reached, released, reenter;
 
 static void notify(bool active, uint64_t sequence = 0)
 {
-    macdrv_event event{{sequence ? sequence : ++serial}};
+    macdrv_event event{};
+    event.app_focus.serial = sequence ? sequence : ++serial;
     if (active) macdrv_app_activated(&event);
     else macdrv_app_deactivated(&event);
 }
 
+static void notify_lost_focus(HWND hwnd, uint64_t sequence = 0)
+{
+    macdrv_event event{};
+    event.window = hwnd;
+    event.window_lost_focus.serial = sequence ? sequence : ++serial;
+    macdrv_window_lost_focus(hwnd, &event);
+}
+
 extern "C" {
 void macdrv_UpdateClipboard(void) {}
+intptr_t send_message(HWND, UINT, WPARAM, LPARAM) { return 0; }
 BOOL can_window_become_foreground(HWND hwnd) { return eligible && hwnd == &game; }
 HWND NtUserGetForegroundWindow(void) { return foreground.load(); }
 HWND NtUserGetDesktopWindow(void) { return &desktop; }
@@ -128,10 +138,35 @@ int main()
     std::vector<std::thread> threads;
     for (unsigned i = 0; i < 4; ++i)
         threads.emplace_back([i] {
-            for (unsigned j = 0; j < 2000; ++j) notify((i + j) & 1);
+            for (unsigned j = 0; j < 2000; ++j) {
+                if ((i + j) % 3 == 0) notify_lost_focus(&game);
+                else notify((i + j) & 1);
+            }
         });
     for (auto& thread : threads) thread.join();
     notify(true);
     assert(foreground == &game);
     puts("PASS: concurrent notification ownership under sanitizers");
+
+    // Repro 1: AppKit delivers windowDidResignKey (WINDOW_LOST_FOCUS) BEFORE
+    // applicationDidResignActive (APP_DEACTIVATED). Switching back via
+    // APP_ACTIVATED must still restore the game window as foreground.
+    foreground = &game;
+    notify_lost_focus(&game);
+    notify(false);
+    assert(foreground == &desktop);
+    notify(true);
+    assert(foreground == &game);
+    puts("PASS: WINDOW_LOST_FOCUS before APP_DEACTIVATED preserves restore target");
+
+    // Repro 2: Stale WINDOW_LOST_FOCUS queued before switch-back must not
+    // steal foreground back to desktop after APP_ACTIVATED has restored it.
+    foreground = &game;
+    uint64_t stale_lost = ++serial;
+    notify(false);
+    notify(true);
+    assert(foreground == &game);
+    notify_lost_focus(&game, stale_lost);
+    assert(foreground == &game);
+    puts("PASS: stale WINDOW_LOST_FOCUS after APP_ACTIVATED is ignored");
 }
