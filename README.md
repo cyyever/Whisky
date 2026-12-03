@@ -3,10 +3,15 @@
 A SwiftUI macOS app for running Windows games via Steam on Apple Silicon. This
 is a hard fork of the archived
 [Whisky-App/Whisky](https://github.com/Whisky-App/Whisky), retargeted at Steam
-gaming: it runs on **Valve proton-wine 11.0** (x86_64, under Rosetta 2), with
-**Mullion** translating D3D10/11/12 and DXGI directly to Metal, **DXVK** for D3D8/9,
-and **KosmicKrisp** (Mesa Vulkan-on-Metal) for Vulkan applications. Architecture and
-engineering detail live in [`CLAUDE.md`](CLAUDE.md) and [`docs/`](docs).
+gaming:
+
+- **Valve proton-wine 11.0** (`x86_64` under Rosetta 2) with a native **arm64 `wineserver`**, **msync** in-process synchronization, macOS QPC fast-path, and unified Cocoa/Win32 focus handling
+- **Automatic C++26 x87-to-SSE2 JIT** ([`runtime/x87-jit/`](runtime/x87-jit)) auto-loaded via `whisky_x87jit.dll` for 32-bit Windows executables to eliminate Rosetta 2 x87 DSP/math stalls (set `WHISKY_X87_JIT=0` to disable)
+- **Mullion** translating D3D10/11/12 and DXGI directly to Metal
+- **DXVK** for D3D8/9
+- **KosmicKrisp** (Mesa Vulkan-on-Metal) for Vulkan applications
+
+Architecture and engineering detail live in [`CLAUDE.md`](CLAUDE.md) and [`docs/`](docs).
 
 ## System requirements
 
@@ -26,16 +31,21 @@ Download the latest build from this fork's
 Use a Swift 6.4 toolchain (validated with Swift 6.4.2 / Xcode 27.2).
 
 ```bash
+make llvm-mingw      # one-time: build LLVM 23 Windows PE cross-toolchain
 make x86-deps        # one-time: cross-build Wine's x86_64 libraries
-make llvm-x86        # build LLVM 23 static libraries for Mullion
-make proton          # build proton-wine and Mullion (D3D10/11/12 + DXGI)
+make ffmpeg          # one-time: build x86_64 FFmpeg (for GStreamer + Proton)
+make gstreamer       # one-time: build x86_64 GStreamer (for Proton)
+make kosmickrisp     # one-time: build Mesa KosmicKrisp Vulkan-on-Metal driver
+make llvm-x86        # one-time: build LLVM 23 static libraries for Mullion
+make proton          # build proton-wine, whisky_x87jit.dll, and Mullion (D3D10/11/12 + DXGI)
 make dxvk            # build DXVK (D3D8 + D3D9), install as Wine builtins
-make app             # build the Whisky app (or: make run)
+make app             # build and install /Applications/Whisky.app (or: make run)
+make test            # run automated regression & sanitizer suite (ASan/UBSan/LSan/TSan)
 ```
 
-`make llvm-x86` builds LLVM 23 static libraries for x86_64. Set
-`WHISKY_MULLION_LLVM` to use another LLVM prefix. See [`CLAUDE.md`](CLAUDE.md)
-for the full fresh-machine bootstrap (FFmpeg and KosmicKrisp are also required).
+Set `WHISKY_MULLION_LLVM` to use an existing LLVM 23 prefix instead of running
+`make llvm-x86`. See [`CLAUDE.md`](CLAUDE.md) for the full fresh-machine
+bootstrap and debugging options.
 
 ## My game isn't working
 
