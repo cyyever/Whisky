@@ -39,6 +39,13 @@ struct ProgramView: View {
                     }
                 }
                 .listRowBackground(FlagonTheme.cardFill(for: colorScheme))
+
+                Picker("Frame Rate Limit", selection: $program.settings.frameRateLimit) {
+                    ForEach(FrameRateLimit.allCases, id: \.self) { limit in
+                        Text(limit.pretty()).id(limit)
+                    }
+                }
+                .listRowBackground(FlagonTheme.cardFill(for: colorScheme))
             }
             EnvironmentArgView(program: program, isExpanded: $envArgsSectionExpanded)
                 .listRowBackground(FlagonTheme.cardFill(for: colorScheme))

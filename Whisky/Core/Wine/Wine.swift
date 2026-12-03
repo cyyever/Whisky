@@ -293,9 +293,66 @@ public class Wine {
             // mirrored by hand in every harness that stands in for a GUI launch.
             "GST_DEBUG": "1",
         ]
+        if let dxvkConfigWinPath = ensureManagedDXVKConfig() {
+            result["DXVK_CONFIG_FILE"] = dxvkConfigWinPath
+        }
         bottle.settings.environmentVariables(wineEnv: &result)
         result.merge(environment, uniquingKeysWith: { $1 })
         return result
+    }
+
+    /// Writes Flagon's default per-game DXVK frame-cap profiles (for known 60Hz-locked
+    /// classics that speed up on 120Hz ProMotion / external displays) and returns its
+    /// Wine `Z:\...` path so child processes (e.g. games launched by Steam) inherit it.
+    private static func ensureManagedDXVKConfig() -> String? {
+        let configURL = WhiskyWineInstaller.libraryFolder.appending(path: "dxvk.conf")
+        let content = """
+            # Managed by Flagon — per-game 60 fps cap for 60Hz-locked titles on high-refresh displays.
+            # Modern games are unaffected and run at native display refresh rate.
+
+            [SSFIV.exe]
+            d3d9.maxFrameRate = 60
+
+            [StreetFighterV.exe]
+            dxgi.maxFrameRate = 60
+
+            [TekkenGame-Win64-Shipping.exe]
+            dxgi.maxFrameRate = 60
+
+            [DARKSOULS.exe]
+            d3d9.maxFrameRate = 60
+
+            [DarkSoulsII.exe]
+            d3d9.maxFrameRate = 60
+            dxgi.maxFrameRate = 60
+
+            [DarkSoulsIII.exe]
+            dxgi.maxFrameRate = 60
+
+            [sekiro.exe]
+            dxgi.maxFrameRate = 60
+
+            [eldenring.exe]
+            dxgi.maxFrameRate = 60
+
+            [Bayonetta.exe]
+            d3d9.maxFrameRate = 60
+
+            [METAL GEAR RISING REVENGEANCE.exe]
+            d3d9.maxFrameRate = 60
+            """
+        do {
+            try FileManager.default.createDirectory(
+                at: WhiskyWineInstaller.libraryFolder, withIntermediateDirectories: true
+            )
+            let existing = try? String(contentsOf: configURL, encoding: .utf8)
+            if existing != content {
+                try content.write(to: configURL, atomically: true, encoding: .utf8)
+            }
+            return "Z:" + configURL.path(percentEncoded: false).replacingOccurrences(of: "/", with: "\\")
+        } catch {
+            return nil
+        }
     }
 
     /// Construct an environment merging the bottle values with the given values

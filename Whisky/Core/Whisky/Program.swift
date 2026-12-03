@@ -86,6 +86,9 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
         if settings.locale != .auto {
             environment["LC_ALL"] = settings.locale.rawValue
         }
+        if settings.frameRateLimit != .auto, environment["DXVK_FRAME_RATE"] == nil {
+            environment["DXVK_FRAME_RATE"] = String(settings.frameRateLimit.rawValue)
+        }
         return environment
     }
 

@@ -66,9 +66,39 @@ public enum Locales: String, Codable, CaseIterable {
     }
 }
 
+public enum FrameRateLimit: Int, Codable, CaseIterable {
+    case auto = 0
+    case fps60 = 60
+    case fps30 = 30
+
+    public func pretty() -> String {
+        switch self {
+        case .auto:
+            return String(localized: "locale.auto")
+        case .fps60:
+            return "60 fps"
+        case .fps30:
+            return "30 fps"
+        }
+    }
+}
+
 public struct ProgramSettings: Codable {
     public var locale: Locales = .auto
+    public var frameRateLimit: FrameRateLimit = .auto
     public var environment: [String: String] = [:]
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.locale = try container.decodeIfPresent(Locales.self, forKey: .locale) ?? .auto
+        self.frameRateLimit =
+            try container.decodeIfPresent(FrameRateLimit.self, forKey: .frameRateLimit) ?? .auto
+        self.environment =
+            try container.decodeIfPresent([String: String].self, forKey: .environment) ?? [:]
+    }
+
     static func decode(from settingsURL: URL) throws -> Self {
         guard FileManager.default.fileExists(atPath: settingsURL.path(percentEncoded: false)) else {
             let settings = Self()
