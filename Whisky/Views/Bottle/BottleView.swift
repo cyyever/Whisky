@@ -29,18 +29,15 @@ struct BottleView: View {
     @State private var programLoading: Bool = false
     @State private var loadingStatus: String?
     @State private var installError: String?
-    @State private var showConfigPopover: Bool = false
     @State private var addCardHovered: Bool = false
 
     private static let goldAccent = Color(red: 0.83, green: 0.67, blue: 0.34)
-    private let gridLayout = [GridItem(.adaptive(minimum: 196, maximum: 260), spacing: 14)]
+    private let gridLayout = [GridItem(.adaptive(minimum: 180, maximum: 240), spacing: 14)]
 
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    heroHeader
-
+                VStack(alignment: .leading, spacing: 16) {
                     if programLoading || !bottle.launchingPrograms.isEmpty,
                         let statusText = loadingStatus ?? bottle.launchingStatus
                     {
@@ -90,6 +87,24 @@ struct BottleView: View {
             }
             .disabled(!bottle.isAvailable)
             .navigationTitle(bottle.settings.name)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button {
+                            bottle.openCDrive()
+                        } label: {
+                            Label("button.cDrive", systemImage: "folder")
+                        }
+                        .accessibilityIdentifier("bottle.cDrive")
+
+                        Divider()
+
+                        Toggle("config.followSystemProxy", isOn: $bottle.settings.followSystemProxy)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                }
+            }
             .onChange(of: bottle.settings) { oldValue, newValue in
                 guard oldValue != newValue else { return }
                 BottleVM.shared.bottles = BottleVM.shared.bottles
@@ -101,65 +116,6 @@ struct BottleView: View {
                 ProgramView(program: program, bottle: bottle)
             }
         }
-    }
-
-    private var heroHeader: some View {
-        HStack(alignment: .center, spacing: 16) {
-            Text(bottle.settings.name)
-                .font(.title2.weight(.semibold))
-                .lineLimit(1)
-
-            Spacer(minLength: 12)
-
-            HStack(spacing: 8) {
-                Button {
-                    bottle.openCDrive()
-                } label: {
-                    Label("button.cDrive", systemImage: "folder")
-                        .font(.callout)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .accessibilityIdentifier("bottle.cDrive")
-
-                Button {
-                    showConfigPopover.toggle()
-                } label: {
-                    Label("tab.config", systemImage: "slider.horizontal.3")
-                        .font(.callout)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .popover(isPresented: $showConfigPopover, arrowEdge: .bottom) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("tab.config")
-                            .font(.headline)
-                        Toggle(isOn: $bottle.settings.followSystemProxy) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("config.followSystemProxy")
-                                    .font(.callout.weight(.medium))
-                                Text("config.followSystemProxy.info")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .toggleStyle(.switch)
-                    }
-                    .padding(16)
-                    .frame(width: 320)
-                }
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.regularMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-        )
     }
 
     private var addProgramCard: some View {
@@ -196,7 +152,7 @@ struct BottleView: View {
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
             }
-            .frame(maxWidth: .infinity, minHeight: 142)
+            .frame(maxWidth: .infinity, minHeight: 118)
             .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)

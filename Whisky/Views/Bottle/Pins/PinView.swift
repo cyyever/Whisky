@@ -37,8 +37,11 @@ struct PinView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
+        Button {
+            guard !isLaunching else { return }
+            program.run()
+        } label: {
+            VStack(alignment: .leading, spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color.primary.opacity(0.06))
@@ -73,8 +76,43 @@ struct PinView: View {
                         )
                 )
 
-                Spacer(minLength: 4)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2, reservesSpace: false)
+                        .truncationMode(.tail)
 
+                    if isLaunching {
+                        Text(bottle.launchingStatus ?? String(localized: "launch.startingShort"))
+                            .font(.caption)
+                            .foregroundStyle(Self.goldAccent)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(.regularMaterial)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        isLaunching
+                            ? Self.goldAccent.opacity(0.65)
+                            : (isHovered ? Self.goldAccent.opacity(0.5) : Color.primary.opacity(0.09)),
+                        lineWidth: isHovered || isLaunching ? 1.25 : 0.75
+                    )
+            )
+            .shadow(color: Color.black.opacity(isHovered ? 0.14 : 0.05), radius: isHovered ? 10 : 4, y: isHovered ? 4 : 2)
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            if isHovered {
                 Menu {
                     ProgramMenuView(program: program, path: $path)
                     Divider()
@@ -89,77 +127,15 @@ struct PinView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 24, height: 24)
-                        .background(
-                            Circle()
-                                .fill(Color.primary.opacity(isHovered ? 0.08 : 0.0))
-                        )
+                        .background(Circle().fill(Color.primary.opacity(0.08)))
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .opacity(isHovered ? 1.0 : 0.45)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(name)
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2, reservesSpace: false)
-                    .truncationMode(.tail)
-
-                if isLaunching {
-                    Text(bottle.launchingStatus ?? String(localized: "launch.startingShort"))
-                        .font(.caption)
-                        .foregroundStyle(Self.goldAccent)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-
-            HStack {
-                Spacer()
-                Button {
-                    guard !isLaunching else { return }
-                    program.run()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: isLaunching ? "hourglass" : "play.fill")
-                            .font(.system(size: 10, weight: .bold))
-                        Text(isLaunching ? String(localized: "launch.startingShort") : "Play")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule()
-                            .fill(
-                                isLaunching
-                                    ? Self.goldAccent.opacity(0.22)
-                                    : (isHovered ? Self.goldAccent : Color.primary.opacity(0.09))
-                            )
-                    )
-                    .foregroundStyle(isHovered && !isLaunching ? Color.black.opacity(0.88) : Color.primary)
-                }
-                .buttonStyle(.plain)
-                .disabled(isLaunching)
+                .padding(10)
+                .transition(.opacity)
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 142, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.regularMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                    isLaunching
-                        ? Self.goldAccent.opacity(0.65)
-                        : (isHovered ? Self.goldAccent.opacity(0.45) : Color.primary.opacity(0.09)),
-                    lineWidth: isHovered || isLaunching ? 1.25 : 0.75
-                )
-        )
-        .shadow(color: Color.black.opacity(isHovered ? 0.14 : 0.05), radius: isHovered ? 10 : 4, y: isHovered ? 4 : 2)
         .scaleEffect(isHovered ? 1.01 : 1.0)
         .animation(.easeOut(duration: 0.16), value: isHovered)
         .animation(.whiskyDefault, value: isLaunching)
@@ -188,10 +164,6 @@ struct PinView: View {
                 NSWorkspace.shared.activateFileViewerSelecting([program.url])
             }
             .labelStyle(.titleAndIcon)
-        }
-        .onTapGesture(count: 2) {
-            guard !isLaunching else { return }
-            program.run()
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)

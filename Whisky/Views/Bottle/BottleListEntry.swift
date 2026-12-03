@@ -76,6 +76,11 @@ struct BottleListEntry: View {
                 .disabled(!bottle.isAvailable)
                 .labelStyle(.titleAndIcon)
                 Divider()
+                Button("button.cDrive", systemImage: "internaldrive") {
+                    bottle.openCDrive()
+                }
+                .disabled(!bottle.isAvailable)
+                .labelStyle(.titleAndIcon)
                 Button("button.showInFinder", systemImage: "folder") {
                     NSWorkspace.shared.activateFileViewerSelecting([bottle.url])
                 }

@@ -30,9 +30,6 @@ struct ContentView: View {
     @State private var newlyCreatedBottleURL: URL?
     @State private var openedFileURL: URL?
     @State private var triggerRefresh: Bool = false
-    @State private var refreshAnimation: Angle = .degrees(0)
-
-    @State private var bottleFilter = ""
     @State private var patchSkew: PatchSeriesSkew?
 
     var body: some View {
@@ -54,24 +51,6 @@ struct ContentView: View {
                 }
                 .accessibilityLabel("button.createBottle")
                 .accessibilityIdentifier("toolbar.createBottle")
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    bottleVM.loadBottles()
-                    patchSkew = WhiskyWineInstaller.installedPatchSeriesSkew()
-                    triggerRefresh.toggle()
-                    withAnimation(.default) {
-                        refreshAnimation = .degrees(360)
-                    } completion: {
-                        refreshAnimation = .degrees(0)
-                    }
-                } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .help("button.refresh")
-                        .rotationEffect(refreshAnimation)
-                }
-                .accessibilityLabel("button.refresh")
-                .accessibilityIdentifier("toolbar.refresh")
             }
         }
         .sheet(isPresented: $showBottleCreation) {
@@ -155,7 +134,7 @@ struct ContentView: View {
         ScrollViewReader { proxy in
             List(selection: $selected) {
                 Section("Bottles") {
-                    ForEach(filteredBottles) { bottle in
+                    ForEach(bottleVM.bottles.sorted()) { bottle in
                         Group {
                             if bottle.inFlight {
                                 HStack {
@@ -180,9 +159,7 @@ struct ContentView: View {
                 }
             }
             .animation(.default, value: bottleVM.bottles)
-            .animation(.default, value: bottleFilter)
             .listStyle(.sidebar)
-            .searchable(text: $bottleFilter, placement: .sidebar)
             .onChange(of: newlyCreatedBottleURL) { _, url in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                     selected = url
@@ -231,17 +208,6 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }
-    }
-
-    var filteredBottles: [Bottle] {
-        if bottleFilter.isEmpty {
-            bottleVM.bottles
-                .sorted()
-        } else {
-            bottleVM.bottles
-                .filter { $0.settings.name.localizedCaseInsensitiveContains(bottleFilter) }
-                .sorted()
         }
     }
 }
