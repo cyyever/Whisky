@@ -43,10 +43,14 @@ make -C "$jit" OUT="$out/lib" win32
 "$mingw_cc" -std=c23 -O2 -Wall -Wextra -Werror -msse2 -mfpmath=sse \
     -I"$jit" "$src/block-test.c" "$src/block-patterns.S" \
     "$out/lib/libx87jit-i386.a" -o "$out/block-test.exe"
+"$mingw_cc" -std=c23 -O2 -Wall -Wextra -Werror -msse2 -mfpmath=sse \
+    -I"$jit" "$src/auto-test.c" "$src/block-patterns.S" \
+    "$out/lib/libx87jit-i386.a" -o "$out/auto-test.exe"
 
 eval "$(bottle_shellenv "${bottles[0]}")"
 WINEDEBUG=-all wine "$out/jit-test.exe" | tee "$out/results.log"
 WINEDEBUG=-all wine "$out/block-test.exe" | tee "$out/block-results.log"
+WINEDEBUG=-all wine "$out/auto-test.exe" | tee "$out/auto-results.log"
 
 if [ "${#extra[@]}" -gt 0 ]; then
     "$mingw_cc" -std=c23 -O2 -Wall -Wextra -Werror -msse2 -mfpmath=sse \

@@ -231,6 +231,9 @@ public:
   std::array<size_t, 16> fallback_branches{};
   unsigned fallback_count = 0;
   unsigned total_insns = 0;
+  unsigned x87_insns = 0;
+  unsigned loop_edges = 0;
+  uint8_t stolen_bytes = 0;
   std::array<unsigned, 8> x87_map{};
   unsigned x87_depth = 0;
   uint8_t used_xmm_mask = 0;
@@ -656,6 +659,7 @@ public:
   bool emit_x87(const DecodedInsn &ins, unsigned call_depth, int32_t esp_delta,
                 const DecodedInsn *next_ins, bool next_is_branch_target,
                 bool &consumed_next) noexcept {
+    ++x87_insns;
     consumed_next = false;
     const uint8_t op = ins.op;
     ModRM m = ins.m;
@@ -1115,9 +1119,13 @@ public:
         }
         break;
       case InsnKind::Jmp:
+        if (ins.target <= ins.guest_off)
+          ++loop_edges;
         cfg_ok = enqueue(static_cast<uint16_t>(ins.target), st, true);
         break;
       case InsnKind::Jcc:
+        if (ins.target <= ins.guest_off)
+          ++loop_edges;
         cfg_ok = enqueue(static_cast<uint16_t>(ins.target), st, true) &&
                  enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st,
                          false);
@@ -1200,6 +1208,31 @@ public:
       if (a.guest_off + a.len > b.guest_off) {
         std::free(cfg);
         return std::unexpected(X87JIT_UNSUPPORTED);
+      }
+    }
+
+    // Compute clean >=5-byte entry prefix suitable for E9 rel32 trampoline
+    // patching (no relative branches/calls, no internal branch targets inside
+    // the stolen prefix, and total prefix <= 16 bytes).
+    {
+      unsigned prefix = 0;
+      bool prefix_ok = true;
+      for (unsigned k = 0; k < order_count && prefix < 5; ++k) {
+        const DecodedInsn &ins = cfg->insns[order[k]];
+        if (ins.guest_off != prefix || cfg->is_target[ins.guest_off] ||
+            ins.kind == InsnKind::Jmp || ins.kind == InsnKind::Jcc ||
+            ins.kind == InsnKind::CallRel32 || ins.kind == InsnKind::Ret) {
+          prefix_ok = false;
+          break;
+        }
+        prefix += ins.len;
+      }
+      if (prefix_ok && prefix >= 5 && prefix <= 16) {
+        for (unsigned b = 0; b < prefix; ++b)
+          if (cfg->is_target[b])
+            prefix_ok = false;
+        if (prefix_ok)
+          stolen_bytes = static_cast<uint8_t>(prefix);
       }
     }
 
@@ -1348,17 +1381,20 @@ public:
 } // namespace x87jit
 
 extern "C" enum x87jit_result
-x87jit_build_block(x87jit_read_fn reader, void *ctx, uint32_t original_address,
-                   uint32_t fast_counter, uint32_t slow_counter, void *output,
-                   size_t capacity, size_t *written) {
-  if (!written)
-    return X87JIT_UNSUPPORTED;
-  *written = 0;
-  if (!reader || !output || !original_address ||
+x87jit_build_block_ex(x87jit_read_fn reader, void *ctx,
+                      uint32_t original_address, uint32_t fallback_address,
+                      uint32_t fast_counter, uint32_t slow_counter,
+                      void *output, size_t capacity,
+                      struct x87jit_block_info *info) {
+  if (info)
+    std::memset(info, 0, sizeof(*info));
+  if (!reader || !original_address ||
       (fast_counter != 0) != (slow_counter != 0) ||
       ((fast_counter | slow_counter) & 3u) != 0 ||
       (fast_counter != 0 && fast_counter == slow_counter))
     return X87JIT_UNSUPPORTED;
+  const uint32_t slow_target =
+      fallback_address ? fallback_address : original_address;
 
   // Two-buffer emission: translate the guest body into `body` first so we know
   // the exact bitmask of touched XMM registers and constants, then emit a
@@ -1519,19 +1555,44 @@ x87jit_build_block(x87jit_read_fn reader, void *ctx, uint32_t original_address,
     out->emit8(0xec);
     out->emit8(0x5d);
     out->emit8(0x68);
-    out->emit32(original_address);
+    out->emit32(slow_target);
     out->emit8(0xc3);
 
     for (unsigned i = 0; i < out->fallback_count; ++i)
       out->patch_rel32(out->fallback_branches[i], slow);
   }
 
-  ok = ok && !out->failed && out->size <= capacity;
+  ok = ok && !out->failed && (!output || out->size <= capacity);
   if (ok) {
-    std::memcpy(output, out->code.data(), out->size);
-    *written = out->size;
+    if (output)
+      std::memcpy(output, out->code.data(), out->size);
+    if (info) {
+      info->code_bytes = out->size;
+      info->x87_insns = body->x87_insns;
+      info->total_insns = body->total_insns;
+      info->loop_edges = body->loop_edges;
+      info->stolen_bytes = body->stolen_bytes;
+    }
   }
   std::free(body);
   std::free(out);
   return ok ? X87JIT_OK : X87JIT_UNSUPPORTED;
+}
+
+extern "C" enum x87jit_result
+x87jit_build_block(x87jit_read_fn reader, void *ctx, uint32_t original_address,
+                   uint32_t fast_counter, uint32_t slow_counter, void *output,
+                   size_t capacity, size_t *written) {
+  if (!written)
+    return X87JIT_UNSUPPORTED;
+  *written = 0;
+  if (!output)
+    return X87JIT_UNSUPPORTED;
+  x87jit_block_info info{};
+  const auto r = x87jit_build_block_ex(reader, ctx, original_address, 0,
+                                       fast_counter, slow_counter, output,
+                                       capacity, &info);
+  if (r == X87JIT_OK)
+    *written = info.code_bytes;
+  return r;
 }

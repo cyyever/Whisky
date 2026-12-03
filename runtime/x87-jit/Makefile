@@ -28,7 +28,10 @@ $(OUT)/decode-host.o: decode.cpp ir.h | $(OUT)
 $(OUT)/block-host.o: block.cpp x87-jit.h | $(OUT)
 	$(HOST_CXX) $(CXX26_FLAGS) -I. -c block.cpp -o $@
 
-$(OUT)/libx87jit-host.a: $(OUT)/decode-host.o $(OUT)/block-host.o
+$(OUT)/scan-host.o: scan.cpp x87-jit.h | $(OUT)
+	$(HOST_CXX) $(CXX26_FLAGS) -I. -c scan.cpp -o $@
+
+$(OUT)/libx87jit-host.a: $(OUT)/decode-host.o $(OUT)/block-host.o $(OUT)/scan-host.o
 	$(HOST_AR) rcs $@ $^
 
 $(OUT)/decode-i386.o: decode.cpp ir.h | $(OUT)
@@ -40,7 +43,10 @@ $(OUT)/jit-i386.o: jit.cpp ir.h x87-jit.h | $(OUT)
 $(OUT)/block-i386.o: block.cpp x87-jit.h | $(OUT)
 	$(MINGW_CXX) $(CXX26_FLAGS) -msse2 -mfpmath=sse -I. -c block.cpp -o $@
 
-$(OUT)/libx87jit-i386.a: $(OUT)/decode-i386.o $(OUT)/jit-i386.o $(OUT)/block-i386.o
+$(OUT)/scan-i386.o: scan.cpp x87-jit.h | $(OUT)
+	$(MINGW_CXX) $(CXX26_FLAGS) -msse2 -mfpmath=sse -I. -c scan.cpp -o $@
+
+$(OUT)/libx87jit-i386.a: $(OUT)/decode-i386.o $(OUT)/jit-i386.o $(OUT)/block-i386.o $(OUT)/scan-i386.o
 	$(MINGW_AR) rcs $@ $^
 
 clean:

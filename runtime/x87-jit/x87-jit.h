@@ -71,16 +71,68 @@ enum x87jit_result x87jit_build_image(const void *source, size_t length,
 typedef bool (*x87jit_read_fn)(void *ctx, uint32_t address, void *out,
                                size_t size);
 
-/* Translate a straight-line i386 function (mixing integer + x87 instructions
- * and optional direct calls to other translatable straight-line functions) into
- * a relocatable SSE2 image. Preserves GPRs on entry/fallback, callee-saved
- * GPRs, XMM0..XMM7, and MXCSR. No game-specific offsets or hardcoded bytes.
+/* Translate a straight-line or internal-CFG i386 function (mixing integer +
+ * x87 instructions and optional direct calls to translatable straight-line
+ * callees) into a relocatable SSE2 image. No game-specific offsets or bytes.
  */
+struct x87jit_block_info {
+  size_t code_bytes;
+  uint32_t x87_insns;
+  uint32_t total_insns;
+  uint32_t loop_edges;
+  uint8_t stolen_bytes;
+};
+
 enum x87jit_result x87jit_build_block(x87jit_read_fn reader, void *ctx,
                                       uint32_t original_address,
                                       uint32_t fast_counter,
                                       uint32_t slow_counter, void *output,
                                       size_t capacity, size_t *written);
+
+enum x87jit_result x87jit_build_block_ex(x87jit_read_fn reader, void *ctx,
+                                         uint32_t original_address,
+                                         uint32_t fallback_address,
+                                         uint32_t fast_counter,
+                                         uint32_t slow_counter, void *output,
+                                         size_t capacity,
+                                         struct x87jit_block_info *info);
+
+struct x87jit_candidate {
+  uint32_t address;
+  uint32_t x87_insns;
+  uint32_t total_insns;
+  uint32_t loop_edges;
+  uint32_t call_refs;
+  uint8_t stolen_bytes;
+};
+
+struct x87jit_scan_options {
+  uint32_t min_x87_insns;      /* 0 -> default (6 straight-line, 3 with loop) */
+  uint32_t max_candidates;     /* 0 -> unlimited up to caller buffer */
+};
+
+/* Automatically scan a 32-bit PE image and return qualifying x87 functions that
+ * pass full CFG + stack verification and have a clean >=5-byte entry prefix.
+ */
+size_t x87jit_scan_pe(x87jit_read_fn reader, void *ctx, uint32_t image_base,
+                      const struct x87jit_scan_options *opts,
+                      struct x87jit_candidate *out, size_t max_out);
+
+#ifdef __i386__
+struct x87jit_module_stats {
+  uint32_t candidates_found;
+  uint32_t functions_patched;
+  size_t code_bytes_used;
+};
+
+/* Automatically scan a loaded 32-bit PE module in the current process,
+ * translate qualifying x87 functions into an RX slab, and install entry-point
+ * trampolines. Intended for module-load time before concurrent execution.
+ */
+enum x87jit_result x87jit_accelerate_module(
+    void *module_base, const struct x87jit_scan_options *opts,
+    struct x87jit_module_stats *stats);
+#endif
 
 /* No source invocation during compilation. On any failure *out is NULL.
  * Counters are optional, atomic and intended for tests/profiling.
