@@ -41,40 +41,30 @@ struct PinView: View {
             guard !isLaunching else { return }
             program.run()
         } label: {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.primary.opacity(0.06))
-                        .frame(width: 52, height: 52)
-
                     if let image {
                         image
                             .resizable()
                             .interpolation(.high)
                             .aspectRatio(contentMode: .fit)
-                            .frame(width: 38, height: 38)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     } else {
                         Image(systemName: "app.dashed")
-                            .font(.system(size: 26, weight: .light))
+                            .font(.system(size: 30, weight: .light))
                             .foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44)
                     }
 
                     if isLaunching {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(.ultraThinMaterial)
-                            .frame(width: 52, height: 52)
+                            .frame(width: 44, height: 44)
                         ProgressView()
                             .controlSize(.small)
                     }
                 }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(
-                            isLaunching ? Self.goldAccent.opacity(pulse ? 0.35 : 0.9) : Color.primary.opacity(0.08),
-                            lineWidth: isLaunching ? 1.5 : 0.75
-                        )
-                )
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name)
@@ -93,7 +83,7 @@ struct PinView: View {
                 }
             }
             .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(.regularMaterial)
@@ -102,40 +92,15 @@ struct PinView: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(
                         isLaunching
-                            ? Self.goldAccent.opacity(0.65)
-                            : (isHovered ? Self.goldAccent.opacity(0.5) : Color.primary.opacity(0.09)),
+                            ? Self.goldAccent.opacity(pulse ? 0.35 : 0.85)
+                            : (isHovered ? Self.goldAccent.opacity(0.5) : Color.primary.opacity(0.08)),
                         lineWidth: isHovered || isLaunching ? 1.25 : 0.75
                     )
             )
-            .shadow(color: Color.black.opacity(isHovered ? 0.14 : 0.05), radius: isHovered ? 10 : 4, y: isHovered ? 4 : 2)
+            .shadow(color: Color.black.opacity(isHovered ? 0.12 : 0.04), radius: isHovered ? 8 : 3, y: isHovered ? 3 : 1)
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
-        .overlay(alignment: .topTrailing) {
-            if isHovered {
-                Menu {
-                    ProgramMenuView(program: program, path: $path)
-                    Divider()
-                    Button("button.rename", systemImage: "pencil.line") {
-                        showRenameSheet.toggle()
-                    }
-                    Button("button.showInFinder", systemImage: "folder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([program.url])
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(Color.primary.opacity(0.08)))
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .padding(10)
-                .transition(.opacity)
-            }
-        }
         .scaleEffect(isHovered ? 1.01 : 1.0)
         .animation(.easeOut(duration: 0.16), value: isHovered)
         .animation(.whiskyDefault, value: isLaunching)

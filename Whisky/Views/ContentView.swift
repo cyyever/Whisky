@@ -41,17 +41,8 @@ struct ContentView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             patchSkewBanner
         }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showBottleCreation.toggle()
-                } label: {
-                    Image(systemName: "plus")
-                        .help("button.createBottle")
-                }
-                .accessibilityLabel("button.createBottle")
-                .accessibilityIdentifier("toolbar.createBottle")
-            }
+        .onReceive(NotificationCenter.default.publisher(for: .flagonCreateBottle)) { _ in
+            showBottleCreation = true
         }
         .sheet(isPresented: $showBottleCreation) {
             BottleCreationView(newlyCreatedBottleURL: $newlyCreatedBottleURL)
@@ -133,29 +124,27 @@ struct ContentView: View {
     var sidebar: some View {
         ScrollViewReader { proxy in
             List(selection: $selected) {
-                Section("Bottles") {
-                    ForEach(bottleVM.bottles.sorted()) { bottle in
-                        Group {
-                            if bottle.inFlight {
-                                HStack {
-                                    Text(bottle.settings.name)
-                                    Spacer()
-                                    ProgressView().controlSize(.small)
-                                }
-                                .opacity(0.5)
-                                // Match BottleListEntry so an in-flight bottle is a
-                                // single, identically-identified row instead of an
-                                // unlabeled multi-element group.
-                                .accessibilityElement(children: .combine)
-                                .accessibilityIdentifier("bottle." + bottle.settings.name)
-                                .accessibilityLabel(bottle.settings.name)
-                            } else {
-                                BottleListEntry(bottle: bottle, selected: $selected, refresh: $triggerRefresh)
-                                    .selectionDisabled(!bottle.isAvailable)
+                ForEach(bottleVM.bottles.sorted()) { bottle in
+                    Group {
+                        if bottle.inFlight {
+                            HStack {
+                                Text(bottle.settings.name)
+                                Spacer()
+                                ProgressView().controlSize(.small)
                             }
+                            .opacity(0.5)
+                            // Match BottleListEntry so an in-flight bottle is a
+                            // single, identically-identified row instead of an
+                            // unlabeled multi-element group.
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("bottle." + bottle.settings.name)
+                            .accessibilityLabel(bottle.settings.name)
+                        } else {
+                            BottleListEntry(bottle: bottle, selected: $selected, refresh: $triggerRefresh)
+                                .selectionDisabled(!bottle.isAvailable)
                         }
-                        .id(bottle.url)
                     }
+                    .id(bottle.url)
                 }
             }
             .animation(.default, value: bottleVM.bottles)

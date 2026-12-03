@@ -36,24 +36,6 @@ struct BottleCreationView: View {
                     .onChange(of: newBottleName) { _, name in
                         nameValid = !name.isEmpty
                     }
-
-                ActionView(
-                    text: "create.path",
-                    subtitle: newBottleURL.prettyPath(),
-                    actionName: "create.browse"
-                ) {
-                    let panel = NSOpenPanel()
-                    panel.canChooseFiles = false
-                    panel.canChooseDirectories = true
-                    panel.allowsMultipleSelection = false
-                    panel.canCreateDirectories = true
-                    panel.directoryURL = BottleData.containerDir
-                    panel.begin { result in
-                        if result == .OK, let url = panel.urls.first {
-                            newBottleURL = url
-                        }
-                    }
-                }
             }
             .formStyle(.grouped)
             .navigationTitle("create.title")

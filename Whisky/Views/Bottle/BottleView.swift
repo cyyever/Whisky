@@ -19,10 +19,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum BottleStage {
-    case config
-}
-
 struct BottleView: View {
     @ObservedObject var bottle: Bottle
     @State private var path = NavigationPath()
@@ -86,31 +82,9 @@ struct BottleView: View {
                 if let installError { Text(installError) }
             }
             .disabled(!bottle.isAvailable)
-            .navigationTitle(bottle.settings.name)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button {
-                            bottle.openCDrive()
-                        } label: {
-                            Label("button.cDrive", systemImage: "folder")
-                        }
-                        .accessibilityIdentifier("bottle.cDrive")
-
-                        Divider()
-
-                        Toggle("config.followSystemProxy", isOn: $bottle.settings.followSystemProxy)
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                }
-            }
             .onChange(of: bottle.settings) { oldValue, newValue in
                 guard oldValue != newValue else { return }
                 BottleVM.shared.bottles = BottleVM.shared.bottles
-            }
-            .navigationDestination(for: BottleStage.self) { _ in
-                ConfigView(bottle: bottle)
             }
             .navigationDestination(for: Program.self) { program in
                 ProgramView(program: program, bottle: bottle)
@@ -152,7 +126,7 @@ struct BottleView: View {
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
             }
-            .frame(maxWidth: .infinity, minHeight: 118)
+            .frame(maxWidth: .infinity, minHeight: 112)
             .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)

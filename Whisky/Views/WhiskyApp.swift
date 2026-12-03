@@ -25,7 +25,7 @@ struct WhiskyApp: App {
     @Environment(\.openURL) var openURL
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("Flagon") {
             ContentView(showSetup: $showSetup)
                 .frame(minWidth: 720, minHeight: 460)
                 .environmentObject(BottleVM.shared)
@@ -46,7 +46,12 @@ struct WhiskyApp: App {
                     Self.showAboutPanel()
                 }
             }
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                Button("button.createBottle") {
+                    NotificationCenter.default.post(name: .flagonCreateBottle, object: nil)
+                }
+                .keyboardShortcut("N", modifiers: [.command])
+            }
             CommandGroup(after: .newItem) {
                 Button("open.bottle") {
                     let panel = NSOpenPanel()
@@ -169,4 +174,8 @@ struct WhiskyApp: App {
             }
         }
     }
+}
+
+extension Notification.Name {
+    static let flagonCreateBottle = Notification.Name("dev.cyyever.Flagon.createBottle")
 }

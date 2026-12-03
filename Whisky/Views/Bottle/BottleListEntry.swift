@@ -19,7 +19,7 @@
 import SwiftUI
 
 struct BottleListEntry: View {
-    let bottle: Bottle
+    @ObservedObject var bottle: Bottle
     @Binding var selected: URL?
     @Binding var refresh: Bool
 
@@ -75,6 +75,9 @@ struct BottleListEntry: View {
                 }
                 .disabled(!bottle.isAvailable)
                 .labelStyle(.titleAndIcon)
+                Divider()
+                Toggle("config.followSystemProxy", isOn: $bottle.settings.followSystemProxy)
+                    .disabled(!bottle.isAvailable)
                 Divider()
                 Button("button.cDrive", systemImage: "internaldrive") {
                     bottle.openCDrive()

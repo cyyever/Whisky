@@ -23,26 +23,20 @@ struct ProgramMenuView: View {
     @Binding var path: NavigationPath
 
     var body: some View {
-        Button("button.run", systemImage: "play") {
-            program.run()
+        Button("program.config", systemImage: "gearshape") {
+            path.append(program)
         }
         .labelStyle(.titleAndIcon)
-        Section("program.settings") {
-            Button("program.config", systemImage: "gearshape") {
-                path.append(program)
-            }
-            .labelStyle(.titleAndIcon)
 
-            let buttonName =
-                program.pinned
-                ? String(localized: "button.unpin")
-                : String(localized: "button.pin")
+        let buttonName =
+            program.pinned
+            ? String(localized: "button.unpin")
+            : String(localized: "button.pin")
 
-            Button(buttonName, systemImage: "pin") {
-                program.pinned.toggle()
-            }
-            .labelStyle(.titleAndIcon)
-            .symbolVariant(program.pinned ? .slash : .none)
+        Button(buttonName, systemImage: "pin") {
+            program.pinned.toggle()
         }
+        .labelStyle(.titleAndIcon)
+        .symbolVariant(program.pinned ? .slash : .none)
     }
 }
