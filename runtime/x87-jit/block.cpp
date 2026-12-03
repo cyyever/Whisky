@@ -34,6 +34,7 @@ constexpr unsigned kMaxCfgBranches = 256;
 //   [ebp - 184 .. ebp - 177] SCRATCH64 (8 bytes)
 //   [ebp - 192 .. ebp - 185] SPILL64 (8 bytes)
 //   [ebp - 200 .. ebp - 193] ONE64 (8 bytes: 1.0)
+//   [ebp - 204 .. ebp - 201] CMP_AH (1 byte: x87 C3/C2/C0 bits for FNSTSW AX)
 constexpr int32_t kJitFrameSize = 208;
 constexpr int32_t kOffSaveXmm = -128;
 constexpr int32_t kOffSaveEnv = -156;
@@ -44,6 +45,7 @@ constexpr int32_t kOffSignMask64 = -176;
 constexpr int32_t kOffScratch64 = -184;
 constexpr int32_t kOffSpill64 = -192;
 constexpr int32_t kOffOne64 = -200;
+constexpr int32_t kOffCmpAh = -204;
 
 // Compile-time lookup table for 32-bit GPR ALU/MOV/LEA/CMP/TEST opcodes.
 constexpr auto kPassthroughGprOpcodes = []() consteval {
@@ -232,6 +234,8 @@ enum class InsnKind : uint8_t {
   Grp81_83,
   ShiftC1,
   GprModRM,
+  TestAhImm8,
+  Sahf,
   X87,
 };
 
@@ -268,6 +272,7 @@ public:
   uint8_t used_xmm_mask = 0;
   bool uses_signmask = false;
   bool uses_one64 = false;
+  bool uses_cmp_ah = false;
   bool has_frame_ptr = false;
   bool failed = false;
 
@@ -383,6 +388,41 @@ public:
     emit8(0x0f);
     emit8(0x5a);
     emit8(0xc0u | ((dst & 7u) << 3) | (src & 7u));
+  }
+
+  void emit_andnpd_rr(unsigned dst, unsigned src) noexcept {
+    used_xmm_mask |= static_cast<uint8_t>((1u << dst) | (1u << src));
+    emit8(0x66);
+    emit8(0x0f);
+    emit8(0x55);
+    emit8(0xc0u | ((dst & 7u) << 3) | (src & 7u));
+  }
+
+  void emit_ucomisd_rr(unsigned reg_a, unsigned reg_b) noexcept {
+    used_xmm_mask |= static_cast<uint8_t>((1u << reg_a) | (1u << reg_b));
+    emit8(0x66);
+    emit8(0x0f);
+    emit8(0x2e);
+    emit8(0xc0u | ((reg_a & 7u) << 3) | (reg_b & 7u));
+  }
+
+  // Emit UCOMISD reg_a, reg_b and capture {C3, C2, C0} into [ebp + kOffCmpAh]
+  // without clobbering EAX or caller EFLAGS.
+  void emit_ucomisd_save_ah(unsigned reg_a, unsigned reg_b) noexcept {
+    uses_cmp_ah = true;
+    emit8(0x89);
+    emit_ebp_mem(0, kOffSaveEax);
+    emit8(0x9c); // pushfd
+    emit_ucomisd_rr(reg_a, reg_b);
+    emit8(0x9f); // lahf
+    emit8(0x80);
+    emit8(0xe4);
+    emit8(0x45); // and ah, 0x45
+    emit8(0x88);
+    emit_ebp_mem(4, kOffCmpAh); // mov [ebp + kOffCmpAh], ah
+    emit8(0x9d); // popfd
+    emit8(0x8b);
+    emit_ebp_mem(0, kOffSaveEax);
   }
 
   void emit_movss_store(unsigned src, const ModRM &m) noexcept {
@@ -696,7 +736,30 @@ public:
       ins.len = static_cast<uint8_t>(pos - at);
       return ins;
     }
-    if (op == 0xd8 || op == 0xd9 || op == 0xdc || op == 0xdd || op == 0xde) {
+    if (op == 0x9e) {
+      ins.kind = InsnKind::Sahf;
+      ins.len = 1;
+      return ins;
+    }
+    if (op == 0xf6) {
+      if (bytes.size() - pos < 2 || bytes[pos] != 0xc4)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::TestAhImm8;
+      ins.imm = bytes[pos + 1];
+      ins.len = 3;
+      return ins;
+    }
+    if (op == 0xd8 || op == 0xd9 || op == 0xda || op == 0xdb || op == 0xdc ||
+        op == 0xdd || op == 0xde || op == 0xdf) {
+      if (op == 0xda && (pos >= bytes.size() || bytes[pos] != 0xe9))
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      if (op == 0xdb &&
+          (pos >= bytes.size() || bytes[pos] < 0xe8 || bytes[pos] > 0xf7))
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      if (op == 0xdf && (pos >= bytes.size() ||
+                         (bytes[pos] != 0xe0 &&
+                          (bytes[pos] < 0xe8 || bytes[pos] > 0xf7))))
+        return std::unexpected(X87JIT_UNSUPPORTED);
       auto parsed = decode_modrm(bytes.subspan(pos));
       if (!parsed)
         return std::unexpected(X87JIT_UNSUPPORTED);
@@ -794,6 +857,22 @@ public:
         }
         return true;
       }
+      if ((op == 0xd8 || op == 0xdc) && (m.reg == 2 || m.reg == 3)) {
+        // FCOM / FCOMP m32 / m64
+        if (x87_depth == 0)
+          return false;
+        const bool is64 = (op == 0xdc);
+        const unsigned src = x87_map[0];
+        const auto scratch = acquire_scratch(src);
+        if (is64)
+          emit_sse_sd_mem(0x10, scratch.reg, m);
+        else
+          emit_cvtss2sd_mem(scratch.reg, m);
+        emit_ucomisd_save_ah(src, scratch.reg);
+        if (m.reg == 3)
+          x87_pop();
+        return true;
+      }
       if ((op == 0xd8 || op == 0xdc) && kSseArithOpcode[m.reg] != 0) {
         if (x87_depth == 0)
           return false;
@@ -845,6 +924,61 @@ public:
       const auto scratch = acquire_scratch(dst);
       emit_sse_sd_ebp(0x10, scratch.reg, kOffSignMask64);
       emit_xorpd_rr(dst, scratch.reg);
+      return true;
+    }
+    if (op == 0xd9 && m.reg == 4 && idx == 1) { // FABS
+      if (x87_depth == 0)
+        return false;
+      uses_signmask = true;
+      const unsigned dst = x87_map[0];
+      const auto scratch = acquire_scratch(dst);
+      emit_sse_sd_ebp(0x10, scratch.reg, kOffSignMask64);
+      emit_andnpd_rr(scratch.reg, dst);
+      emit_sse_sd_rr(0x10, dst, scratch.reg);
+      return true;
+    }
+    if (op == 0xd9 && m.reg == 7 && idx == 2) { // FSQRT (d9 fa)
+      if (x87_depth == 0)
+        return false;
+      const unsigned dst = x87_map[0];
+      emit_sse_sd_rr(0x51, dst, dst);
+      return true;
+    }
+    if ((op == 0xd8 && (m.reg == 2 || m.reg == 3)) ||
+        (op == 0xdd && (m.reg == 4 || m.reg == 5))) {
+      // FCOM / FCOMP / FUCOM / FUCOMP ST(i)
+      if (idx >= x87_depth)
+        return false;
+      emit_ucomisd_save_ah(x87_map[0], x87_map[idx]);
+      if ((op == 0xd8 && m.reg == 3) || (op == 0xdd && m.reg == 5))
+        x87_pop();
+      return true;
+    }
+    if ((op == 0xde && m.reg == 3 && idx == 1) ||
+        (op == 0xda && m.reg == 5 && idx == 1)) {
+      // FCOMPP (de d9) / FUCOMPP (da e9)
+      if (x87_depth < 2)
+        return false;
+      emit_ucomisd_save_ah(x87_map[0], x87_map[1]);
+      x87_pop();
+      x87_pop();
+      return true;
+    }
+    if (op == 0xdf && m.reg == 4 && idx == 0) { // FNSTSW AX (df e0)
+      uses_cmp_ah = true;
+      emit8(0xb0);
+      emit8(0x00); // mov al, 0
+      emit8(0x8a);
+      emit_ebp_mem(4, kOffCmpAh); // mov ah, [ebp + kOffCmpAh]
+      return true;
+    }
+    if ((op == 0xdb || op == 0xdf) && (m.reg == 5 || m.reg == 6)) {
+      // FUCOMI / FCOMI / FUCOMIP / FCOMIP ST(i)
+      if (idx >= x87_depth)
+        return false;
+      emit_ucomisd_rr(x87_map[0], x87_map[idx]);
+      if (op == 0xdf)
+        x87_pop();
       return true;
     }
     if (op == 0xd9 && m.reg == 5 && idx == 6) { // FLDZ
@@ -1056,6 +1190,14 @@ public:
       emit8(ins.op);
       emit_modrm(m.reg, m);
       return true;
+    case InsnKind::TestAhImm8:
+      emit8(0xf6);
+      emit8(0xc4);
+      emit8(static_cast<uint8_t>(ins.imm));
+      return true;
+    case InsnKind::Sahf:
+      emit8(0x9e);
+      return true;
     default:
       return false;
     }
@@ -1099,6 +1241,11 @@ public:
           return false;
         return m.reg == 3 ? pop_slot() : true;
       }
+      if ((op == 0xd8 || op == 0xdc) && (m.reg == 2 || m.reg == 3)) {
+        if (st.x87_depth == 0)
+          return false;
+        return m.reg == 3 ? pop_slot() : true;
+      }
       if ((op == 0xd8 || op == 0xdc) && kSseArithOpcode[m.reg] != 0)
         return st.x87_depth > 0;
       return false;
@@ -1113,8 +1260,28 @@ public:
       std::swap(st.x87_map[0], st.x87_map[idx]);
       return true;
     }
-    if (op == 0xd9 && m.reg == 4 && idx == 0)
+    if (op == 0xd9 && m.reg == 4 && (idx == 0 || idx == 1))
       return st.x87_depth > 0;
+    if (op == 0xd9 && m.reg == 7 && idx == 2)
+      return st.x87_depth > 0;
+    if ((op == 0xd8 && (m.reg == 2 || m.reg == 3)) ||
+        (op == 0xdd && (m.reg == 4 || m.reg == 5))) {
+      if (idx >= st.x87_depth)
+        return false;
+      return ((op == 0xd8 && m.reg == 3) || (op == 0xdd && m.reg == 5))
+                 ? pop_slot()
+                 : true;
+    }
+    if ((op == 0xde && m.reg == 3 && idx == 1) ||
+        (op == 0xda && m.reg == 5 && idx == 1))
+      return st.x87_depth >= 2 && pop_slot() && pop_slot();
+    if (op == 0xdf && m.reg == 4 && idx == 0)
+      return true;
+    if ((op == 0xdb || op == 0xdf) && (m.reg == 5 || m.reg == 6)) {
+      if (idx >= st.x87_depth)
+        return false;
+      return op == 0xdf ? pop_slot() : true;
+    }
     if (op == 0xd9 && m.reg == 5 && (idx == 0 || idx == 6))
       return push_slot();
     if (op == 0xdd && m.reg == 3)
@@ -1607,6 +1774,11 @@ x87jit_build_block_ex(x87jit_read_fn reader, void *ctx,
       out->emit8(0xc7);
       out->emit_ebp_mem(0, x87jit::kOffOne64 + 4);
       out->emit32(0x3ff00000u);
+    }
+    if (body->uses_cmp_ah) {
+      out->emit8(0xc6);
+      out->emit_ebp_mem(0, x87jit::kOffCmpAh);
+      out->emit8(0x00);
     }
 
     // Restore original EAX before guest body

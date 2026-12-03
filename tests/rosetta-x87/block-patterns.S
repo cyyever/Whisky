@@ -201,6 +201,65 @@ _test_ebp_leave_ret:
  leave
  ret
 
+/* x87 comparison + FABS + FSQRT differential test:
+ * void __cdecl test_x87_cmp_ops(float *out, float a, float b)
+ *   out[0] = (a > b) ? fabs(a - b) : sqrt(fabs(a) + fabs(b))
+ *   out[1] = (a == b) ? 1.0f : 0.0f  (via fucompp + fnstsw ax + test ah, 0x44 + jp)
+ *   out[2] = (a > b) ? 2.0f : -1.0f  (via fcomip + ja) */
+.globl _test_x87_cmp_ops
+_test_x87_cmp_ops:
+ pushl %ebp
+ movl %esp, %ebp
+ movl 8(%ebp), %eax
+ flds 16(%ebp)          /* st1 = b */
+ flds 12(%ebp)          /* st0 = a */
+ fcom %st(1)
+ fnstsw %ax
+ testb $0x41, %ah
+ jne .Lcmp_not_gt
+ fsubp %st, %st(1)      /* st0 = b - a; wait: de e9 is st(1)-st(0)=b-a */
+ fabs
+ jmp .Lcmp_s0
+.Lcmp_not_gt:
+ fabs
+ fxch %st(1)
+ fabs
+ fxch %st(1)
+ faddp %st, %st(1)
+ fsqrt
+.Lcmp_s0:
+ movl 8(%ebp), %edx
+ fstps (%edx)
+ /* out[1]: equality via fucompp + fnstsw ax + test ah, 0x44 + jp */
+ flds 16(%ebp)
+ flds 12(%ebp)
+ fucompp
+ fnstsw %ax
+ testb $0x44, %ah
+ jp .Lcmp_neq
+ fld1
+ jmp .Lcmp_s1
+.Lcmp_neq:
+ fldz
+.Lcmp_s1:
+ fstps 4(%edx)
+ /* out[2]: fcomip + ja */
+ flds 16(%ebp)
+ flds 12(%ebp)
+ fcomip %st(1), %st
+ fstp %st(0)
+ ja .Lcmp_ja
+ fld1
+ fchs
+ jmp .Lcmp_s2
+.Lcmp_ja:
+ fld1
+ fadd %st(0), %st
+.Lcmp_s2:
+ fstps 8(%edx)
+ popl %ebp
+ ret
+
 .section .rdata,"dr"
 .align 8
 gain_const:

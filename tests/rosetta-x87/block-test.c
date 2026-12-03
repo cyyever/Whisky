@@ -135,6 +135,8 @@ test_ebp_frame_args(const float *mat, float *out, const float *in)
     __asm__("_test_ebp_frame_args@8");
 extern void __attribute__((cdecl))
 test_ebp_leave_ret(float *out, float a, float b);
+extern void __attribute__((cdecl))
+test_x87_cmp_ops(float *out, float a, float b);
 
 struct reverb_obj {
   float *buf;
@@ -346,6 +348,41 @@ int main(void) {
   test_ebp_leave_ret(&fp2_a, 2.5f, 4.0f);
   jit_fp2(&fp2_b, 2.5f, 4.0f);
   assert(fp2_a == 12.5f && fp2_b == 12.5f && fp2_fast == 1 && fp2_slow == 0);
+
+  /* x87 comparison (FCOM/FUCOMPP/FNSTSW AX/TEST AH/FCOMIP) + FABS + FSQRT */
+  uint8_t *cmp_code = VirtualAlloc(NULL, X87JIT_MAX_BLOCK_BYTES,
+                                   MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  assert(cmp_code != NULL);
+  uint32_t cfast = 0, cslow = 0;
+  size_t cwritten = 0;
+  assert(x87jit_build_block(read_self_mem, NULL,
+                            (uint32_t)(uintptr_t)test_x87_cmp_ops,
+                            (uint32_t)(uintptr_t)&cfast,
+                            (uint32_t)(uintptr_t)&cslow, cmp_code,
+                            X87JIT_MAX_BLOCK_BYTES, &cwritten) == X87JIT_OK);
+  assert(VirtualProtect(cmp_code, cwritten, PAGE_EXECUTE_READ, &old));
+  assert(FlushInstructionCache(GetCurrentProcess(), cmp_code, cwritten));
+  typedef void(__attribute__((cdecl)) * cmp_fn)(float *, float, float);
+  cmp_fn jit_cmp = (cmp_fn)(void *)cmp_code;
+  const float pairs[4][2] = {
+      {5.0f, 2.0f},     /* a > b */
+      {-3.0f, 6.0f},    /* a < b */
+      {4.5f, 4.5f},     /* a == b */
+      {0.0f / 0.0f, 1.0f}, /* NaN (unordered) */
+  };
+  for (unsigned p = 0; p < 4; ++p) {
+    float ca[3] = {0}, cb[3] = {0};
+    test_x87_cmp_ops(ca, pairs[p][0], pairs[p][1]);
+    jit_cmp(cb, pairs[p][0], pairs[p][1]);
+    for (unsigned j = 0; j < 3; ++j) {
+      if (ca[j] != ca[j]) {
+        assert(cb[j] != cb[j]);
+      } else {
+        assert(ca[j] == cb[j]);
+      }
+    }
+  }
+  assert(cfast == 4 && cslow == 0);
 
   printf("block-wine: PASS written=%zu loop_written=%zu fast=%u slow=%u max_err=%g\n",
          written, lwritten, fast_cnt, slow_cnt, (double)max_err);
