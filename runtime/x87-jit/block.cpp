@@ -92,19 +92,38 @@ struct ModRM {
     return (base == 5 && mod != 0) || index == 5;
   }
 
-  // Adjust ESP-relative accesses that reach above the function's own stack
-  // frame into caller stack arguments (past saved EBP + JIT frame).
+  // Adjust ESP/EBP-relative accesses to account for the JIT stack frame.
   // `frame_dist` is the byte distance from current ESP up to the bottom of the
-  // JIT frame (>= 0). Accesses below `frame_dist` stay untouched; at
-  // call_depth == 0 accesses >= `frame_dist` are shifted past the JIT frame;
-  // inside inlined callees (call_depth > 0) accesses reaching into the JIT
-  // frame are rejected for safety.
+  // JIT frame (>= 0).
+  // When `has_frame_ptr` is true (call_depth == 0, guest started with
+  // `push ebp; mov ebp, esp`), JIT EBP equals guest EBP:
+  //   - `[ebp + disp]` with `disp >= 8` accesses caller stack arguments directly.
+  //   - `[ebp + disp]` with `disp < 0` accesses locals shifted below JIT frame.
+  //   - `[ebp + 0..7]` (saved EBP / return address) is rejected.
   [[nodiscard]] constexpr bool adjust_esp(unsigned call_depth,
-                                          int32_t frame_dist) noexcept {
-    if (uses_ebp())
-      return false;
+                                          int32_t frame_dist,
+                                          bool has_frame_ptr = false) noexcept {
     if (mod == 3)
       return true;
+    const bool ebp_index = has_sib && (((sib >> 3) & 7u) == 5);
+    if (ebp_index)
+      return false;
+    const bool ebp_base =
+        (!has_sib && mod != 0 && rm == 5) ||
+        (has_sib && mod != 0 && (sib & 7u) == 5);
+    if (ebp_base) {
+      if (!has_frame_ptr || call_depth != 0)
+        return false;
+      if (disp >= 8)
+        return true; // Caller stack arg: identical offset in JIT frame.
+      if (disp < 0 && disp >= -65536) {
+        disp -= kJitFrameSize;
+        mod = 2;
+        disp_size = 4;
+        return true;
+      }
+      return false;
+    }
     const bool uses_esp = has_sib ? ((sib & 7u) == 4) : (rm == 4);
     if (!uses_esp)
       return true;
@@ -114,8 +133,8 @@ struct ModRM {
       return false;
     if (disp < frame_dist)
       return true;
-    if (call_depth != 0)
-      return false; // Callee would read/corrupt the JIT stack frame.
+    if (call_depth != 0 || has_frame_ptr)
+      return false; // Callee or frame-ptr fn would read/corrupt the JIT frame.
     constexpr int32_t kShift = kJitFrameSize + 4;
     if (disp > std::numeric_limits<int32_t>::max() - kShift)
       return false;
@@ -222,6 +241,7 @@ struct DecodedInsn {
   InsnKind kind = InsnKind::Nop;
   uint8_t op = 0;
   uint8_t cc = 0;
+  bool resets_esp = false;
   ModRM m{};
   int32_t imm = 0;
   uint32_t target = 0; // guest offset for Jmp/Jcc, or VA for CallRel32
@@ -248,6 +268,7 @@ public:
   uint8_t used_xmm_mask = 0;
   bool uses_signmask = false;
   bool uses_one64 = false;
+  bool has_frame_ptr = false;
   bool failed = false;
 
   void emit8(unsigned b) noexcept {
@@ -449,7 +470,7 @@ public:
   // Decode a single instruction at `at` within `bytes`.
   static std::expected<DecodedInsn, x87jit_result>
   decode_one(std::span<const uint8_t> bytes, size_t at,
-             uint32_t fn_addr) noexcept {
+             uint32_t fn_addr, bool frame_ptr = false) noexcept {
     if (at >= bytes.size())
       return std::unexpected(X87JIT_UNSUPPORTED);
     DecodedInsn ins{};
@@ -458,26 +479,51 @@ public:
     const uint8_t op = bytes[pos++];
     ins.op = op;
 
+    auto parse_ret_at = [&](size_t p, bool resets_esp)
+        -> std::expected<DecodedInsn, x87jit_result> {
+      if (p >= bytes.size())
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      if (bytes[p] == 0xc3) {
+        ins.kind = InsnKind::Ret;
+        ins.imm = 0;
+        ins.resets_esp = resets_esp;
+        ins.len = static_cast<uint8_t>(p + 1 - at);
+        return ins;
+      }
+      if (bytes[p] == 0xc2 && bytes.size() - p >= 3) {
+        ins.kind = InsnKind::Ret;
+        ins.imm = static_cast<uint16_t>(bytes[p + 1] |
+                                        (uint16_t{bytes[p + 2]} << 8));
+        ins.resets_esp = resets_esp;
+        ins.len = static_cast<uint8_t>(p + 3 - at);
+        return ins;
+      }
+      return std::unexpected(X87JIT_UNSUPPORTED);
+    };
+
     if (op == 0x90) {
       ins.kind = InsnKind::Nop;
       ins.len = 1;
       return ins;
     }
-    if (op == 0xc3) {
-      ins.kind = InsnKind::Ret;
-      ins.imm = 0;
-      ins.len = 1;
-      return ins;
-    }
-    if (op == 0xc2) {
-      if (bytes.size() - pos < 2)
+    if (frame_ptr) {
+      // Standard frame-pointer epilogues:
+      //   leave; ret [imm16]
+      //   mov esp, ebp; pop ebp; ret [imm16]
+      //   pop ebp; ret [imm16]
+      if (op == 0xc9)
+        return parse_ret_at(pos, true);
+      if (((op == 0x8b && pos < bytes.size() && bytes[pos] == 0xe5) ||
+           (op == 0x89 && pos < bytes.size() && bytes[pos] == 0xec)) &&
+          pos + 1 < bytes.size() && bytes[pos + 1] == 0x5d)
+        return parse_ret_at(pos + 2, true);
+      if (op == 0x5d)
+        return parse_ret_at(pos, false);
+      if (op == 0xc3 || op == 0xc2)
         return std::unexpected(X87JIT_UNSUPPORTED);
-      ins.kind = InsnKind::Ret;
-      ins.imm = static_cast<uint16_t>(bytes[pos] |
-                                      (uint16_t{bytes[pos + 1]} << 8));
-      ins.len = 3;
-      return ins;
     }
+    if (op == 0xc3 || op == 0xc2)
+      return parse_ret_at(at, false);
     if (op == 0xe8) {
       if (bytes.size() - pos < 4)
         return std::unexpected(X87JIT_UNSUPPORTED);
@@ -697,7 +743,7 @@ public:
     ModRM m = ins.m;
 
     if (m.mod < 3) {
-      if (!m.adjust_esp(call_depth, frame_dist))
+      if (!m.adjust_esp(call_depth, frame_dist, has_frame_ptr))
         return false;
       if ((op == 0xd9 || op == 0xdd) &&
           (m.reg == 0 || m.reg == 2 || m.reg == 3)) {
@@ -727,7 +773,8 @@ public:
                 next_ins->kind == InsnKind::X87 && next_ins->op == 0xd9 &&
                 next_ins->m.mod < 3 && next_ins->m.reg == 0) {
               ModRM nm = next_ins->m;
-              if (nm.adjust_esp(call_depth, frame_dist) && nm.same_mem(m)) {
+              if (nm.adjust_esp(call_depth, frame_dist, has_frame_ptr) &&
+                  nm.same_mem(m)) {
                 const auto scratch = acquire_scratch(src);
                 emit_cvtsd2ss_rr(scratch.reg, src);
                 emit_movss_store(scratch.reg, m);
@@ -966,14 +1013,14 @@ public:
       emit32(static_cast<uint32_t>(ins.imm));
       return true;
     case InsnKind::MovMemImm8:
-      if (!m.adjust_esp(call_depth, frame_dist))
+      if (!m.adjust_esp(call_depth, frame_dist, has_frame_ptr))
         return false;
       emit8(ins.op);
       emit_modrm(m.reg, m);
       emit8(static_cast<uint8_t>(static_cast<int8_t>(ins.imm)));
       return true;
     case InsnKind::MovMemImm32:
-      if (!m.adjust_esp(call_depth, frame_dist))
+      if (!m.adjust_esp(call_depth, frame_dist, has_frame_ptr))
         return false;
       emit8(ins.op);
       emit_modrm(m.reg, m);
@@ -986,7 +1033,7 @@ public:
                                    : -static_cast<int64_t>(ins.imm);
         if (!update_esp_delta(esp_delta, change))
           return false;
-      } else if (!m.adjust_esp(call_depth, frame_dist)) {
+      } else if (!m.adjust_esp(call_depth, frame_dist, has_frame_ptr)) {
         return false;
       }
       emit8(ins.op);
@@ -997,14 +1044,14 @@ public:
         emit32(static_cast<uint32_t>(ins.imm));
       return true;
     case InsnKind::ShiftC1:
-      if (!m.adjust_esp(call_depth, frame_dist))
+      if (!m.adjust_esp(call_depth, frame_dist, has_frame_ptr))
         return false;
       emit8(ins.op);
       emit_modrm(m.reg, m);
       emit8(static_cast<uint8_t>(ins.imm));
       return true;
     case InsnKind::GprModRM:
-      if (!m.adjust_esp(call_depth, frame_dist))
+      if (!m.adjust_esp(call_depth, frame_dist, has_frame_ptr))
         return false;
       emit8(ins.op);
       emit_modrm(m.reg, m);
@@ -1095,6 +1142,15 @@ public:
       return std::unexpected(X87JIT_UNSUPPORTED);
     const std::span<const uint8_t> bytes{buf.data(), avail};
 
+    // Detect standard `push ebp; mov ebp, esp` frame-pointer prologue.
+    uint16_t entry_off = 0;
+    if (avail >= 3 && bytes[0] == 0x55 &&
+        ((bytes[1] == 0x8b && bytes[2] == 0xec) ||
+         (bytes[1] == 0x89 && bytes[2] == 0xe5))) {
+      has_frame_ptr = true;
+      entry_off = 3;
+    }
+
     // Pass 1: Worklist CFG discovery + abstract state verification.
     struct CfgWork {
       std::array<int16_t, kMaxFnBytes> off_to_idx{};
@@ -1115,7 +1171,7 @@ public:
     unsigned qhead = 0, qtail = 0;
     auto enqueue = [&](uint16_t off, const AbstractState &st,
                        bool mark_target) -> bool {
-      if (off >= avail)
+      if (off < entry_off || off >= avail)
         return false;
       if (mark_target)
         cfg->is_target[off] = true;
@@ -1123,7 +1179,7 @@ public:
       if (idx < 0) {
         if (cfg->insn_count >= kMaxInsnsPerFn)
           return false;
-        auto d = decode_one(bytes, off, fn_addr);
+        auto d = decode_one(bytes, off, fn_addr, has_frame_ptr);
         if (!d)
           return false;
         idx = static_cast<int16_t>(cfg->insn_count++);
@@ -1139,7 +1195,7 @@ public:
 
     AbstractState entry_st{};
     entry_st.valid = true;
-    if (!enqueue(0, entry_st, false)) {
+    if (!enqueue(entry_off, entry_st, false)) {
       std::free(cfg);
       return std::unexpected(X87JIT_UNSUPPORTED);
     }
@@ -1159,7 +1215,7 @@ public:
       case InsnKind::Ret: {
         const auto imm = static_cast<uint16_t>(ins.imm);
         const bool bad_ret =
-            st.esp_delta != 0 || st.x87_depth > 1 ||
+            (!ins.resets_esp && st.esp_delta != 0) || st.x87_depth > 1 ||
             (has_ret && (ret_imm != imm || ret_depth != st.x87_depth ||
                          (ret_depth == 1 && ret_reg0 != st.x87_map[0])));
         if (bad_ret) {
@@ -1278,7 +1334,7 @@ public:
     // patching (no relative branches/calls, no internal branch targets inside
     // the stolen prefix, and total prefix <= 16 bytes).
     {
-      unsigned prefix = 0;
+      unsigned prefix = entry_off;
       bool prefix_ok = true;
       for (unsigned k = 0; k < order_count && prefix < 5; ++k) {
         const DecodedInsn &ins = cfg->insns[order[k]];

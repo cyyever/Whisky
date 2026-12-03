@@ -153,6 +153,54 @@ _test_call_preserves_eflags:
  fstps (%eax)
  ret
 
+/* Frame-pointer function with locals + caller args + mov esp, ebp; pop ebp; ret $8.
+ * void __thiscall test_ebp_frame_args(const float *ecx_mat, float *out, const float *in) */
+.globl _test_ebp_frame_args@8
+_test_ebp_frame_args@8:
+ pushl %ebp
+ movl %esp, %ebp
+ subl $16, %esp
+ movl 12(%ebp), %eax    /* in */
+ flds (%eax)
+ fstps -4(%ebp)         /* local x */
+ flds 4(%eax)
+ fstps -8(%ebp)         /* local y */
+ flds (%ecx)
+ fmuls -4(%ebp)
+ flds 4(%ecx)
+ fmuls -8(%ebp)
+ faddp %st, %st(1)
+ fadds 8(%ecx)
+ movl 8(%ebp), %edx     /* out */
+ fstps (%edx)
+ flds 12(%ecx)
+ fmuls -4(%ebp)
+ flds 16(%ecx)
+ fmuls -8(%ebp)
+ faddp %st, %st(1)
+ fadds 20(%ecx)
+ fstps 4(%edx)
+ movl %ebp, %esp
+ popl %ebp
+ ret $8
+
+/* Frame-pointer function with leave; ret epilogue.
+ * void __cdecl test_ebp_leave_ret(float *out, float a, float b) */
+.globl _test_ebp_leave_ret
+_test_ebp_leave_ret:
+ pushl %ebp
+ movl %esp, %ebp
+ subl $8, %esp
+ flds 12(%ebp)
+ fmuls 16(%ebp)
+ fstps -4(%ebp)
+ flds -4(%ebp)
+ fadds 12(%ebp)
+ movl 8(%ebp), %eax
+ fstps (%eax)
+ leave
+ ret
+
 .section .rdata,"dr"
 .align 8
 gain_const:

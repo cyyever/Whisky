@@ -130,6 +130,11 @@ extern void __attribute__((cdecl))
 test_peephole_xmm_order(float *out, float a, float b);
 extern void __attribute__((cdecl))
 test_call_preserves_eflags(float *out, int flag, float x);
+extern void __attribute__((thiscall))
+test_ebp_frame_args(const float *mat, float *out, const float *in)
+    __asm__("_test_ebp_frame_args@8");
+extern void __attribute__((cdecl))
+test_ebp_leave_ret(float *out, float a, float b);
 
 struct reverb_obj {
   float *buf;
@@ -298,6 +303,49 @@ int main(void) {
   jit_ef(&ef1_b, 1, 4.0f);
   assert(ef0_a == 12.0f && ef0_b == 12.0f &&
          ef1_a == 20.0f && ef1_b == 20.0f && efast == 2 && eslow == 0);
+
+  /* Frame-pointer test 1: push ebp; mov ebp, esp; locals + caller args; mov esp, ebp; pop ebp; ret $8 */
+  uint8_t *fp1_code = VirtualAlloc(NULL, X87JIT_MAX_BLOCK_BYTES,
+                                   MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  assert(fp1_code != NULL);
+  uint32_t fp1_fast = 0, fp1_slow = 0;
+  size_t fp1_written = 0;
+  assert(x87jit_build_block(read_self_mem, NULL,
+                            (uint32_t)(uintptr_t)test_ebp_frame_args,
+                            (uint32_t)(uintptr_t)&fp1_fast,
+                            (uint32_t)(uintptr_t)&fp1_slow, fp1_code,
+                            X87JIT_MAX_BLOCK_BYTES, &fp1_written) == X87JIT_OK);
+  assert(VirtualProtect(fp1_code, fp1_written, PAGE_EXECUTE_READ, &old));
+  assert(FlushInstructionCache(GetCurrentProcess(), fp1_code, fp1_written));
+  typedef void(__attribute__((thiscall)) * fp1_fn)(const float *, float *, const float *);
+  fp1_fn jit_fp1 = (fp1_fn)(void *)fp1_code;
+  const float mat[6] = {2.0f, -3.0f, 1.5f, 0.5f, 4.0f, -2.5f};
+  const float in2[2] = {3.0f, 5.0f};
+  float fp1_a[2] = {0}, fp1_b[2] = {0};
+  test_ebp_frame_args(mat, fp1_a, in2);
+  jit_fp1(mat, fp1_b, in2);
+  assert(fp1_a[0] == fp1_b[0] && fp1_a[1] == fp1_b[1] &&
+         fp1_fast == 1 && fp1_slow == 0);
+
+  /* Frame-pointer test 2: push ebp; mov ebp, esp; leave; ret */
+  uint8_t *fp2_code = VirtualAlloc(NULL, X87JIT_MAX_BLOCK_BYTES,
+                                   MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  assert(fp2_code != NULL);
+  uint32_t fp2_fast = 0, fp2_slow = 0;
+  size_t fp2_written = 0;
+  assert(x87jit_build_block(read_self_mem, NULL,
+                            (uint32_t)(uintptr_t)test_ebp_leave_ret,
+                            (uint32_t)(uintptr_t)&fp2_fast,
+                            (uint32_t)(uintptr_t)&fp2_slow, fp2_code,
+                            X87JIT_MAX_BLOCK_BYTES, &fp2_written) == X87JIT_OK);
+  assert(VirtualProtect(fp2_code, fp2_written, PAGE_EXECUTE_READ, &old));
+  assert(FlushInstructionCache(GetCurrentProcess(), fp2_code, fp2_written));
+  typedef void(__attribute__((cdecl)) * fp2_fn)(float *, float, float);
+  fp2_fn jit_fp2 = (fp2_fn)(void *)fp2_code;
+  float fp2_a = 0, fp2_b = 0;
+  test_ebp_leave_ret(&fp2_a, 2.5f, 4.0f);
+  jit_fp2(&fp2_b, 2.5f, 4.0f);
+  assert(fp2_a == 12.5f && fp2_b == 12.5f && fp2_fast == 1 && fp2_slow == 0);
 
   printf("block-wine: PASS written=%zu loop_written=%zu fast=%u slow=%u max_err=%g\n",
          written, lwritten, fast_cnt, slow_cnt, (double)max_err);
