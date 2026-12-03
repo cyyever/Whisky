@@ -15,7 +15,7 @@
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # Where the build payloads land (Wine, DXVK, ProxyChains, version plist).
-INSTALL_DIR="$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries"
+INSTALL_DIR="$HOME/Library/Application Support/dev.cyyever.Flagon/Libraries"
 
 # The x86_64 libraries linked into x86_64 Wine (freetype, gnutls, SDL2, the
 # Vulkan loader), cross-built by build-x86-deps.sh. Build tools come from the

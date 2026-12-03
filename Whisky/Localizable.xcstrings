@@ -636,13 +636,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wine does not match this version of Whisky"
+            "value": "Wine does not match this version of Flagon"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wine 与当前版本的 Whisky 不匹配"
+            "value": "Wine 与当前版本的 Flagon 不匹配"
           }
         }
       }
@@ -1036,13 +1036,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Terminate Wine processes when Whisky closes"
+            "value": "Terminate Wine processes when Flagon closes"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "关闭 Whisky 时结束 Wine 进程"
+            "value": "关闭 Flagon 时结束 Wine 进程"
           }
         }
       }
@@ -1212,13 +1212,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Manage Whisky's required dependencies."
+            "value": "Manage Flagon's required dependencies."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "管理 Whisky 所需依赖"
+            "value": "管理 Flagon 所需依赖"
           }
         }
       }
@@ -1244,13 +1244,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Welcome to Whisky"
+            "value": "Welcome to Flagon"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "欢迎使用 Whisky"
+            "value": "欢迎使用 Flagon"
           }
         }
       }
@@ -1308,13 +1308,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "In some cases, Whisky wont't be able to function properly from a different folder"
+            "value": "In some cases, Flagon won't be able to function properly from a different folder"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在某些情况下，Whisky 可能无法在其他的文件夹中正常工作"
+            "value": "在某些情况下，Flagon 可能无法在其他的文件夹中正常工作"
           }
         }
       }
@@ -1324,13 +1324,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Would you like to move Whisky to your Applications folder?"
+            "value": "Would you like to move Flagon to your Applications folder?"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你想要将 Whisky 移动到你的应用程序文件夹吗？"
+            "value": "你想要将 Flagon 移动到你的应用程序文件夹吗？"
           }
         }
       }

@@ -46,9 +46,24 @@ public struct BottleData: Codable {
     public init() {
         fileVersion = Self.currentVersion
 
+        Self.migrateLegacyBottleEntriesIfNeeded()
         if !decode() {
             encode()
         }
+    }
+
+    private static func migrateLegacyBottleEntriesIfNeeded() {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: bottleEntriesDir.path) else { return }
+        let legacyPlist = fm.homeDirectoryForCurrentUser
+            .appending(path: "Library")
+            .appending(path: "Containers")
+            .appending(path: Bundle.legacyWhiskyBundleIdentifier)
+            .appending(path: "BottleVM")
+            .appendingPathExtension("plist")
+        guard fm.fileExists(atPath: legacyPlist.path) else { return }
+        try? fm.createDirectory(at: containerDir, withIntermediateDirectories: true)
+        try? fm.copyItem(at: legacyPlist, to: bottleEntriesDir)
     }
 
     public mutating func loadBottles() -> [Bottle] {

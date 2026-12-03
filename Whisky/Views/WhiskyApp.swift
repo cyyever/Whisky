@@ -71,7 +71,7 @@ struct WhiskyApp: App {
             }
             CommandGroup(replacing: .help) {
                 Button("help.github") {
-                    if let url = URL(string: "https://github.com/cyyever/Whisky") {
+                    if let url = URL(string: "https://github.com/cyyever/Flagon") {
                         openURL(url)
                     }
                 }

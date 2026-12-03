@@ -180,57 +180,54 @@ mullion: $(LLVM_MINGW_STAMP) $(WINE_STAMP)  ## Build and install Mullion as Wine
 proxychains:  ## Build x86_64 proxychains-ng into Libraries/ProxyChains (routes Steam through the system SOCKS proxy)
 	$(SCRIPTS_DIR)/build-proxychains.sh
 
-# === Whisky App ===
+# === Flagon App ===
 
-app: ## Build the Whisky macOS app (Debug) and install it over /Applications/Whisky.app
+app: ## Build the Flagon macOS app (Debug) and install it over /Applications/Flagon.app
 	$(XCODEBUILD) -configuration Debug build $(CODESIGN_OFF)
 	@$(MAKE) --no-print-directory install-app CONFIG=Debug
 
-app-asan: ## Build Whisky macOS app (Debug) with Xcode Address + Undefined Behavior Sanitizers
+app-asan: ## Build Flagon macOS app (Debug) with Xcode Address + Undefined Behavior Sanitizers
 	$(XCODEBUILD) -configuration Debug -enableAddressSanitizer YES -enableUndefinedBehaviorSanitizer YES build $(CODESIGN_OFF)
 	@$(MAKE) --no-print-directory install-app CONFIG=Debug
 
-app-tsan: ## Build Whisky macOS app (Debug) with Xcode Thread Sanitizer
+app-tsan: ## Build Flagon macOS app (Debug) with Xcode Thread Sanitizer
 	$(XCODEBUILD) -configuration Debug -enableThreadSanitizer YES build $(CODESIGN_OFF)
 	@$(MAKE) --no-print-directory install-app CONFIG=Debug
 
-app-release: ## Build the Whisky app (Release) and install it over /Applications/Whisky.app
+app-release: ## Build the Flagon app (Release) and install it over /Applications/Flagon.app
 	$(XCODEBUILD) -configuration Release build $(CODESIGN_OFF)
 	@$(MAKE) --no-print-directory install-app CONFIG=Release
 
 # Replace the installed app with what we just built. Without this the build
 # lands only in DerivedData while Dock/Spotlight keep launching whatever is in
 # /Applications -- and a stale one is invisible: it runs, it opens bottles, it
-# just carries different code. That cost a debugging session where two builds
-# were compared against each other without either being identified, and the
-# giveaway was a wineserver environment containing WINEMSYNC_NO_ANON_AUTOEVENT,
-# a variable deleted from the tree weeks earlier.
+# just carries different code.
 install-app:
 	@set -e; \
-	built=$$(ls -dt $(APP_PRODUCTS)/$(CONFIG)/Whisky.app 2>/dev/null | head -1); \
-	[ -n "$$built" ] || { echo "ERROR: no $(CONFIG) Whisky.app under $(APP_PRODUCTS)" >&2; exit 1; }; \
-	if pgrep -f '/Applications/Whisky.app/Contents/MacOS/Whisky' >/dev/null; then \
-		echo "=== Quitting the running Whisky before replacing it ==="; \
-		osascript -e 'tell application "Whisky" to quit' >/dev/null 2>&1 || true; \
+	built=$$(ls -dt $(APP_PRODUCTS)/$(CONFIG)/Flagon.app 2>/dev/null | head -1); \
+	[ -n "$$built" ] || { echo "ERROR: no $(CONFIG) Flagon.app under $(APP_PRODUCTS)" >&2; exit 1; }; \
+	if pgrep -f '/Applications/Flagon.app/Contents/MacOS/Flagon' >/dev/null; then \
+		echo "=== Quitting the running Flagon before replacing it ==="; \
+		osascript -e 'tell application "Flagon" to quit' >/dev/null 2>&1 || true; \
 		for i in 1 2 3 4 5; do \
-			pgrep -f '/Applications/Whisky.app/Contents/MacOS/Whisky' >/dev/null || break; \
+			pgrep -f '/Applications/Flagon.app/Contents/MacOS/Flagon' >/dev/null || break; \
 			sleep 1; \
 		done; \
 	fi; \
-	rm -rf /Applications/Whisky.app; \
-	cp -R "$$built" /Applications/Whisky.app; \
+	rm -rf /Applications/Flagon.app; \
+	cp -R "$$built" /Applications/Flagon.app; \
 	sha=$$(git rev-parse --short HEAD 2>/dev/null || echo unknown); \
 	git diff --quiet HEAD --ignore-submodules=dirty 2>/dev/null || sha="$$sha-dirty"; \
-	plist=/Applications/Whisky.app/Contents/Info.plist; \
-	/usr/libexec/PlistBuddy -c "Add :WhiskyBuildSHA string $$sha" "$$plist" >/dev/null 2>&1 || \
-		/usr/libexec/PlistBuddy -c "Set :WhiskyBuildSHA $$sha" "$$plist"; \
+	plist=/Applications/Flagon.app/Contents/Info.plist; \
+	/usr/libexec/PlistBuddy -c "Add :FlagonBuildSHA string $$sha" "$$plist" >/dev/null 2>&1 || \
+		/usr/libexec/PlistBuddy -c "Set :FlagonBuildSHA $$sha" "$$plist"; \
 	stamp=$$(date -u +%Y-%m-%dT%H:%M:%SZ); \
-	/usr/libexec/PlistBuddy -c "Add :WhiskyBuildDate string $$stamp" "$$plist" >/dev/null 2>&1 || \
-		/usr/libexec/PlistBuddy -c "Set :WhiskyBuildDate $$stamp" "$$plist"; \
+	/usr/libexec/PlistBuddy -c "Add :FlagonBuildDate string $$stamp" "$$plist" >/dev/null 2>&1 || \
+		/usr/libexec/PlistBuddy -c "Set :FlagonBuildDate $$stamp" "$$plist"; \
 	digest=$$(cat $(CURDIR)/patches/proton-wine/*.patch 2>/dev/null | shasum -a 256 | cut -c1-16); \
-	/usr/libexec/PlistBuddy -c "Add :WhiskyWinePatchDigest string $$digest" "$$plist" >/dev/null 2>&1 || \
-		/usr/libexec/PlistBuddy -c "Set :WhiskyWinePatchDigest $$digest" "$$plist"; \
-	echo "=== Installed $(CONFIG) build ($$sha, $$stamp) to /Applications/Whisky.app ==="
+	/usr/libexec/PlistBuddy -c "Add :FlagonWinePatchDigest string $$digest" "$$plist" >/dev/null 2>&1 || \
+		/usr/libexec/PlistBuddy -c "Set :FlagonWinePatchDigest $$digest" "$$plist"; \
+	echo "=== Installed $(CONFIG) build ($$sha, $$stamp) to /Applications/Flagon.app ==="
 
 # Lint is deliberately NOT a build phase. It used to be one, and when SwiftLint
 # crashed (sourcekitd fails to load under a Command Line Tools developer dir) it
@@ -253,8 +250,8 @@ fuzz:  ## Run deeper libFuzzer pass (30s per target under ASan + UBSan + LSan)
 	@$(CURDIR)/tests/fuzz/run-fuzz.sh 30 0
 
 
-run: app  ## Build, install and run Whisky
-	@open /Applications/Whisky.app
+run: app  ## Build, install and run Flagon
+	@open /Applications/Flagon.app
 
 # === Submodule / clean ===
 

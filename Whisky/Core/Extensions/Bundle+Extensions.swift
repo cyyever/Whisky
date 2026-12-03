@@ -19,7 +19,9 @@
 import Foundation
 
 public extension Bundle {
+    static let legacyWhiskyBundleIdentifier = "com.isaacmarovitz.Whisky"
+
     static var whiskyBundleIdentifier: String {
-        return Self.main.bundleIdentifier ?? "com.isaacmarovitz.Whisky"
+        return Self.main.bundleIdentifier ?? "dev.cyyever.Flagon"
     }
 }

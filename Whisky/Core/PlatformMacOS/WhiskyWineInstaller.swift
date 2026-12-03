@@ -32,7 +32,21 @@ public class WhiskyWineInstaller {
     public static let binFolder: URL = libraryFolder.appending(path: "Wine").appending(path: "bin")
 
     public static func isWhiskyWineInstalled() -> Bool {
+        migrateLegacyLibrariesIfNeeded()
         return whiskyWineVersion() != nil
+    }
+
+    public static func migrateLegacyLibrariesIfNeeded() {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: libraryFolder.path) else { return }
+        let legacyLibraries = fm.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask
+        )[0]
+            .appending(path: Bundle.legacyWhiskyBundleIdentifier)
+            .appending(path: "Libraries")
+        guard fm.fileExists(atPath: legacyLibraries.path) else { return }
+        try? fm.createDirectory(at: applicationFolder, withIntermediateDirectories: true)
+        try? fm.moveItem(at: legacyLibraries, to: libraryFolder)
     }
 
     public static func whiskyWineVersion() -> SemanticVersion? {
@@ -45,10 +59,10 @@ public class WhiskyWineInstaller {
     /// 11.0.0, and the app now depends on defaults those patches carry. Computed
     /// on both sides, so neither can go stale.
     public static func patchSeriesMismatch() -> PatchSeriesSkew? {
-        guard
-            let expected = Bundle.main.object(forInfoDictionaryKey: "WhiskyWinePatchDigest") as? String,
-            !expected.isEmpty
-        else { return nil }  // an app built without the stamp has nothing to claim
+        let expected =
+            (Bundle.main.object(forInfoDictionaryKey: "FlagonWinePatchDigest") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "WhiskyWinePatchDigest") as? String)
+        guard let expected, !expected.isEmpty else { return nil }
         let installed = installedInfo()?.patchSeriesDigest ?? ""
         return installed == expected ? nil : PatchSeriesSkew(installed: installed, expected: expected)
     }

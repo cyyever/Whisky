@@ -49,16 +49,22 @@ extension FileHandle {
         var header = String()
         let macOSVersion = ProcessInfo.processInfo.operatingSystemVersion
 
-        header += "Whisky Version: \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? "")\n"
+        header += "Flagon Version: \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? "")\n"
         // Which BUILD, not just which version. The marketing version is identical
         // across rebuilds, so a stale app is invisible in a log: it runs, it opens
         // bottles, it just carries different code. Stamped by `make install-app`;
         // absent for a bundle installed some other way, which is itself the answer
         // to "where did this app come from?".
-        if let sha = Bundle.main.infoDictionary?["WhiskyBuildSHA"] as? String {
-            header += "Whisky Build: \(sha) built \(Bundle.main.infoDictionary?["WhiskyBuildDate"] as? String ?? "?")\n"
+        let buildSHA =
+            (Bundle.main.infoDictionary?["FlagonBuildSHA"] as? String)
+            ?? (Bundle.main.infoDictionary?["WhiskyBuildSHA"] as? String)
+        let buildDate =
+            (Bundle.main.infoDictionary?["FlagonBuildDate"] as? String)
+            ?? (Bundle.main.infoDictionary?["WhiskyBuildDate"] as? String)
+        if let sha = buildSHA {
+            header += "Flagon Build: \(sha) built \(buildDate ?? "?")\n"
         } else {
-            header += "Whisky Build: unstamped (not installed by `make install-app`)\n"
+            header += "Flagon Build: unstamped (not installed by `make install-app`)\n"
         }
         header += "Date: \(ISO8601DateFormatter().string(from: Date.now))\n"
         header +=
