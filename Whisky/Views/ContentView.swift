@@ -1,96 +1,241 @@
 //
 //  ContentView.swift
-//  Whisky
+//  Flagon
 //
-//  This file is part of Whisky.
+//  This file is part of Flagon (derived from Whisky).
 //
-//  Whisky is free software: you can redistribute it and/or modify it under the terms
+//  Flagon is free software: you can redistribute it and/or modify it under the terms
 //  of the GNU General Public License as published by the Free Software Foundation,
 //  either version 3 of the License, or (at your option) any later version.
 //
-//  Whisky is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+//  Flagon is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
 //  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 //  See the GNU General Public License for more details.
 //
-//  You should have received a copy of the GNU General Public License along with Whisky.
+//  You should have received a copy of the GNU General Public License along with Flagon.
 //  If not, see https://www.gnu.org/licenses/.
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
-    @AppStorage("selectedBottleURL") private var selectedBottleURL: URL?
     @EnvironmentObject var bottleVM: BottleVM
     @Binding var showSetup: Bool
 
-    @State private var selected: URL?
-    @State private var showBottleCreation: Bool = false
-    @State private var bottlesLoaded: Bool = false
-    @State private var showBottleSelection: Bool = false
-    @State private var newlyCreatedBottleURL: URL?
-    @State private var openedFileURL: URL?
-    @State private var triggerRefresh: Bool = false
+    @State private var path = NavigationPath()
     @State private var patchSkew: PatchSeriesSkew?
+    @State private var programLoading: Bool = false
+    @State private var loadingStatus: String?
+    @State private var installError: String?
+    @State private var addCardHovered: Bool = false
+
+    private static let goldAccent = Color(red: 0.83, green: 0.67, blue: 0.34)
+    private let gridLayout = [GridItem(.adaptive(minimum: 168, maximum: 220), spacing: 14)]
+
+    private var availableBottles: [Bottle] {
+        bottleVM.bottles.filter(\.isAvailable)
+    }
+
+    private var standaloneBottles: [Bottle] {
+        availableBottles.filter { $0.pinnedPrograms.count == 1 }
+    }
+
+    private var groupedBottles: [Bottle] {
+        availableBottles.filter { $0.pinnedPrograms.count > 1 }
+    }
 
     var body: some View {
-        NavigationSplitView {
-            sidebar
-        } detail: {
-            detail
+        NavigationStack(path: $path) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if programLoading, let statusText = loadingStatus {
+                        statusBanner(statusText)
+                    }
+
+                    ForEach(availableBottles) { bottle in
+                        BottleLaunchingBanner(bottle: bottle)
+                    }
+
+                    LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 14) {
+                        ForEach(standaloneBottles) { bottle in
+                            StandaloneAppCard(bottle: bottle, path: $path)
+                        }
+                        addProgramCard
+                    }
+
+                    ForEach(groupedBottles) { bottle in
+                        SharedAppGroupView(bottle: bottle, gridLayout: gridLayout, path: $path)
+                    }
+                }
+                .padding(24)
+            }
+            .navigationDestination(for: Program.self) { program in
+                ProgramView(program: program, bottle: program.bottle)
+            }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             patchSkewBanner
         }
-        .onReceive(NotificationCenter.default.publisher(for: .flagonCreateBottle)) { _ in
-            showBottleCreation = true
-        }
-        .sheet(isPresented: $showBottleCreation) {
-            BottleCreationView(newlyCreatedBottleURL: $newlyCreatedBottleURL)
+        .alert(
+            "menu.platformInstallFailed",
+            isPresented: Binding(get: { installError != nil }, set: { if !$0 { installError = nil } })
+        ) {
+            Button(role: .cancel) {
+                installError = nil
+            } label: {
+                Text(verbatim: "OK")
+            }
+        } message: {
+            if let installError { Text(installError) }
         }
         .sheet(isPresented: $showSetup) {
             SetupView(showSetup: $showSetup, firstTime: false)
         }
-        .sheet(item: $openedFileURL) { url in
-            FileOpenView(
-                fileURL: url,
-                currentBottle: selected,
-                bottles: bottleVM.bottles)
-        }
-        .onChange(of: selected) {
-            selectedBottleURL = selected
-        }
         .handlesExternalEvents(preferring: [], allowing: ["*"])
         .onOpenURL { url in
-            openedFileURL = url
+            openExternalFile(url)
         }
         .task {
             bottleVM.loadBottles()
-            bottlesLoaded = true
-
-            if !bottleVM.bottles.isEmpty || bottleVM.countActive() != 0 {
-                if let bottle = bottleVM.bottles.first(where: { $0.url == selectedBottleURL && $0.isAvailable }) {
-                    selected = bottle.url
-                } else {
-                    selected = bottleVM.bottles[0].url
-                }
-            }
-
             if !WhiskyWineInstaller.isWhiskyWineInstalled() {
                 showSetup = true
             }
             patchSkew = WhiskyWineInstaller.installedPatchSeriesSkew()
         }
         .onChange(of: showSetup) {
-            // Setup can install or replace Wine, so the skew it leaves behind
-            // is only knowable once the sheet is gone.
             patchSkew = WhiskyWineInstaller.installedPatchSeriesSkew()
         }
     }
 
-    /// Surfaces a Wine whose patch series differs from the one this app was
-    /// built against. Before this, the mismatch only reached the launch log,
-    /// so a stale Wine would keep running — with the defaults and fixes its
-    /// patches carry silently absent — and nothing in the UI said so.
+    private func statusBanner(_ statusText: String) -> some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+            Text(statusText)
+                .font(.callout.weight(.medium))
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Self.goldAccent.opacity(0.45), lineWidth: 1)
+        )
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    private var addProgramCard: some View {
+        Menu {
+            Section("menu.installPlatform") {
+                ForEach(GamingPlatform.all) { platform in
+                    Button {
+                        install(platform)
+                    } label: {
+                        Label {
+                            Text(verbatim: platform.name)
+                        } icon: {
+                            Image(systemName: platform.symbol)
+                        }
+                    }
+                    .accessibilityIdentifier("install." + platform.name)
+                }
+            }
+            Divider()
+            Button {
+                runFileFromPanel()
+            } label: {
+                Label("menu.chooseFile", systemImage: "folder")
+            }
+            .accessibilityIdentifier("bottle.chooseFile")
+        } label: {
+            VStack(spacing: 10) {
+                Image(systemName: "plus.circle")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(addCardHovered ? Self.goldAccent : .secondary)
+                Text("button.addProgram")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(addCardHovered ? .primary : .secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, minHeight: 112)
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.primary.opacity(addCardHovered ? 0.05 : 0.02))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        addCardHovered ? Self.goldAccent.opacity(0.55) : Color.primary.opacity(0.14),
+                        style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .onHover { hovering in
+            addCardHovered = hovering
+        }
+        .animation(.easeOut(duration: 0.15), value: addCardHovered)
+        .accessibilityLabel("button.addProgram")
+        .accessibilityIdentifier("bottle.installRun")
+        .disabled(programLoading)
+    }
+
+    private func install(_ platform: GamingPlatform) {
+        programLoading = true
+        loadingStatus = String(
+            format: NSLocalizedString("menu.platformInstalling", comment: ""), platform.name
+        )
+        Task(priority: .userInitiated) {
+            do {
+                let bottle = try await bottleVM.bottleForPlatform(platform)
+                try await GamingPlatformInstaller.install(platform, in: bottle)
+            } catch {
+                installError = error.localizedDescription
+            }
+            programLoading = false
+            loadingStatus = nil
+        }
+    }
+
+    private func runFileFromPanel() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [
+            UTType.exe,
+            UTType(exportedAs: "com.microsoft.msi-installer"),
+        ]
+        panel.begin { result in
+            guard result == .OK, let url = panel.urls.first else { return }
+            openExternalFile(url)
+        }
+    }
+
+    private func openExternalFile(_ url: URL) {
+        programLoading = true
+        loadingStatus = url.lastPathComponent
+        Task(priority: .userInitiated) {
+            do {
+                let bottle = try await bottleVM.bottleForExternalFile(url)
+                let program = Program(url: url, bottle: bottle)
+                if !program.pinned { program.pinned = true }
+                await program.launch()
+            } catch {
+                installError = error.localizedDescription
+            }
+            programLoading = false
+            loadingStatus = nil
+        }
+    }
+
     @ViewBuilder
     var patchSkewBanner: some View {
         if let skew = patchSkew {
@@ -120,83 +265,89 @@ struct ContentView: View {
             .accessibilityIdentifier("banner.wineSkew")
         }
     }
+}
 
-    var sidebar: some View {
-        ScrollViewReader { proxy in
-            List(selection: $selected) {
-                ForEach(bottleVM.bottles.sorted()) { bottle in
-                    Group {
-                        if bottle.inFlight {
-                            HStack {
-                                Text(bottle.settings.name)
-                                Spacer()
-                                ProgressView().controlSize(.small)
-                            }
-                            .opacity(0.5)
-                            // Match BottleListEntry so an in-flight bottle is a
-                            // single, identically-identified row instead of an
-                            // unlabeled multi-element group.
-                            .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("bottle." + bottle.settings.name)
-                            .accessibilityLabel(bottle.settings.name)
-                        } else {
-                            BottleListEntry(bottle: bottle, selected: $selected, refresh: $triggerRefresh)
-                                .selectionDisabled(!bottle.isAvailable)
-                        }
-                    }
-                    .id(bottle.url)
-                }
-            }
-            .animation(.default, value: bottleVM.bottles)
-            .listStyle(.sidebar)
-            .onChange(of: newlyCreatedBottleURL) { _, url in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    selected = url
-                    withAnimation {
-                        proxy.scrollTo(url, anchor: .center)
-                    }
-                }
+private struct StandaloneAppCard: View {
+    @ObservedObject var bottle: Bottle
+    @Binding var path: NavigationPath
+
+    var body: some View {
+        if let pinnedProgram = bottle.pinnedPrograms.first {
+            PinView(
+                bottle: bottle,
+                program: pinnedProgram.program,
+                pin: pinnedProgram.pin,
+                path: $path
+            )
+            .onChange(of: bottle.settings.pins.count) {
+                BottleVM.shared.objectWillChange.send()
             }
         }
     }
+}
 
-    @ViewBuilder
-    var detail: some View {
-        if let bottle = selected {
-            if let bottle = bottleVM.bottles.first(where: { $0.url == bottle }) {
-                BottleView(bottle: bottle)
-                    .disabled(bottle.inFlight)
-                    .id(bottle.url)
-            }
-        } else {
-            if (bottleVM.bottles.isEmpty || bottleVM.countActive() == 0) && bottlesLoaded {
-                VStack(spacing: 16) {
-                    if let appIcon = NSApp.applicationIconImage {
-                        Image(nsImage: appIcon)
-                            .resizable()
-                            .frame(width: 84, height: 84)
-                            .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
-                    }
-                    VStack(spacing: 6) {
-                        Text("Flagon")
-                            .font(.title2.weight(.semibold))
-                        Text("main.createFirst")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    Button {
-                        showBottleCreation.toggle()
-                    } label: {
-                        Label("button.createBottle", systemImage: "plus")
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .tint(Color(red: 0.83, green: 0.67, blue: 0.34))
+private struct SharedAppGroupView: View {
+    @ObservedObject var bottle: Bottle
+    let gridLayout: [GridItem]
+    @Binding var path: NavigationPath
+
+    private var groupTitle: String {
+        bottle.pinnedPrograms.first?.pin.name ?? bottle.settings.name
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(groupTitle, systemImage: "link")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+
+            LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 14) {
+                ForEach(bottle.pinnedPrograms, id: \.id) { pinnedProgram in
+                    PinView(
+                        bottle: bottle,
+                        program: pinnedProgram.program,
+                        pin: pinnedProgram.pin,
+                        path: $path
+                    )
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.ultraThinMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+        )
+        .onChange(of: bottle.settings.pins.count) {
+            BottleVM.shared.objectWillChange.send()
+        }
+    }
+}
+
+private struct BottleLaunchingBanner: View {
+    @ObservedObject var bottle: Bottle
+    private static let goldAccent = Color(red: 0.83, green: 0.67, blue: 0.34)
+
+    var body: some View {
+        if !bottle.launchingPrograms.isEmpty, let statusText = bottle.launchingStatus {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(statusText)
+                    .font(.callout.weight(.medium))
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Self.goldAccent.opacity(0.45), lineWidth: 1)
+            )
+            .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 }

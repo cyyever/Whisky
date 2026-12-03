@@ -17,6 +17,7 @@
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PinView: View {
     @ObservedObject var bottle: Bottle
@@ -29,6 +30,7 @@ struct PinView: View {
     @State private var name: String = ""
     @State private var pulse = false
     @State private var isHovered = false
+    @State private var isDropTargeted = false
 
     private static let goldAccent = Color(red: 0.83, green: 0.67, blue: 0.34)
 
@@ -91,21 +93,39 @@ struct PinView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(
-                        isLaunching
-                            ? Self.goldAccent.opacity(pulse ? 0.35 : 0.85)
-                            : (isHovered ? Self.goldAccent.opacity(0.5) : Color.primary.opacity(0.08)),
-                        lineWidth: isHovered || isLaunching ? 1.25 : 0.75
+                        isDropTargeted
+                            ? Self.goldAccent
+                            : (isLaunching
+                                ? Self.goldAccent.opacity(pulse ? 0.35 : 0.85)
+                                : (isHovered ? Self.goldAccent.opacity(0.5) : Color.primary.opacity(0.08))),
+                        lineWidth: isDropTargeted ? 2 : (isHovered || isLaunching ? 1.25 : 0.75)
                     )
             )
+            .overlay {
+                if isDropTargeted {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay {
+                            Label("Run with \(name)", systemImage: "arrow.down.doc")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Self.goldAccent)
+                                .padding(.horizontal, 10)
+                        }
+                }
+            }
             .shadow(color: Color.black.opacity(isHovered ? 0.12 : 0.04), radius: isHovered ? 8 : 3, y: isHovered ? 3 : 1)
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
-        .scaleEffect(isHovered ? 1.01 : 1.0)
+        .scaleEffect(isHovered || isDropTargeted ? 1.01 : 1.0)
         .animation(.easeOut(duration: 0.16), value: isHovered)
+        .animation(.easeOut(duration: 0.16), value: isDropTargeted)
         .animation(.whiskyDefault, value: isLaunching)
         .onHover { hovering in
             isHovered = hovering
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleDrop(providers)
         }
         .onChange(of: isLaunching, initial: true) { _, launching in
             if launching {
@@ -120,6 +140,15 @@ struct PinView: View {
         }
         .contextMenu {
             ProgramMenuView(program: program, path: $path)
+
+            Divider()
+
+            Button("Run File with \(name)…", systemImage: "doc.badge.plus") {
+                runCompanionFileFromPanel()
+            }
+            .labelStyle(.titleAndIcon)
+
+            Divider()
 
             Button("button.rename", systemImage: "pencil.line") {
                 showRenameSheet.toggle()
@@ -165,5 +194,54 @@ struct PinView: View {
                 bottle.settings.pins[index].name = name
             }
         }
+    }
+
+    private func runCompanionFileFromPanel() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [
+            UTType.exe,
+            UTType(exportedAs: "com.microsoft.msi-installer"),
+        ]
+        panel.directoryURL = bottle.url.appending(path: "drive_c")
+        panel.begin { result in
+            guard result == .OK, let url = panel.urls.first else { return }
+            launchCompanion(url)
+        }
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) })
+        else { return false }
+
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            guard let data = item as? Data,
+                let url = URL(dataRepresentation: data, relativeTo: nil)
+            else { return }
+            let ext = url.pathExtension.lowercased()
+            guard ext == "exe" || ext == "msi" || ext == "bat" else { return }
+            Task { @MainActor in
+                launchCompanion(url)
+            }
+        }
+        return true
+    }
+
+    private func launchCompanion(_ url: URL) {
+        let companion = Program(url: url, bottle: bottle)
+        if shouldAutoPinCompanion(url) && !companion.pinned {
+            companion.pinned = true
+            BottleVM.shared.objectWillChange.send()
+        }
+        companion.run()
+    }
+
+    private func shouldAutoPinCompanion(_ url: URL) -> Bool {
+        guard url.pathExtension.lowercased() == "exe" else { return false }
+        let lower = url.deletingPathExtension().lastPathComponent.lowercased()
+        let transientTokens = ["setup", "install", "patch", "update", "unins"]
+        return !transientTokens.contains { lower.contains($0) }
     }
 }

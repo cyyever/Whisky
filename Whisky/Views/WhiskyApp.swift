@@ -27,7 +27,7 @@ struct WhiskyApp: App {
     var body: some Scene {
         WindowGroup("Flagon") {
             ContentView(showSetup: $showSetup)
-                .frame(minWidth: 720, minHeight: 460)
+                .frame(minWidth: 480, minHeight: 340)
                 .environmentObject(BottleVM.shared)
                 .onAppear {
                     NSWindow.allowsAutomaticWindowTabbing = false
@@ -37,7 +37,7 @@ struct WhiskyApp: App {
                     }
                 }
         }
-        .defaultSize(width: 880, height: 580)
+        .defaultSize(width: 680, height: 460)
         // Don't ask me how this works, it just does
         .handlesExternalEvents(matching: ["{same path of URL?}"])
         .commands {
@@ -46,36 +46,13 @@ struct WhiskyApp: App {
                     Self.showAboutPanel()
                 }
             }
-            CommandGroup(replacing: .newItem) {
-                Button("button.createBottle") {
-                    NotificationCenter.default.post(name: .flagonCreateBottle, object: nil)
-                }
-                .keyboardShortcut("N", modifiers: [.command])
-            }
-            CommandGroup(after: .newItem) {
-                Button("open.bottle") {
-                    let panel = NSOpenPanel()
-                    panel.canChooseFiles = false
-                    panel.canChooseDirectories = true
-                    panel.allowsMultipleSelection = false
-                    panel.canCreateDirectories = false
-                    panel.begin { result in
-                        if result == .OK {
-                            if let url = panel.urls.first {
-                                BottleVM.shared.bottlesList.paths.append(url)
-                                BottleVM.shared.loadBottles()
-                            }
-                        }
-                    }
-                }
-                .keyboardShortcut("I", modifiers: [.command])
-            }
+            CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .importExport) {
                 Button("open.logs") {
                     Self.openLogsFolder()
                 }
                 .keyboardShortcut("L", modifiers: [.command])
-                Button("kill.bottles") {
+                Button("Stop All Apps") {
                     Self.killBottles()
                 }
                 .keyboardShortcut("K", modifiers: [.command, .shift])
@@ -174,8 +151,4 @@ struct WhiskyApp: App {
             }
         }
     }
-}
-
-extension Notification.Name {
-    static let flagonCreateBottle = Notification.Name("dev.cyyever.Flagon.createBottle")
 }
