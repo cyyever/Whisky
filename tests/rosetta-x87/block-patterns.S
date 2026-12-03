@@ -89,6 +89,30 @@ _test_reverb_step@16:
  addl $16, %esp
  ret $16
 
+/* Counted x87 gain-accumulate loop:
+ * void __cdecl test_mix_loop(float *dst, const float *src, uint32_t n, float gain)
+ * Tests internal JCC/back-edge loop with live x87 stack value across iterations. */
+.globl _test_mix_loop
+_test_mix_loop:
+ movl 12(%esp), %edx   /* n */
+ testl %edx, %edx
+ jbe .Lmix_done
+ flds 16(%esp)         /* st(0) = gain */
+ movl 4(%esp), %eax    /* dst */
+ movl 8(%esp), %ecx    /* src */
+.Lmix_top:
+ flds (%ecx)
+ fmul %st(1), %st
+ fadds (%eax)
+ fstps (%eax)
+ addl $4, %ecx
+ addl $4, %eax
+ subl $1, %edx
+ jne .Lmix_top
+ fstp %st(0)
+.Lmix_done:
+ ret
+
 .section .rdata,"dr"
 .align 8
 gain_const:

@@ -1,5 +1,6 @@
-// Standalone C++26 straight-line i386 + x87-to-SSE2 translator with recursive
-// direct-call inlining, store-to-load peephole elimination, and C ABI export.
+// Standalone C++26 i386 + x87-to-SSE2 translator with internal CFG / bounded
+// loop support, recursive straight-line direct-call inlining, store-to-load
+// peephole elimination, and C ABI export (x87jit_build_block).
 // Built with -std=c++26 -fno-exceptions -fno-rtti for zero C++ runtime
 // dependency when linked into pure C callers or Wine DLLs.
 #include "x87-jit.h"
@@ -20,6 +21,7 @@ constexpr unsigned kMaxCallDepth = 4;
 constexpr unsigned kMaxInsnsPerFn = 512;
 constexpr unsigned kMaxTotalInsns = 2048;
 constexpr size_t kMaxFnBytes = 2048;
+constexpr unsigned kMaxCfgBranches = 256;
 
 // Stack frame below EBP:
 //   [ebp - 128 .. ebp - 1]   SAVE_XMM (xmm0..xmm7, 128 bytes)
@@ -42,11 +44,11 @@ constexpr int32_t kOffScratch64 = -184;
 constexpr int32_t kOffSpill64 = -192;
 constexpr int32_t kOffOne64 = -200;
 
-// Compile-time lookup table for straight-line 32-bit GPR ALU/MOV/LEA opcodes.
+// Compile-time lookup table for 32-bit GPR ALU/MOV/LEA/CMP/TEST opcodes.
 constexpr auto kPassthroughGprOpcodes = []() consteval {
   std::array<bool, 256> t{};
   for (uint8_t op : {0x01, 0x03, 0x09, 0x0b, 0x21, 0x23, 0x29, 0x2b, 0x31,
-                     0x33, 0x89, 0x8b, 0x8d}) {
+                     0x33, 0x39, 0x3b, 0x85, 0x89, 0x8b, 0x8d}) {
     t[op] = true;
   }
   return t;
@@ -56,8 +58,8 @@ constexpr auto kPassthroughGprOpcodes = []() consteval {
 constexpr std::array<uint8_t, 8> kSseArithOpcode = {
     0x58, // /0 addsd
     0x59, // /1 mulsd
-    0x00, // /2 (fcom - unsupported)
-    0x00, // /3 (fcomp - unsupported)
+    0x00, // /2 (fcom)
+    0x00, // /3 (fcomp)
     0x5c, // /4 subsd
     0x5c, // /5 subsd (reverse)
     0x5e, // /6 divsd
@@ -163,6 +165,64 @@ decode_modrm(std::span<const uint8_t> bytes) noexcept {
   }
   return ParsedModRM{m, pos};
 }
+
+[[nodiscard]] constexpr uint32_t read_u32_le(std::span<const uint8_t> bytes,
+                                             size_t off) noexcept {
+  uint32_t v = 0;
+  for (unsigned i = 0; i < 4; ++i)
+    v |= static_cast<uint32_t>(bytes[off + i]) << (8u * i);
+  return v;
+}
+
+struct AbstractState {
+  int32_t esp_delta = 0;
+  std::array<unsigned, 8> x87_map{};
+  uint8_t x87_depth = 0;
+  bool valid = false;
+
+  [[nodiscard]] constexpr bool matches(const AbstractState &o) const noexcept {
+    if (esp_delta != o.esp_delta || x87_depth != o.x87_depth)
+      return false;
+    for (unsigned i = 0; i < x87_depth; ++i)
+      if (x87_map[i] != o.x87_map[i])
+        return false;
+    return true;
+  }
+};
+
+enum class InsnKind : uint8_t {
+  Nop,
+  Ret,
+  CallRel32,
+  Jmp,
+  Jcc,
+  PushReg,
+  PopReg,
+  MovRegImm32,
+  MovMemImm8,
+  MovMemImm32,
+  Grp81_83,
+  ShiftC1,
+  GprModRM,
+  X87,
+};
+
+struct DecodedInsn {
+  uint16_t guest_off = 0;
+  uint8_t len = 0;
+  InsnKind kind = InsnKind::Nop;
+  uint8_t op = 0;
+  uint8_t cc = 0;
+  ModRM m{};
+  int32_t imm = 0;
+  uint32_t target = 0; // guest offset for Jmp/Jcc, or VA for CallRel32
+};
+
+struct BranchFixup {
+  size_t patch_pos = 0;
+  uint16_t target_guest_off = 0;
+  bool to_epilogue = false;
+};
 
 class BlockEmitter {
 public:
@@ -357,68 +417,440 @@ public:
     return reg;
   }
 
-  std::expected<uint16_t, x87jit_result>
-  translate_fn(x87jit_read_fn reader, void *ctx, uint32_t fn_addr,
-               unsigned call_depth) noexcept {
-    if (call_depth > kMaxCallDepth)
-      return std::unexpected(X87JIT_UNSUPPORTED);
-
-    std::array<uint8_t, kMaxFnBytes> buf{};
+  static size_t read_fn_bytes(x87jit_read_fn reader, void *ctx,
+                              uint32_t fn_addr,
+                              std::span<uint8_t> dst) noexcept {
     size_t avail = 0;
-    size_t chunk = buf.size();
-    while (avail < buf.size() && chunk >= 1) {
+    size_t chunk = dst.size();
+    while (avail < dst.size() && chunk >= 1) {
       if (reader(ctx, fn_addr + static_cast<uint32_t>(avail),
-                 buf.data() + avail, chunk)) {
+                 dst.data() + avail, chunk)) {
         avail += chunk;
-        chunk = buf.size() - avail;
+        chunk = dst.size() - avail;
       } else {
         chunk /= 2;
       }
     }
+    return avail;
+  }
+
+  // Decode a single instruction at `at` within `bytes`.
+  static std::expected<DecodedInsn, x87jit_result>
+  decode_one(std::span<const uint8_t> bytes, size_t at,
+             uint32_t fn_addr) noexcept {
+    if (at >= bytes.size())
+      return std::unexpected(X87JIT_UNSUPPORTED);
+    DecodedInsn ins{};
+    ins.guest_off = static_cast<uint16_t>(at);
+    size_t pos = at;
+    const uint8_t op = bytes[pos++];
+    ins.op = op;
+
+    if (op == 0x90) {
+      ins.kind = InsnKind::Nop;
+      ins.len = 1;
+      return ins;
+    }
+    if (op == 0xc3) {
+      ins.kind = InsnKind::Ret;
+      ins.imm = 0;
+      ins.len = 1;
+      return ins;
+    }
+    if (op == 0xc2) {
+      if (bytes.size() - pos < 2)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::Ret;
+      ins.imm = static_cast<uint16_t>(bytes[pos] |
+                                      (uint16_t{bytes[pos + 1]} << 8));
+      ins.len = 3;
+      return ins;
+    }
+    if (op == 0xe8) {
+      if (bytes.size() - pos < 4)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      const uint32_t rel = read_u32_le(bytes, pos);
+      pos += 4;
+      ins.kind = InsnKind::CallRel32;
+      ins.target = fn_addr + static_cast<uint32_t>(pos) + rel;
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    if (op == 0xeb) {
+      if (pos >= bytes.size())
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      const int32_t rel = static_cast<int8_t>(bytes[pos++]);
+      const int32_t tgt = static_cast<int32_t>(pos) + rel;
+      if (tgt < 0 || static_cast<size_t>(tgt) >= bytes.size())
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::Jmp;
+      ins.target = static_cast<uint32_t>(tgt);
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    if (op == 0xe9) {
+      if (bytes.size() - pos < 4)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      const int32_t rel = std::bit_cast<int32_t>(read_u32_le(bytes, pos));
+      pos += 4;
+      const int64_t tgt = static_cast<int64_t>(pos) + rel;
+      if (tgt < 0 || static_cast<uint64_t>(tgt) >= bytes.size())
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::Jmp;
+      ins.target = static_cast<uint32_t>(tgt);
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    if (op >= 0x70 && op <= 0x7f) {
+      if (pos >= bytes.size())
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      const int32_t rel = static_cast<int8_t>(bytes[pos++]);
+      const int32_t tgt = static_cast<int32_t>(pos) + rel;
+      if (tgt < 0 || static_cast<size_t>(tgt) >= bytes.size())
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::Jcc;
+      ins.cc = op & 0xfu;
+      ins.target = static_cast<uint32_t>(tgt);
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    if (op == 0x0f && pos < bytes.size() && bytes[pos] >= 0x80 &&
+        bytes[pos] <= 0x8f) {
+      const uint8_t cc = bytes[pos++] & 0xfu;
+      if (bytes.size() - pos < 4)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      const int32_t rel = std::bit_cast<int32_t>(read_u32_le(bytes, pos));
+      pos += 4;
+      const int64_t tgt = static_cast<int64_t>(pos) + rel;
+      if (tgt < 0 || static_cast<uint64_t>(tgt) >= bytes.size())
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::Jcc;
+      ins.cc = cc;
+      ins.target = static_cast<uint32_t>(tgt);
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    if (op >= 0x50 && op <= 0x57) {
+      const unsigned r = op - 0x50u;
+      if (r == 4 || r == 5)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::PushReg;
+      ins.len = 1;
+      return ins;
+    }
+    if (op >= 0x58 && op <= 0x5f) {
+      const unsigned r = op - 0x58u;
+      if (r == 4 || r == 5)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::PopReg;
+      ins.len = 1;
+      return ins;
+    }
+    if (op >= 0xb8 && op <= 0xbf) {
+      const unsigned r = op - 0xb8u;
+      if (r == 4 || r == 5 || bytes.size() - pos < 4)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::MovRegImm32;
+      ins.imm = std::bit_cast<int32_t>(read_u32_le(bytes, pos));
+      pos += 4;
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    if (op == 0xc6 || op == 0xc7) {
+      auto parsed = decode_modrm(bytes.subspan(pos));
+      if (!parsed || parsed->m.reg != 0 || parsed->m.mod == 3)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.m = parsed->m;
+      pos += parsed->len;
+      if (op == 0xc6) {
+        if (pos >= bytes.size())
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        ins.kind = InsnKind::MovMemImm8;
+        ins.imm = static_cast<int8_t>(bytes[pos++]);
+      } else {
+        if (bytes.size() - pos < 4)
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        ins.kind = InsnKind::MovMemImm32;
+        ins.imm = std::bit_cast<int32_t>(read_u32_le(bytes, pos));
+        pos += 4;
+      }
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    if (op == 0x83 || op == 0x81) {
+      auto parsed = decode_modrm(bytes.subspan(pos));
+      if (!parsed)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.m = parsed->m;
+      pos += parsed->len;
+      // Support add(/0), and(/4), sub(/5), cmp(/7)
+      if (ins.m.reg != 0 && ins.m.reg != 4 && ins.m.reg != 5 &&
+          ins.m.reg != 7)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      if (op == 0x83) {
+        if (pos >= bytes.size())
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        ins.imm = static_cast<int8_t>(bytes[pos++]);
+      } else {
+        if (bytes.size() - pos < 4)
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        ins.imm = std::bit_cast<int32_t>(read_u32_le(bytes, pos));
+        pos += 4;
+      }
+      if (ins.m.mod == 3 && ins.m.rm == 5)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      if (ins.m.mod == 3 && ins.m.rm == 4 && ins.m.reg != 0 && ins.m.reg != 5)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::Grp81_83;
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    if (op == 0xc1) {
+      auto parsed = decode_modrm(bytes.subspan(pos));
+      if (!parsed)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.m = parsed->m;
+      pos += parsed->len;
+      // shl(/4), shr(/5), sar(/7)
+      if ((ins.m.reg != 4 && ins.m.reg != 5 && ins.m.reg != 7) ||
+          pos >= bytes.size())
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      if (ins.m.mod == 3 && (ins.m.rm == 4 || ins.m.rm == 5))
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.imm = bytes[pos++];
+      ins.kind = InsnKind::ShiftC1;
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    if (kPassthroughGprOpcodes[op]) {
+      auto parsed = decode_modrm(bytes.subspan(pos));
+      if (!parsed)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.m = parsed->m;
+      pos += parsed->len;
+      if (op == 0x8d && ins.m.mod == 3)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      if (ins.m.reg == 4 || ins.m.reg == 5)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      if (ins.m.mod == 3 && (ins.m.rm == 4 || ins.m.rm == 5))
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.kind = InsnKind::GprModRM;
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    if (op == 0xd8 || op == 0xd9 || op == 0xdc || op == 0xdd || op == 0xde) {
+      auto parsed = decode_modrm(bytes.subspan(pos));
+      if (!parsed)
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      ins.m = parsed->m;
+      pos += parsed->len;
+      ins.kind = InsnKind::X87;
+      ins.len = static_cast<uint8_t>(pos - at);
+      return ins;
+    }
+    return std::unexpected(X87JIT_UNSUPPORTED);
+  }
+
+  // Emit one x87 instruction using current x87_map/x87_depth. Returns false if
+  // unsupported or stack underflow/overflow.
+  bool emit_x87(const DecodedInsn &ins, unsigned call_depth, int32_t esp_delta,
+                const DecodedInsn *next_ins, bool next_is_branch_target,
+                bool &consumed_next) noexcept {
+    consumed_next = false;
+    const uint8_t op = ins.op;
+    ModRM m = ins.m;
+
+    if (m.mod < 3) {
+      if (!m.adjust_esp(call_depth, esp_delta))
+        return false;
+      if ((op == 0xd9 || op == 0xdd) &&
+          (m.reg == 0 || m.reg == 2 || m.reg == 3)) {
+        const bool is64 = (op == 0xdd);
+        if (m.reg == 0) {
+          if (x87_depth >= 8)
+            return false;
+          const unsigned dst = x87_push();
+          if (is64)
+            emit_sse_sd_mem(0x10, dst, m);
+          else
+            emit_cvtss2sd_mem(dst, m);
+        } else {
+          if (x87_depth == 0)
+            return false;
+          const unsigned src = x87_map[0];
+          if (is64) {
+            emit_sse_sd_mem(0x11, src, m);
+            if (m.reg == 3)
+              x87_pop();
+          } else {
+            // Store-to-load peephole: FSTP m32 immediately followed by FLD m32
+            // of the same memory operand (when next instruction is not a branch
+            // target). Keeps exact binary32 rounding + store, forwards in reg.
+            if (m.reg == 3 && next_ins && !next_is_branch_target &&
+                next_ins->kind == InsnKind::X87 && next_ins->op == 0xd9 &&
+                next_ins->m.mod < 3 && next_ins->m.reg == 0) {
+              ModRM nm = next_ins->m;
+              if (nm.adjust_esp(call_depth, esp_delta) && nm.same_mem(m)) {
+                const auto scratch = acquire_scratch(src);
+                emit_cvtsd2ss_rr(scratch.reg, src);
+                emit_movss_store(scratch.reg, m);
+                emit_cvtss2sd_rr(src, scratch.reg);
+                consumed_next = true;
+                return true;
+              }
+            }
+            const auto scratch = acquire_scratch(src);
+            emit_cvtsd2ss_rr(scratch.reg, src);
+            emit_movss_store(scratch.reg, m);
+            if (m.reg == 3)
+              x87_pop();
+          }
+        }
+        return true;
+      }
+      if ((op == 0xd8 || op == 0xdc) && kSseArithOpcode[m.reg] != 0) {
+        if (x87_depth == 0)
+          return false;
+        const bool is64 = (op == 0xdc);
+        const bool reverse = (m.reg == 5 || m.reg == 7);
+        const uint8_t sse_op = kSseArithOpcode[m.reg];
+        const unsigned dst = x87_map[0];
+        if (!reverse && is64) {
+          emit_sse_sd_mem(sse_op, dst, m);
+        } else {
+          const auto scratch = acquire_scratch(dst);
+          if (is64)
+            emit_sse_sd_mem(0x10, scratch.reg, m);
+          else
+            emit_cvtss2sd_mem(scratch.reg, m);
+          if (reverse) {
+            emit_sse_sd_rr(sse_op, scratch.reg, dst);
+            emit_sse_sd_rr(0x10, dst, scratch.reg);
+          } else {
+            emit_sse_sd_rr(sse_op, dst, scratch.reg);
+          }
+        }
+        return true;
+      }
+      return false;
+    }
+
+    // Register-form x87
+    const unsigned idx = m.rm;
+    if (op == 0xd9 && m.reg == 0) { // FLD ST(i)
+      if (idx >= x87_depth || x87_depth >= 8)
+        return false;
+      const unsigned src = x87_map[idx];
+      const unsigned dst = x87_push();
+      emit_sse_sd_rr(0x10, dst, src);
+      return true;
+    }
+    if (op == 0xd9 && m.reg == 1) { // FXCH ST(i)
+      if (idx >= x87_depth)
+        return false;
+      std::swap(x87_map[0], x87_map[idx]);
+      return true;
+    }
+    if (op == 0xd9 && m.reg == 4 && idx == 0) { // FCHS
+      if (x87_depth == 0)
+        return false;
+      uses_signmask = true;
+      const unsigned dst = x87_map[0];
+      const auto scratch = acquire_scratch(dst);
+      emit_sse_sd_ebp(0x10, scratch.reg, kOffSignMask64);
+      emit_xorpd_rr(dst, scratch.reg);
+      return true;
+    }
+    if (op == 0xd9 && m.reg == 5 && idx == 6) { // FLDZ
+      if (x87_depth >= 8)
+        return false;
+      const unsigned dst = x87_push();
+      emit_xorpd_rr(dst, dst);
+      return true;
+    }
+    if (op == 0xd9 && m.reg == 5 && idx == 0) { // FLD1
+      if (x87_depth >= 8)
+        return false;
+      uses_one64 = true;
+      const unsigned dst = x87_push();
+      emit_sse_sd_ebp(0x10, dst, kOffOne64);
+      return true;
+    }
+    if (op == 0xdd && m.reg == 3) { // FSTP ST(i)
+      if (idx >= x87_depth)
+        return false;
+      if (idx != 0)
+        emit_sse_sd_rr(0x10, x87_map[idx], x87_map[0]);
+      x87_pop();
+      return true;
+    }
+    if ((op == 0xd8 || op == 0xdc || op == 0xde) &&
+        kSseArithOpcode[m.reg] != 0) {
+      if (idx >= x87_depth)
+        return false;
+      const bool pop = (op == 0xde);
+      const bool dst_is_sti = (op == 0xdc || op == 0xde);
+      if (pop && idx == 0)
+        return false;
+      const unsigned dst = x87_map[dst_is_sti ? idx : 0];
+      const unsigned src = x87_map[dst_is_sti ? 0 : idx];
+      const bool reverse = dst_is_sti ? (m.reg == 4 || m.reg == 6)
+                                      : (m.reg == 5 || m.reg == 7);
+      const uint8_t sse_op = kSseArithOpcode[m.reg];
+      if (!reverse) {
+        emit_sse_sd_rr(sse_op, dst, src);
+      } else {
+        const auto scratch = acquire_scratch(dst);
+        emit_sse_sd_rr(0x10, scratch.reg, src);
+        emit_sse_sd_rr(sse_op, scratch.reg, dst);
+        emit_sse_sd_rr(0x10, dst, scratch.reg);
+      }
+      if (pop)
+        x87_pop();
+      return true;
+    }
+    return false;
+  }
+
+  // Straight-line callee inlining (call_depth >= 1).
+  std::expected<uint16_t, x87jit_result>
+  inline_straight_callee(x87jit_read_fn reader, void *ctx, uint32_t fn_addr,
+                         unsigned call_depth) noexcept {
+    if (call_depth > kMaxCallDepth)
+      return std::unexpected(X87JIT_UNSUPPORTED);
+    std::array<uint8_t, kMaxFnBytes> buf{};
+    const size_t avail = read_fn_bytes(reader, ctx, fn_addr, buf);
     if (avail == 0)
       return std::unexpected(X87JIT_UNSUPPORTED);
-
     const std::span<const uint8_t> bytes{buf.data(), avail};
+
     int32_t esp_delta = 0;
     unsigned fn_insns = 0;
-
     for (size_t at = 0; at < bytes.size();) {
       if (failed || ++fn_insns > kMaxInsnsPerFn ||
           ++total_insns > kMaxTotalInsns)
         return std::unexpected(X87JIT_UNSUPPORTED);
+      auto d = decode_one(bytes, at, fn_addr);
+      if (!d)
+        return std::unexpected(d.error());
+      at += d->len;
 
-      const uint8_t op = bytes[at++];
-
-      // Return
-      if (op == 0xc3) {
+      if (d->kind == InsnKind::Ret) {
         if (esp_delta != 0)
           return std::unexpected(X87JIT_UNSUPPORTED);
-        return uint16_t{0};
+        return static_cast<uint16_t>(d->imm);
       }
-      if (op == 0xc2) {
-        if (bytes.size() - at < 2 || esp_delta != 0)
-          return std::unexpected(X87JIT_UNSUPPORTED);
-        const uint16_t imm =
-            static_cast<uint16_t>(bytes[at] | (uint16_t{bytes[at + 1]} << 8));
-        return imm;
-      }
+      if (d->kind == InsnKind::Jmp || d->kind == InsnKind::Jcc)
+        return std::unexpected(X87JIT_UNSUPPORTED);
 
-      // Direct CALL rel32: recursively inline callee
-      if (op == 0xe8) {
-        if (bytes.size() - at < 4)
-          return std::unexpected(X87JIT_UNSUPPORTED);
-        uint32_t raw = 0;
-        for (unsigned i = 0; i < 4; ++i)
-          raw |= static_cast<uint32_t>(bytes[at++]) << (8u * i);
-        const uint32_t target = fn_addr + static_cast<uint32_t>(at) + raw;
-
+      if (d->kind == InsnKind::CallRel32) {
         emit8(0x83);
         emit8(0xec);
-        emit8(0x04); // sub esp, 4 (placeholder return-address slot)
-        const auto callee_ret = translate_fn(reader, ctx, target, call_depth + 1);
-        if (!callee_ret)
-          return callee_ret;
-        const uint32_t pop_bytes = 4u + *callee_ret;
+        emit8(0x04);
+        auto cret = inline_straight_callee(reader, ctx, d->target, call_depth + 1);
+        if (!cret)
+          return cret;
+        const uint32_t pop_bytes = 4u + *cret;
         if (pop_bytes <= 127) {
           emit8(0x83);
           emit8(0xc4);
@@ -428,268 +860,488 @@ public:
           emit8(0xc4);
           emit32(pop_bytes);
         }
-        esp_delta += static_cast<int32_t>(*callee_ret);
+        esp_delta += static_cast<int32_t>(*cret);
         if (esp_delta > 0)
           return std::unexpected(X87JIT_UNSUPPORTED);
         continue;
       }
 
-      // push r32 / pop r32
-      if (op >= 0x50 && op <= 0x57) {
-        const unsigned r = op - 0x50u;
-        if (r == 4 || r == 5)
+      if (d->kind == InsnKind::X87) {
+        DecodedInsn next_ins{};
+        bool has_next = false;
+        if (at < bytes.size()) {
+          if (auto nd = decode_one(bytes, at, fn_addr); nd) {
+            next_ins = *nd;
+            has_next = true;
+          }
+        }
+        bool consumed_next = false;
+        if (!emit_x87(*d, call_depth, esp_delta, has_next ? &next_ins : nullptr,
+                      false, consumed_next))
           return std::unexpected(X87JIT_UNSUPPORTED);
-        esp_delta -= 4;
-        emit8(op);
+        if (consumed_next)
+          at += next_ins.len;
         continue;
       }
-      if (op >= 0x58 && op <= 0x5f) {
-        const unsigned r = op - 0x58u;
-        if (r == 4 || r == 5)
-          return std::unexpected(X87JIT_UNSUPPORTED);
-        esp_delta += 4;
+
+      if (!emit_non_x87(*d, call_depth, esp_delta))
+        return std::unexpected(X87JIT_UNSUPPORTED);
+    }
+    return std::unexpected(X87JIT_UNSUPPORTED);
+  }
+
+  // Emit a non-branch, non-call, non-x87 integer instruction.
+  bool emit_non_x87(const DecodedInsn &ins, unsigned call_depth,
+                    int32_t &esp_delta) noexcept {
+    ModRM m = ins.m;
+    switch (ins.kind) {
+    case InsnKind::Nop:
+      return true;
+    case InsnKind::PushReg:
+      esp_delta -= 4;
+      emit8(ins.op);
+      return true;
+    case InsnKind::PopReg:
+      esp_delta += 4;
+      if (esp_delta > 0)
+        return false;
+      emit8(ins.op);
+      return true;
+    case InsnKind::MovRegImm32:
+      emit8(ins.op);
+      emit32(static_cast<uint32_t>(ins.imm));
+      return true;
+    case InsnKind::MovMemImm8:
+      if (!m.adjust_esp(call_depth, esp_delta))
+        return false;
+      emit8(ins.op);
+      emit_modrm(m.reg, m);
+      emit8(static_cast<uint8_t>(static_cast<int8_t>(ins.imm)));
+      return true;
+    case InsnKind::MovMemImm32:
+      if (!m.adjust_esp(call_depth, esp_delta))
+        return false;
+      emit8(ins.op);
+      emit_modrm(m.reg, m);
+      emit32(static_cast<uint32_t>(ins.imm));
+      return true;
+    case InsnKind::Grp81_83:
+      if (m.mod == 3 && m.rm == 4) {
+        esp_delta += (m.reg == 0) ? ins.imm : -ins.imm;
         if (esp_delta > 0)
-          return std::unexpected(X87JIT_UNSUPPORTED);
-        emit8(op);
-        continue;
+          return false;
+      } else if (!m.adjust_esp(call_depth, esp_delta)) {
+        return false;
       }
+      emit8(ins.op);
+      emit_modrm(m.reg, m);
+      if (ins.op == 0x83)
+        emit8(static_cast<uint8_t>(static_cast<int8_t>(ins.imm)));
+      else
+        emit32(static_cast<uint32_t>(ins.imm));
+      return true;
+    case InsnKind::ShiftC1:
+      if (!m.adjust_esp(call_depth, esp_delta))
+        return false;
+      emit8(ins.op);
+      emit_modrm(m.reg, m);
+      emit8(static_cast<uint8_t>(ins.imm));
+      return true;
+    case InsnKind::GprModRM:
+      if (!m.adjust_esp(call_depth, esp_delta))
+        return false;
+      emit8(ins.op);
+      emit_modrm(m.reg, m);
+      return true;
+    default:
+      return false;
+    }
+  }
 
-      // add/sub r/m32, imm8 / imm32
-      if (op == 0x83 || op == 0x81) {
-        auto parsed = decode_modrm(bytes.subspan(at));
-        if (!parsed)
-          return std::unexpected(parsed.error());
-        auto [m, mlen] = *parsed;
-        at += mlen;
-        if (m.reg != 0 && m.reg != 5)
-          return std::unexpected(X87JIT_UNSUPPORTED);
+  // Advance abstract state across one decoded instruction (used in CFG Pass 1).
+  static bool step_abstract_x87(const DecodedInsn &ins,
+                                AbstractState &st) noexcept {
+    const uint8_t op = ins.op;
+    const ModRM &m = ins.m;
+    auto push_slot = [&]() -> bool {
+      if (st.x87_depth >= 8)
+        return false;
+      unsigned used = 0;
+      for (unsigned i = 0; i < st.x87_depth; ++i)
+        used |= 1u << st.x87_map[i];
+      unsigned reg = 0;
+      while (reg < 8 && (used & (1u << reg)))
+        ++reg;
+      for (unsigned i = st.x87_depth; i > 0; --i)
+        st.x87_map[i] = st.x87_map[i - 1];
+      st.x87_map[0] = reg;
+      ++st.x87_depth;
+      return true;
+    };
+    auto pop_slot = [&]() -> bool {
+      if (st.x87_depth == 0)
+        return false;
+      --st.x87_depth;
+      for (unsigned i = 0; i < st.x87_depth; ++i)
+        st.x87_map[i] = st.x87_map[i + 1];
+      return true;
+    };
 
-        int32_t imm = 0;
-        if (op == 0x83) {
-          if (at >= bytes.size())
-            return std::unexpected(X87JIT_UNSUPPORTED);
-          imm = static_cast<int8_t>(bytes[at++]);
-        } else {
-          if (bytes.size() - at < 4)
-            return std::unexpected(X87JIT_UNSUPPORTED);
-          uint32_t raw = 0;
-          for (unsigned i = 0; i < 4; ++i)
-            raw |= static_cast<uint32_t>(bytes[at++]) << (8u * i);
-          imm = std::bit_cast<int32_t>(raw);
+    if (m.mod < 3) {
+      if ((op == 0xd9 || op == 0xdd) &&
+          (m.reg == 0 || m.reg == 2 || m.reg == 3)) {
+        if (m.reg == 0)
+          return push_slot();
+        if (st.x87_depth == 0)
+          return false;
+        return m.reg == 3 ? pop_slot() : true;
+      }
+      if ((op == 0xd8 || op == 0xdc) && kSseArithOpcode[m.reg] != 0)
+        return st.x87_depth > 0;
+      return false;
+    }
+
+    const unsigned idx = m.rm;
+    if (op == 0xd9 && m.reg == 0)
+      return idx < st.x87_depth && push_slot();
+    if (op == 0xd9 && m.reg == 1) {
+      if (idx >= st.x87_depth)
+        return false;
+      std::swap(st.x87_map[0], st.x87_map[idx]);
+      return true;
+    }
+    if (op == 0xd9 && m.reg == 4 && idx == 0)
+      return st.x87_depth > 0;
+    if (op == 0xd9 && m.reg == 5 && (idx == 0 || idx == 6))
+      return push_slot();
+    if (op == 0xdd && m.reg == 3)
+      return idx < st.x87_depth && pop_slot();
+    if ((op == 0xd8 || op == 0xdc || op == 0xde) &&
+        kSseArithOpcode[m.reg] != 0) {
+      if (idx >= st.x87_depth)
+        return false;
+      if (op == 0xde)
+        return idx != 0 && pop_slot();
+      return true;
+    }
+    return false;
+  }
+
+  // Top-level CFG-aware translator (call_depth == 0): supports internal
+  // branches & bounded loops with static x87-stack/ESP-delta verification plus
+  // recursive straight-line direct-call inlining.
+  std::expected<uint16_t, x87jit_result>
+  translate_top_cfg(x87jit_read_fn reader, void *ctx,
+                    uint32_t fn_addr) noexcept {
+    std::array<uint8_t, kMaxFnBytes> buf{};
+    const size_t avail = read_fn_bytes(reader, ctx, fn_addr, buf);
+    if (avail == 0)
+      return std::unexpected(X87JIT_UNSUPPORTED);
+    const std::span<const uint8_t> bytes{buf.data(), avail};
+
+    // Pass 1: Worklist CFG discovery + abstract state verification.
+    struct CfgWork {
+      std::array<int16_t, kMaxFnBytes> off_to_idx{};
+      std::array<bool, kMaxFnBytes> is_target{};
+      std::array<DecodedInsn, kMaxInsnsPerFn> insns{};
+      std::array<AbstractState, kMaxInsnsPerFn> in_state{};
+      std::array<uint16_t, kMaxInsnsPerFn> queue{};
+      std::array<size_t, kMaxInsnsPerFn> emit_pos{};
+      std::array<BranchFixup, kMaxCfgBranches> fixups{};
+      unsigned insn_count = 0;
+      unsigned fixup_count = 0;
+    };
+    auto *cfg = static_cast<CfgWork *>(std::calloc(1, sizeof(CfgWork)));
+    if (!cfg)
+      return std::unexpected(X87JIT_NO_MEMORY);
+    cfg->off_to_idx.fill(-1);
+
+    unsigned qhead = 0, qtail = 0;
+    auto enqueue = [&](uint16_t off, const AbstractState &st,
+                       bool mark_target) -> bool {
+      if (off >= avail)
+        return false;
+      if (mark_target)
+        cfg->is_target[off] = true;
+      int16_t idx = cfg->off_to_idx[off];
+      if (idx < 0) {
+        if (cfg->insn_count >= kMaxInsnsPerFn)
+          return false;
+        auto d = decode_one(bytes, off, fn_addr);
+        if (!d)
+          return false;
+        idx = static_cast<int16_t>(cfg->insn_count++);
+        cfg->off_to_idx[off] = idx;
+        cfg->insns[static_cast<unsigned>(idx)] = *d;
+        cfg->in_state[static_cast<unsigned>(idx)] = st;
+        cfg->in_state[static_cast<unsigned>(idx)].valid = true;
+        cfg->queue[qtail++] = static_cast<uint16_t>(idx);
+        return true;
+      }
+      return cfg->in_state[static_cast<unsigned>(idx)].matches(st);
+    };
+
+    AbstractState entry_st{};
+    entry_st.valid = true;
+    if (!enqueue(0, entry_st, false)) {
+      std::free(cfg);
+      return std::unexpected(X87JIT_UNSUPPORTED);
+    }
+
+    bool has_ret = false;
+    uint16_t ret_imm = 0;
+    uint8_t ret_depth = 0;
+    unsigned ret_reg0 = 0;
+    bool cfg_ok = true;
+
+    while (qhead < qtail && cfg_ok) {
+      const unsigned idx = cfg->queue[qhead++];
+      const DecodedInsn &ins = cfg->insns[idx];
+      AbstractState st = cfg->in_state[idx];
+
+      switch (ins.kind) {
+      case InsnKind::Ret:
+        if (st.esp_delta != 0 || st.x87_depth > 1) {
+          cfg_ok = false;
+        } else if (!has_ret) {
+          has_ret = true;
+          ret_imm = static_cast<uint16_t>(ins.imm);
+          ret_depth = st.x87_depth;
+          ret_reg0 = st.x87_depth ? st.x87_map[0] : 0;
+        } else if (ret_imm != static_cast<uint16_t>(ins.imm) ||
+                   ret_depth != st.x87_depth ||
+                   (ret_depth == 1 && ret_reg0 != st.x87_map[0])) {
+          cfg_ok = false;
         }
-
-        if (m.mod == 3 && m.rm == 4) {
-          esp_delta += (m.reg == 0) ? imm : -imm;
-          if (esp_delta > 0)
-            return std::unexpected(X87JIT_UNSUPPORTED);
+        break;
+      case InsnKind::Jmp:
+        cfg_ok = enqueue(static_cast<uint16_t>(ins.target), st, true);
+        break;
+      case InsnKind::Jcc:
+        cfg_ok = enqueue(static_cast<uint16_t>(ins.target), st, true) &&
+                 enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st,
+                         false);
+        break;
+      case InsnKind::CallRel32: {
+        // Dry-run straight-line callee to determine net esp_delta + x87 effect.
+        BlockEmitter probe{};
+        probe.x87_map = st.x87_map;
+        probe.x87_depth = st.x87_depth;
+        auto cret = probe.inline_straight_callee(reader, ctx, ins.target, 1);
+        if (!cret) {
+          cfg_ok = false;
         } else {
-          if (m.mod == 3 && m.rm == 5)
-            return std::unexpected(X87JIT_UNSUPPORTED);
-          if (!m.adjust_esp(call_depth, esp_delta))
-            return std::unexpected(X87JIT_UNSUPPORTED);
+          st.esp_delta += static_cast<int32_t>(*cret);
+          st.x87_map = probe.x87_map;
+          st.x87_depth = static_cast<uint8_t>(probe.x87_depth);
+          if (st.esp_delta > 0)
+            cfg_ok = false;
+          else
+            cfg_ok = enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st,
+                             false);
         }
-        emit8(op);
-        emit_modrm(m.reg, m);
-        if (op == 0x83)
-          emit8(static_cast<uint8_t>(static_cast<int8_t>(imm)));
+        break;
+      }
+      case InsnKind::PushReg:
+        st.esp_delta -= 4;
+        cfg_ok =
+            enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st, false);
+        break;
+      case InsnKind::PopReg:
+        st.esp_delta += 4;
+        if (st.esp_delta > 0)
+          cfg_ok = false;
         else
-          emit32(static_cast<uint32_t>(imm));
+          cfg_ok = enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st,
+                           false);
+        break;
+      case InsnKind::Grp81_83:
+        if (ins.m.mod == 3 && ins.m.rm == 4) {
+          st.esp_delta += (ins.m.reg == 0) ? ins.imm : -ins.imm;
+          if (st.esp_delta > 0) {
+            cfg_ok = false;
+            break;
+          }
+        }
+        cfg_ok =
+            enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st, false);
+        break;
+      case InsnKind::X87:
+        if (!step_abstract_x87(ins, st))
+          cfg_ok = false;
+        else
+          cfg_ok = enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st,
+                           false);
+        break;
+      default:
+        cfg_ok =
+            enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st, false);
+        break;
+      }
+    }
+
+    if (!cfg_ok || !has_ret) {
+      std::free(cfg);
+      return std::unexpected(X87JIT_UNSUPPORTED);
+    }
+
+    // Build ordered list of reachable guest instructions by guest_off.
+    std::array<uint16_t, kMaxInsnsPerFn> order{};
+    unsigned order_count = 0;
+    for (size_t off = 0; off < avail; ++off) {
+      if (cfg->off_to_idx[off] >= 0)
+        order[order_count++] = static_cast<uint16_t>(cfg->off_to_idx[off]);
+    }
+
+    // Verify no overlapping instructions in the decoded set.
+    for (unsigned k = 0; k + 1 < order_count; ++k) {
+      const DecodedInsn &a = cfg->insns[order[k]];
+      const DecodedInsn &b = cfg->insns[order[k + 1]];
+      if (a.guest_off + a.len > b.guest_off) {
+        std::free(cfg);
+        return std::unexpected(X87JIT_UNSUPPORTED);
+      }
+    }
+
+    // Pass 2: Emit native code in guest-offset order.
+    bool skip_next = false;
+    for (unsigned k = 0; k < order_count; ++k) {
+      const unsigned idx = order[k];
+      cfg->emit_pos[idx] = size;
+      if (skip_next) {
+        skip_next = false;
         continue;
       }
+      const DecodedInsn &ins = cfg->insns[idx];
+      const AbstractState &st = cfg->in_state[idx];
+      x87_map = st.x87_map;
+      x87_depth = st.x87_depth;
+      int32_t esp_delta = st.esp_delta;
 
-      // Straight-line 32-bit GPR MOV / LEA / ALU
-      if (kPassthroughGprOpcodes[op]) {
-        auto parsed = decode_modrm(bytes.subspan(at));
-        if (!parsed)
-          return std::unexpected(parsed.error());
-        auto [m, mlen] = *parsed;
-        at += mlen;
-        if (op == 0x8d && m.mod == 3)
-          return std::unexpected(X87JIT_UNSUPPORTED);
-        if (m.reg == 4 || m.reg == 5)
-          return std::unexpected(X87JIT_UNSUPPORTED);
-        if (m.mod == 3 && (m.rm == 4 || m.rm == 5))
-          return std::unexpected(X87JIT_UNSUPPORTED);
-        if (!m.adjust_esp(call_depth, esp_delta))
-          return std::unexpected(X87JIT_UNSUPPORTED);
-        emit8(op);
-        emit_modrm(m.reg, m);
-        continue;
-      }
-
-      // x87 instructions (D8, D9, DC, DD, DE)
-      if (op == 0xd8 || op == 0xd9 || op == 0xdc || op == 0xdd || op == 0xde) {
-        auto parsed = decode_modrm(bytes.subspan(at));
-        if (!parsed)
-          return std::unexpected(parsed.error());
-        auto [m, mlen] = *parsed;
-        at += mlen;
-
-        if (m.mod < 3) {
-          if (!m.adjust_esp(call_depth, esp_delta))
-            return std::unexpected(X87JIT_UNSUPPORTED);
-
-          // Load / Store m32 (D9) or m64 (DD)
-          if ((op == 0xd9 || op == 0xdd) &&
-              (m.reg == 0 || m.reg == 2 || m.reg == 3)) {
-            const bool is64 = (op == 0xdd);
-            if (m.reg == 0) {
-              if (x87_depth >= 8)
-                return std::unexpected(X87JIT_UNSUPPORTED);
-              const unsigned dst = x87_push();
-              if (is64)
-                emit_sse_sd_mem(0x10, dst, m);
-              else
-                emit_cvtss2sd_mem(dst, m);
-            } else {
-              if (x87_depth == 0)
-                return std::unexpected(X87JIT_UNSUPPORTED);
-              const unsigned src = x87_map[0];
-              if (is64) {
-                emit_sse_sd_mem(0x11, src, m);
-                if (m.reg == 3)
-                  x87_pop();
-              } else {
-                // Peephole: FSTP m32 immediately followed by FLD m32 of the
-                // exact same memory operand (MSVC x87 spill-to-float32 idiom).
-                // Keep exact float32 rounding + store, but forward via register
-                // to avoid store-to-load forwarding stalls.
-                bool fused_reload = false;
-                if (m.reg == 3 && at < bytes.size() && bytes[at] == 0xd9) {
-                  if (auto next = decode_modrm(bytes.subspan(at + 1));
-                      next && next->m.mod < 3 && next->m.reg == 0) {
-                    ModRM nm = next->m;
-                    if (nm.adjust_esp(call_depth, esp_delta) &&
-                        nm.same_mem(m)) {
-                      const auto scratch = acquire_scratch(src);
-                      emit_cvtsd2ss_rr(scratch.reg, src);
-                      emit_movss_store(scratch.reg, m);
-                      emit_cvtss2sd_rr(src, scratch.reg);
-                      at += 1 + next->len;
-                      fused_reload = true;
-                    }
-                  }
-                }
-                if (!fused_reload) {
-                  const auto scratch = acquire_scratch(src);
-                  emit_cvtsd2ss_rr(scratch.reg, src);
-                  emit_movss_store(scratch.reg, m);
-                  if (m.reg == 3)
-                    x87_pop();
-                }
-              }
-            }
-            continue;
-          }
-
-          // Memory arithmetic: D8 (m32) / DC (m64)
-          if ((op == 0xd8 || op == 0xdc) && kSseArithOpcode[m.reg] != 0) {
-            if (x87_depth == 0)
-              return std::unexpected(X87JIT_UNSUPPORTED);
-            const bool is64 = (op == 0xdc);
-            const bool reverse = (m.reg == 5 || m.reg == 7);
-            const uint8_t sse_op = kSseArithOpcode[m.reg];
-            const unsigned dst = x87_map[0];
-            if (!reverse && is64) {
-              emit_sse_sd_mem(sse_op, dst, m);
-            } else {
-              const auto scratch = acquire_scratch(dst);
-              if (is64)
-                emit_sse_sd_mem(0x10, scratch.reg, m);
-              else
-                emit_cvtss2sd_mem(scratch.reg, m);
-              if (reverse) {
-                emit_sse_sd_rr(sse_op, scratch.reg, dst);
-                emit_sse_sd_rr(0x10, dst, scratch.reg);
-              } else {
-                emit_sse_sd_rr(sse_op, dst, scratch.reg);
-              }
-            }
-            continue;
-          }
-          return std::unexpected(X87JIT_UNSUPPORTED);
-        }
-
-        // Register-form x87 (mod == 3)
-        const unsigned idx = m.rm;
-        if (op == 0xd9 && m.reg == 0) { // FLD ST(i)
-          if (idx >= x87_depth || x87_depth >= 8)
-            return std::unexpected(X87JIT_UNSUPPORTED);
-          const unsigned src = x87_map[idx];
-          const unsigned dst = x87_push();
-          emit_sse_sd_rr(0x10, dst, src);
-          continue;
-        }
-        if (op == 0xd9 && m.reg == 1) { // FXCH ST(i)
-          if (idx >= x87_depth)
-            return std::unexpected(X87JIT_UNSUPPORTED);
-          std::swap(x87_map[0], x87_map[idx]);
-          continue;
-        }
-        if (op == 0xd9 && m.reg == 4 && idx == 0) { // FCHS
-          if (x87_depth == 0)
-            return std::unexpected(X87JIT_UNSUPPORTED);
-          uses_signmask = true;
-          const unsigned dst = x87_map[0];
-          const auto scratch = acquire_scratch(dst);
-          emit_sse_sd_ebp(0x10, scratch.reg, kOffSignMask64);
-          emit_xorpd_rr(dst, scratch.reg);
-          continue;
-        }
-        if (op == 0xd9 && m.reg == 5 && idx == 6) { // FLDZ
-          if (x87_depth >= 8)
-            return std::unexpected(X87JIT_UNSUPPORTED);
-          const unsigned dst = x87_push();
-          emit_xorpd_rr(dst, dst);
-          continue;
-        }
-        if (op == 0xd9 && m.reg == 5 && idx == 0) { // FLD1
-          if (x87_depth >= 8)
-            return std::unexpected(X87JIT_UNSUPPORTED);
-          uses_one64 = true;
-          const unsigned dst = x87_push();
-          emit_sse_sd_ebp(0x10, dst, kOffOne64);
-          continue;
-        }
-        if (op == 0xdd && m.reg == 3) { // FSTP ST(i)
-          if (idx >= x87_depth)
-            return std::unexpected(X87JIT_UNSUPPORTED);
-          if (idx != 0)
-            emit_sse_sd_rr(0x10, x87_map[idx], x87_map[0]);
-          x87_pop();
-          continue;
-        }
-        if ((op == 0xd8 || op == 0xdc || op == 0xde) &&
-            kSseArithOpcode[m.reg] != 0) {
-          if (idx >= x87_depth)
-            return std::unexpected(X87JIT_UNSUPPORTED);
-          const bool pop = (op == 0xde);
-          const bool dst_is_sti = (op == 0xdc || op == 0xde);
-          if (pop && idx == 0)
-            return std::unexpected(X87JIT_UNSUPPORTED);
-          const unsigned dst = x87_map[dst_is_sti ? idx : 0];
-          const unsigned src = x87_map[dst_is_sti ? 0 : idx];
-          const bool reverse = dst_is_sti ? (m.reg == 4 || m.reg == 6)
-                                          : (m.reg == 5 || m.reg == 7);
-          const uint8_t sse_op = kSseArithOpcode[m.reg];
-          if (!reverse) {
-            emit_sse_sd_rr(sse_op, dst, src);
-          } else {
-            const auto scratch = acquire_scratch(dst);
-            emit_sse_sd_rr(0x10, scratch.reg, src);
-            emit_sse_sd_rr(sse_op, scratch.reg, dst);
-            emit_sse_sd_rr(0x10, dst, scratch.reg);
-          }
-          if (pop)
-            x87_pop();
-          continue;
-        }
+      if (++total_insns > kMaxTotalInsns || failed) {
+        std::free(cfg);
         return std::unexpected(X87JIT_UNSUPPORTED);
       }
 
-      return std::unexpected(X87JIT_UNSUPPORTED);
+      switch (ins.kind) {
+      case InsnKind::Ret:
+        if (k + 1 < order_count) {
+          if (cfg->fixup_count >= kMaxCfgBranches) {
+            std::free(cfg);
+            return std::unexpected(X87JIT_UNSUPPORTED);
+          }
+          emit8(0xe9);
+          cfg->fixups[cfg->fixup_count++] =
+              BranchFixup{size, 0, true};
+          emit32(0);
+        }
+        break;
+      case InsnKind::Jmp:
+        if (cfg->fixup_count >= kMaxCfgBranches) {
+          std::free(cfg);
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        }
+        emit8(0xe9);
+        cfg->fixups[cfg->fixup_count++] =
+            BranchFixup{size, static_cast<uint16_t>(ins.target), false};
+        emit32(0);
+        break;
+      case InsnKind::Jcc:
+        if (cfg->fixup_count >= kMaxCfgBranches) {
+          std::free(cfg);
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        }
+        emit8(0x0f);
+        emit8(0x80u | (ins.cc & 0xfu));
+        cfg->fixups[cfg->fixup_count++] =
+            BranchFixup{size, static_cast<uint16_t>(ins.target), false};
+        emit32(0);
+        break;
+      case InsnKind::CallRel32: {
+        emit8(0x83);
+        emit8(0xec);
+        emit8(0x04);
+        auto cret = inline_straight_callee(reader, ctx, ins.target, 1);
+        if (!cret) {
+          std::free(cfg);
+          return std::unexpected(cret.error());
+        }
+        const uint32_t pop_bytes = 4u + *cret;
+        if (pop_bytes <= 127) {
+          emit8(0x83);
+          emit8(0xc4);
+          emit8(pop_bytes);
+        } else {
+          emit8(0x81);
+          emit8(0xc4);
+          emit32(pop_bytes);
+        }
+        break;
+      }
+      case InsnKind::X87: {
+        const DecodedInsn *next_ptr = nullptr;
+        bool next_is_target = false;
+        if (k + 1 < order_count) {
+          const DecodedInsn &nxt = cfg->insns[order[k + 1]];
+          if (nxt.guest_off == ins.guest_off + ins.len) {
+            next_ptr = &nxt;
+            next_is_target = cfg->is_target[nxt.guest_off];
+          }
+        }
+        bool consumed_next = false;
+        if (!emit_x87(ins, 0, esp_delta, next_ptr, next_is_target,
+                      consumed_next)) {
+          std::free(cfg);
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        }
+        if (consumed_next)
+          skip_next = true;
+        break;
+      }
+      default:
+        if (!emit_non_x87(ins, 0, esp_delta)) {
+          std::free(cfg);
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        }
+        break;
+      }
+
+      // If this instruction falls through to a non-adjacent next decoded
+      // instruction (e.g. dead bytes in between), jump explicitly.
+      if (ins.kind != InsnKind::Ret && ins.kind != InsnKind::Jmp &&
+          !skip_next) {
+        const uint16_t fall_off = static_cast<uint16_t>(ins.guest_off + ins.len);
+        if (k + 1 >= order_count || cfg->insns[order[k + 1]].guest_off != fall_off) {
+          if (cfg->fixup_count >= kMaxCfgBranches) {
+            std::free(cfg);
+            return std::unexpected(X87JIT_UNSUPPORTED);
+          }
+          emit8(0xe9);
+          cfg->fixups[cfg->fixup_count++] = BranchFixup{size, fall_off, false};
+          emit32(0);
+        }
+      }
     }
-    return std::unexpected(X87JIT_UNSUPPORTED);
+
+    const size_t epilogue_pos = size;
+    for (unsigned i = 0; i < cfg->fixup_count; ++i) {
+      const BranchFixup &fx = cfg->fixups[i];
+      if (fx.to_epilogue) {
+        patch_rel32(fx.patch_pos, epilogue_pos);
+      } else {
+        const int16_t tidx = cfg->off_to_idx[fx.target_guest_off];
+        if (tidx < 0) {
+          std::free(cfg);
+          return std::unexpected(X87JIT_UNSUPPORTED);
+        }
+        patch_rel32(fx.patch_pos, cfg->emit_pos[static_cast<unsigned>(tidx)]);
+      }
+    }
+
+    x87_depth = ret_depth;
+    x87_map[0] = ret_reg0;
+    std::free(cfg);
+    return ret_imm;
   }
 };
 
@@ -721,7 +1373,7 @@ x87jit_build_block(x87jit_read_fn reader, void *ctx, uint32_t original_address,
     return X87JIT_NO_MEMORY;
   }
 
-  const auto ret_imm = body->translate_fn(reader, ctx, original_address, 0);
+  const auto ret_imm = body->translate_top_cfg(reader, ctx, original_address);
   bool ok = ret_imm.has_value() && !body->failed && body->x87_depth <= 1;
 
   if (ok) {
@@ -815,7 +1467,7 @@ x87jit_build_block(x87jit_read_fn reader, void *ctx, uint32_t original_address,
     out->emit8(0x8b);
     out->emit_ebp_mem(0, x87jit::kOffSaveEax);
 
-    // Append translated body bytes
+    // Append translated body bytes (all internal branches are relative!)
     if (out->size + body->size > out->code.size()) {
       out->failed = true;
     } else {

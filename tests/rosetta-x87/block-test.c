@@ -62,10 +62,22 @@ int main(void) {
                             &written) == X87JIT_OK);
   assert(written > 0);
 
-  /* Rejection tests: branch, ebp usage, stack imbalance, recursion */
-  const uint8_t bad_branch[] = {0xeb, 0x00, 0xc3};
-  struct mem_reader rb = {.base = 0x401000, .data = bad_branch, .size = sizeof(bad_branch)};
+  /* Valid internal branch / loop test */
+  const uint8_t ok_branch[] = {0xeb, 0x00, 0xc3};
+  struct mem_reader rb = {.base = 0x401000, .data = ok_branch, .size = sizeof(ok_branch)};
   assert(x87jit_build_block(read_mem_buf, &rb, 0x401000, 0, 0, out, sizeof(out),
+                            &written) == X87JIT_OK);
+
+  /* Rejection tests: out-of-bounds branch, join depth mismatch, ebp, recursion */
+  const uint8_t bad_oob[] = {0xeb, 0x20, 0xc3};
+  struct mem_reader roob = {.base = 0x401000, .data = bad_oob, .size = sizeof(bad_oob)};
+  assert(x87jit_build_block(read_mem_buf, &roob, 0x401000, 0, 0, out, sizeof(out),
+                            &written) == X87JIT_UNSUPPORTED);
+
+  /* jz +2 (skips fldz): join at ret has depth 0 vs depth 1 -> MUST reject */
+  const uint8_t bad_join[] = {0x85, 0xc0, 0x74, 0x02, 0xd9, 0xee, 0xc3};
+  struct mem_reader rj = {.base = 0x401000, .data = bad_join, .size = sizeof(bad_join)};
+  assert(x87jit_build_block(read_mem_buf, &rj, 0x401000, 0, 0, out, sizeof(out),
                             &written) == X87JIT_UNSUPPORTED);
 
   const uint8_t bad_ebp[] = {0x8b, 0x45, 0x08, 0xc3}; /* mov eax, [ebp+8]; ret */
@@ -109,10 +121,11 @@ static bool read_self_mem(void *ctx, uint32_t addr, void *out, size_t size) {
   return true;
 }
 
-/* Synthetic reverb-like 3-level hierarchy compiled with -mno-sse (x87!) in
- * block-patterns.S or inline assembly. */
+/* Synthetic reverb-like 3-level hierarchy + counted x87 mix loop. */
 extern void __attribute__((stdcall))
 test_reverb_step(void *obj, float input, float *out0, float *out1);
+extern void __attribute__((cdecl))
+test_mix_loop(float *dst, const float *src, uint32_t n, float gain);
 
 struct reverb_obj {
   float *buf;
@@ -207,8 +220,39 @@ int main(void) {
   __asm__ volatile("fnstcw %0" : "=m"(cw_after));
   assert(cw_after == unmasked && slow_cnt == 2);
 
-  printf("block-wine: PASS written=%zu fast=%u slow=%u max_err=%g\n", written,
-         fast_cnt, slow_cnt, (double)max_err);
+  /* Test counted x87 mix loop (internal CFG + back-edge + early exit) */
+  uint8_t *loop_code = VirtualAlloc(NULL, X87JIT_MAX_BLOCK_BYTES,
+                                    MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  assert(loop_code != NULL);
+  uint32_t lfast = 0, lslow = 0;
+  size_t lwritten = 0;
+  assert(x87jit_build_block(read_self_mem, NULL,
+                            (uint32_t)(uintptr_t)test_mix_loop,
+                            (uint32_t)(uintptr_t)&lfast,
+                            (uint32_t)(uintptr_t)&lslow, loop_code,
+                            X87JIT_MAX_BLOCK_BYTES, &lwritten) == X87JIT_OK);
+  assert(VirtualProtect(loop_code, lwritten, PAGE_EXECUTE_READ, &old));
+  assert(FlushInstructionCache(GetCurrentProcess(), loop_code, lwritten));
+  typedef void(__attribute__((cdecl)) * mix_fn)(float *, const float *, uint32_t, float);
+  mix_fn jit_mix = (mix_fn)(void *)loop_code;
+
+  uint16_t pc53 = 0x027f;
+  __asm__ volatile("fninit; fldcw %0" : : "m"(pc53));
+  float dst_a[64], dst_b[64], src[64];
+  for (unsigned i = 0; i < 64; ++i) {
+    dst_a[i] = dst_b[i] = (float)i * 0.125f - 2.0f;
+    src[i] = (float)(64 - i) * 0.0625f;
+  }
+  test_mix_loop(dst_a, src, 0, 0.5f);
+  jit_mix(dst_b, src, 0, 0.5f);
+  test_mix_loop(dst_a, src, 64, 0.375f);
+  jit_mix(dst_b, src, 64, 0.375f);
+  for (unsigned i = 0; i < 64; ++i)
+    assert(dst_a[i] == dst_b[i]);
+  assert(lfast == 2 && lslow == 0);
+
+  printf("block-wine: PASS written=%zu loop_written=%zu fast=%u slow=%u max_err=%g\n",
+         written, lwritten, fast_cnt, slow_cnt, (double)max_err);
   return 0;
 }
 #endif
