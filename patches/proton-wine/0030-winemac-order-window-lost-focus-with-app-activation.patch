@@ -1,28 +1,22 @@
-Subject: [PATCH] winemac: order WINDOW_LOST_FOCUS with APP_DEACTIVATED/APP_ACTIVATED
+Subject: [PATCH] winemac: unify all 4 focus/activation events in one state machine
 
-AppKit delivers windowDidResignKey: (WINDOW_LOST_FOCUS) before
-applicationDidResignActive: (APP_DEACTIVATED). Previously:
-1. macdrv_window_lost_focus() cleared foreground to the desktop window
-   without recording deactivated_foreground, so clear_app_foreground()
-   observed the desktop window (owned by explorer.exe) and left
-   deactivated_foreground NULL, preventing restore_app_foreground() from
-   restoring the window on switch-back.
-2. WINDOW_LOST_FOCUS carried no focus serial and bypassed app_focus_state,
-   so a delayed WINDOW_LOST_FOCUS could steal foreground back to the
-   desktop after APP_ACTIVATED had already restored it, and raced with
-   APP_ACTIVATED/APP_DEACTIVATED on concurrent GUI threads.
-
-Assign a monotonic app_focus_serial to WINDOW_LOST_FOCUS on the Cocoa main
-thread, discard queued WINDOW_LOST_FOCUS events on applicationWillBecomeActive:,
-and route macdrv_window_lost_focus() through the single-CAS app_focus_state
-ownership state machine so deactivated_foreground is preserved and stale
-WINDOW_LOST_FOCUS events are dropped.
+Unify WINDOW_GOT_FOCUS, WINDOW_LOST_FOCUS, APP_ACTIVATED, and APP_DEACTIVATED
+onto a single monotonic Cocoa app_focus_serial and one nonblocking owner state
+machine in winemac.drv:
+- Assign monotonic app_focus_serial to all 4 events on the Cocoa main thread.
+- Discard stale WINDOW_LOST_FOCUS events on applicationWillBecomeActive: and
+  windowGotFocus:.
+- Route all 4 handlers through submit_focus_op(), holding focus_lock only for
+  the tiny pending-request struct (never across Win32 calls), so:
+  1. WINDOW_LOST_FOCUS before APP_DEACTIVATED preserves deactivated_foreground.
+  2. Stale WINDOW_LOST_FOCUS after APP_ACTIVATED/WINDOW_GOT_FOCUS is dropped.
+  3. Stale WINDOW_GOT_FOCUS after APP_DEACTIVATED is dropped.
+  4. Intra-process W1 -> W2 switches only drop foreground if W1 still owns it.
 
 ---
-diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
 --- a/dlls/winemac.drv/cocoa_app.h
 +++ b/dlls/winemac.drv/cocoa_app.h
-@@ -112,6 +112,7 @@
+@@ -113,6 +113,7 @@
      - (double) ticksForEventTime:(NSTimeInterval)eventTime;
  
      - (void) windowGotFocus:(WineWindow*)window;
@@ -30,23 +24,35 @@ diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
  
      - (BOOL) waitUntilQueryDone:(bool*)done timeout:(NSDate*)timeout processEvents:(BOOL)processEvents;
  
-diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
 --- a/dlls/winemac.drv/cocoa_app.m
 +++ b/dlls/winemac.drv/cocoa_app.m
-@@ -2323,6 +2323,11 @@
-         return ret;
-     }
+@@ -420,10 +420,13 @@
  
+         event = macdrv_create_event(WINDOW_GOT_FOCUS, window);
+         event->window_got_focus.serial = windowFocusSerial;
++        event->window_got_focus.focus_serial = ++app_focus_serial;
+         if (triedWindows)
+             event->window_got_focus.tried_windows = [triedWindows retain];
+         else
+             event->window_got_focus.tried_windows = [[NSMutableSet alloc] init];
++        [window.queue discardEventsMatchingMask:event_mask_for_type(WINDOW_LOST_FOCUS)
++                                      forWindow:window];
+         [window.queue postEvent:event];
+         macdrv_release_event(event);
+     }
+@@ -2321,6 +2324,11 @@
+         macdrv_release_event(event);
+ 
+         return ret;
++    }
++
 +    - (uint64_t) nextAppFocusSerial
 +    {
 +        return ++app_focus_serial;
-+    }
-+
+     }
+ 
      - (void)applicationWillBecomeActive:(NSNotification *)notification
-     {
-         macdrv_event* event = macdrv_create_event(APP_ACTIVATED, nil);
-@@ -2330,7 +2335,11 @@
-         atomic_store_explicit(&event->deliver, 1, memory_order_relaxed);
+@@ -2331,7 +2339,11 @@
  
          [eventQueuesLock lock];
          for (WineEventQueue* queue in eventQueues)
@@ -58,10 +64,9 @@ diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
          [eventQueuesLock unlock];
  
          macdrv_release_event(event);
-diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
-@@ -3123,6 +3123,7 @@
+@@ -3124,6 +3124,7 @@
          if (causing_becomeKeyWindow) return;
  
          event = macdrv_create_event(WINDOW_LOST_FOCUS, self);
@@ -69,7 +74,6 @@ diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
          [queue postEvent:event];
          macdrv_release_event(event);
      }
-diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
 --- a/dlls/winemac.drv/macdrv_cocoa.h
 +++ b/dlls/winemac.drv/macdrv_cocoa.h
 @@ -324,6 +324,9 @@
@@ -82,21 +86,83 @@ diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
          struct {
              int reason;
          }                                           app_quit_requested;
-diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+@@ -401,6 +404,7 @@
+         }                                           window_frame_changed;
+         struct {
+             unsigned long   serial;
++            uint64_t        focus_serial;
+             void           *tried_windows;
+         }                                           window_got_focus;
+         struct {
 --- a/dlls/winemac.drv/window.c
 +++ b/dlls/winemac.drv/window.c
-@@ -1801,26 +1801,6 @@
+@@ -26,6 +26,7 @@
+ #endif
+ 
+ #include "config.h"
++#include <pthread.h>
+ #include <stdatomic.h>
+ 
+ #include <IOKit/pwr_mgt/IOPMLib.h>
+@@ -1775,80 +1776,36 @@
  
  
  /***********************************************************************
+- *              macdrv_window_got_focus
++ *              Unified focus / activation state machine
+  *
+- * Handler for WINDOW_GOT_FOCUS events.
++ * All four Cocoa focus transitions (WINDOW_GOT_FOCUS, WINDOW_LOST_FOCUS,
++ * APP_ACTIVATED, APP_DEACTIVATED) share a single monotonic serial produced on
++ * the Cocoa main thread and serialize through one nonblocking owner here.
++ *
++ * focus_lock protects only the tiny pending-request struct and is NEVER held
++ * across Win32 calls (which may reenter or send messages to other GUI threads).
++ * deactivated_foreground is accessed exclusively by the current owner.
+  */
+-void macdrv_window_got_focus(HWND hwnd, const macdrv_event *event)
++enum macdrv_focus_op
+ {
+-    unsigned int style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
+-
+-    if (!hwnd) return;
+-
+-    TRACE("win %p/%p serial %lu enabled %d visible %d style %08x focus %p active %p fg %p\n",
+-          hwnd, event->window, event->window_got_focus.serial, NtUserIsWindowEnabled(hwnd),
+-          NtUserIsWindowVisible(hwnd), style, get_focus(), get_active_window(), NtUserGetForegroundWindow());
+-
+-    if (can_window_become_foreground(hwnd) && !(style & WS_MINIMIZE))
+-    {
+-        TRACE("setting foreground window to %p\n", hwnd);
+-        NtUserSetForegroundWindowInternal(hwnd);
+-        return;
+-    }
+-
+-    TRACE("win %p/%p rejecting focus\n", hwnd, event->window);
+-    macdrv_window_rejected_focus(event);
+-}
+-
++    FOCUS_OP_NONE = 0,
++    FOCUS_OP_APP_ACTIVATE,
++    FOCUS_OP_APP_DEACTIVATE,
++    FOCUS_OP_WINDOW_GOT_FOCUS,
++    FOCUS_OP_WINDOW_LOST_FOCUS,
++};
+ 
+-/***********************************************************************
 - *              macdrv_window_lost_focus
 - *
 - * Handler for WINDOW_LOST_FOCUS events.
 - */
 -void macdrv_window_lost_focus(HWND hwnd, const macdrv_event *event)
--{
++struct macdrv_focus_req
+ {
 -    if (!hwnd) return;
--
++    uint64_t serial;
++    enum macdrv_focus_op op;
++    HWND hwnd;
++};
+ 
 -    TRACE("win %p/%p fg %p\n", hwnd, event->window, NtUserGetForegroundWindow());
 -
 -    if (hwnd == NtUserGetForegroundWindow())
@@ -109,96 +175,204 @@ diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
 -
 -
 -/***********************************************************************
-  *              macdrv_app_activated
-  *
-  * Handler for APP_ACTIVATED events.
-@@ -1844,9 +1826,11 @@
- /* Low bits hold the requested state and processing ownership, upper bits the
-  * Cocoa notification serial. Only the owner accesses deactivated_foreground;
-  * acquire/release transfers that ownership without blocking another GUI thread.
+- *              macdrv_app_activated
+- *
+- * Handler for APP_ACTIVATED events.
+- */
+-/* The window this process gave up when macOS deactivated it, so activation can
+- * hand it back.
+- *
+- * winex11 never needs this: its FocusIn event names the window that regained
+- * focus, and focus_out() keeps a last_focus as a fallback when that window
+- * cannot be activated. macOS's APP_ACTIVATED is process-wide and names nothing,
+- * and macdrv_app_deactivated() below drops the foreground unconditionally --
+- * so without a record, nothing ever takes it back and the process runs on with
+- * the desktop as its foreground window for the rest of its life.
+- *
+- * Kept here rather than asked of Cocoa. An earlier version of this read
+- * [NSApp keyWindow] from applicationDidBecomeActive: and got the window that
+- * was key BEFORE the switch, because AppKit posts that notification before the
+- * newly clicked window becomes key; and its fallback walked a keyWindows list
+- * that is only pruned on close, so it could name a window no longer on screen.
+- * The foreground is win32u state, and this is win32u's side of it. */
+-/* Low bits hold the requested state and processing ownership, upper bits the
+- * Cocoa notification serial. Only the owner accesses deactivated_foreground;
+- * acquire/release transfers that ownership without blocking another GUI thread.
 - * A 62-bit serial cannot wrap within a process's practical lifetime. */
-+ * A 61-bit serial cannot wrap within a process's practical lifetime. */
- #define APP_FOCUS_ACTIVE 1
- #define APP_FOCUS_PROCESSING 2
-+#define APP_FOCUS_WINDOW_LOSS 4
-+#define APP_FOCUS_SERIAL_SHIFT 3
- static atomic_uint_fast64_t app_focus_state;
+-#define APP_FOCUS_ACTIVE 1
+-#define APP_FOCUS_PROCESSING 2
+-static atomic_uint_fast64_t app_focus_state;
++static pthread_mutex_t focus_lock = PTHREAD_MUTEX_INITIALIZER;
++static BOOL focus_processing;
++static uint64_t focus_accepted_serial;
++static struct macdrv_focus_req focus_pending;
  static HWND deactivated_foreground;
  
-@@ -1877,16 +1861,17 @@
+ static void restore_app_foreground(void)
+@@ -1875,24 +1832,28 @@
+     NtUserSetForegroundWindowInternal(hwnd);
+ }
  
- 
- /***********************************************************************
+-
+-/***********************************************************************
 - *              macdrv_app_deactivated
-+ *              clear_app_foreground
-  *
+- *
 - * Handler for APP_DEACTIVATED events.
-+ * Shared handler for WINDOW_LOST_FOCUS and APP_DEACTIVATED events.
-  */
+- */
 -static void clear_app_foreground(void)
-+static void clear_app_foreground(BOOL window_loss)
++static void clear_app_foreground(HWND lost_hwnd)
  {
      HWND foreground = NtUserGetForegroundWindow();
      DWORD pid = 0;
  
 -    NtUserClipCursor(NULL);
-+    if (!window_loss)
++    if (!lost_hwnd)
 +        NtUserClipCursor(NULL);
  
-     /* The guard this replaces compared get_active_window() -- GUITHREADINFO for
-      * the CALLING thread -- against the global foreground window. APP_DEACTIVATED
-@@ -1896,8 +1881,13 @@
+-    /* The guard this replaces compared get_active_window() -- GUITHREADINFO for
+-     * the CALLING thread -- against the global foreground window. APP_DEACTIVATED
+-     * is process-wide and is handled by whichever thread pumps events first, so
+-     * the two matched only when that thread happened to own the foreground.
+-     * What matters is whether the foreground window is ours. */
++    /* For WINDOW_LOST_FOCUS, only drop foreground if that specific window still
++     * owns it (so an intra-process W1 -> W2 switch cannot clear W2). For
++     * APP_DEACTIVATED, drop any foreground window belonging to this process. */
++    if (lost_hwnd)
++    {
++        if (foreground != lost_hwnd) return;
++        send_message(lost_hwnd, WM_CANCELMODE, 0, 0);
++        if (NtUserGetForegroundWindow() != lost_hwnd) return;
++        deactivated_foreground = lost_hwnd;
++        TRACE("setting fg to desktop (lost %p)\n", lost_hwnd);
++        NtUserSetForegroundWindowInternal(NtUserGetDesktopWindow());
++        return;
++    }
++
      if (foreground && NtUserGetWindowThread(foreground, &pid) &&
          pid == GetCurrentProcessId())
      {
-+        if (window_loss)
-+        {
-+            send_message(foreground, WM_CANCELMODE, 0, 0);
-+            if (foreground != NtUserGetForegroundWindow()) return;
-+        }
-         deactivated_foreground = foreground;
--        TRACE("setting fg to desktop\n");
-+        TRACE("setting fg to desktop (window_loss=%d)\n", window_loss);
-         NtUserSetForegroundWindowInternal(NtUserGetDesktopWindow());
+@@ -1902,51 +1863,123 @@
      }
  }
-@@ -1906,28 +1896,28 @@
- /***********************************************************************
-  *              update_app_focus
-  *
+ 
++static BOOL apply_window_got_focus(HWND hwnd)
++{
++    unsigned int style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
+ 
+-/***********************************************************************
+- *              update_app_focus
+- *
 - * Different GUI queues may claim successive activation events before the
 - * preceding handler completes. Keep one owner of the foreground changes and
 - * let other threads (including reentrant calls) record the latest request.
-+ * Different GUI queues may claim successive activation/focus-loss events before
-+ * the preceding handler completes. Keep one owner of the foreground changes and
-+ * let other threads (including reentrant calls) record the latest request.
-  * Never wait for that owner: changing foreground can call into those threads.
-  */
+- * Never wait for that owner: changing foreground can call into those threads.
+- */
 -static void update_app_focus(const macdrv_event *event, BOOL active)
-+static void update_app_focus(uint64_t serial, uint_fast64_t flags)
++    if (can_window_become_foreground(hwnd) && !(style & WS_MINIMIZE))
++    {
++        deactivated_foreground = NULL;
++        TRACE("setting foreground window to %p\n", hwnd);
++        NtUserSetForegroundWindowInternal(hwnd);
++        return TRUE;
++    }
++    return FALSE;
++}
++
++static BOOL submit_focus_op(uint64_t serial, enum macdrv_focus_op op, HWND hwnd)
  {
-     uint_fast64_t current = atomic_load_explicit(&app_focus_state, memory_order_acquire);
+-    uint_fast64_t current = atomic_load_explicit(&app_focus_state, memory_order_acquire);
 -    uint_fast64_t requested = (event->app_focus.serial << 2) | (active ? APP_FOCUS_ACTIVE : 0);
-+    uint_fast64_t requested = (serial << APP_FOCUS_SERIAL_SHIFT) | flags;
++    struct macdrv_focus_req req;
++    BOOL applied_got_focus = TRUE;
  
-     do
+-    do
++    pthread_mutex_lock(&focus_lock);
++    if (serial <= focus_accepted_serial)
      {
-         /* A thread can be delayed after claiming an event from its GUI queue. */
+-        /* A thread can be delayed after claiming an event from its GUI queue. */
 -        if (event->app_focus.serial <= (current >> 2)) return;
-+        if (serial <= (current >> APP_FOCUS_SERIAL_SHIFT)) return;
-     } while (!atomic_compare_exchange_weak_explicit(&app_focus_state, &current,
-               requested | APP_FOCUS_PROCESSING, memory_order_acq_rel, memory_order_acquire));
+-    } while (!atomic_compare_exchange_weak_explicit(&app_focus_state, &current,
+-              requested | APP_FOCUS_PROCESSING, memory_order_acq_rel, memory_order_acquire));
++        pthread_mutex_unlock(&focus_lock);
++        return TRUE; /* stale event superseded by a newer focus transition */
++    }
++    focus_accepted_serial = serial;
++    focus_pending.serial = serial;
++    focus_pending.op = op;
++    focus_pending.hwnd = hwnd;
++    if (focus_processing)
++    {
++        pthread_mutex_unlock(&focus_lock);
++        return TRUE; /* current owner will apply our request */
++    }
++    focus_processing = TRUE;
++    req = focus_pending;
++    focus_pending.op = FOCUS_OP_NONE;
++    pthread_mutex_unlock(&focus_lock);
  
-     if (current & APP_FOCUS_PROCESSING) return; /* the owner will apply our request */
+-    if (current & APP_FOCUS_PROCESSING) return; /* the owner will apply our request */
      for (;;)
      {
-         if (requested & APP_FOCUS_ACTIVE) restore_app_foreground();
+-        if (requested & APP_FOCUS_ACTIVE) restore_app_foreground();
 -        else clear_app_foreground();
-+        else clear_app_foreground((requested & APP_FOCUS_WINDOW_LOSS) != 0);
- 
-         current = requested | APP_FOCUS_PROCESSING;
-         if (atomic_compare_exchange_strong_explicit(&app_focus_state, &current, requested,
-@@ -1938,14 +1928,29 @@
+-
+-        current = requested | APP_FOCUS_PROCESSING;
+-        if (atomic_compare_exchange_strong_explicit(&app_focus_state, &current, requested,
+-                                                   memory_order_acq_rel, memory_order_acquire))
+-            return;
+-        /* A newer request arrived during a Win32 call, possibly reentrantly.
+-         * Keep ownership until the last accepted notification has been applied. */
+-        requested = current & ~(uint_fast64_t)APP_FOCUS_PROCESSING;
++        switch (req.op)
++        {
++        case FOCUS_OP_APP_ACTIVATE:
++            restore_app_foreground();
++            break;
++        case FOCUS_OP_APP_DEACTIVATE:
++            clear_app_foreground(NULL);
++            break;
++        case FOCUS_OP_WINDOW_LOST_FOCUS:
++            clear_app_foreground(req.hwnd);
++            break;
++        case FOCUS_OP_WINDOW_GOT_FOCUS:
++            if (!apply_window_got_focus(req.hwnd) && req.serial == serial)
++                applied_got_focus = FALSE;
++            break;
++        case FOCUS_OP_NONE:
++            break;
++        }
++
++        pthread_mutex_lock(&focus_lock);
++        if (focus_pending.op == FOCUS_OP_NONE)
++        {
++            focus_processing = FALSE;
++            pthread_mutex_unlock(&focus_lock);
++            return applied_got_focus;
++        }
++        req = focus_pending;
++        focus_pending.op = FOCUS_OP_NONE;
++        pthread_mutex_unlock(&focus_lock);
++    }
++}
++
++/***********************************************************************
++ *              macdrv_window_got_focus
++ *
++ * Handler for WINDOW_GOT_FOCUS events.
++ */
++void macdrv_window_got_focus(HWND hwnd, const macdrv_event *event)
++{
++    if (!hwnd) return;
++
++    TRACE("win %p/%p serial %lu focus_serial %llu fg %p\n",
++          hwnd, event->window, event->window_got_focus.serial,
++          (unsigned long long)event->window_got_focus.focus_serial,
++          NtUserGetForegroundWindow());
++
++    if (!submit_focus_op(event->window_got_focus.focus_serial, FOCUS_OP_WINDOW_GOT_FOCUS, hwnd))
++    {
++        TRACE("win %p/%p rejecting focus\n", hwnd, event->window);
++        macdrv_window_rejected_focus(event);
      }
  }
  
@@ -214,19 +388,19 @@ diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
 +    TRACE("win %p/%p serial %llu fg %p\n", hwnd, event->window,
 +          (unsigned long long)event->window_lost_focus.serial, NtUserGetForegroundWindow());
 +
-+    update_app_focus(event->window_lost_focus.serial, APP_FOCUS_WINDOW_LOSS);
++    submit_focus_op(event->window_lost_focus.serial, FOCUS_OP_WINDOW_LOST_FOCUS, hwnd);
 +}
 +
  void macdrv_app_activated(const macdrv_event *event)
  {
 -    update_app_focus(event, TRUE);
-+    update_app_focus(event->app_focus.serial, APP_FOCUS_ACTIVE);
++    submit_focus_op(event->app_focus.serial, FOCUS_OP_APP_ACTIVATE, NULL);
  }
  
  void macdrv_app_deactivated(const macdrv_event *event)
  {
 -    update_app_focus(event, FALSE);
-+    update_app_focus(event->app_focus.serial, 0);
++    submit_focus_op(event->app_focus.serial, FOCUS_OP_APP_DEACTIVATE, NULL);
  }
  
  

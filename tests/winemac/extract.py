@@ -21,7 +21,7 @@ def extract(filename, start, next_function, output, comment_boundary=True):
 
 extract('cocoa_event.m', 'void OnMainThread(dispatch_block_t block)',
         'macdrv_create_event_queue', 'on-main-thread.inc')
-extract('window.c', '#define APP_FOCUS_ACTIVE',
+extract('window.c', 'enum macdrv_focus_op',
         'macdrv_window_maximize_requested', 'focus-handlers.inc')
 extract('cocoa_event.m', '    - (void) postEventObject:',
         '    - (void) postEvent:', 'event-post.inc', comment_boundary=False)

@@ -10,9 +10,10 @@
 #include <vector>
 #include <unistd.h>
 
-static int game, desktop, other;
+static int game, game2, desktop, other;
 static std::atomic<HWND> foreground{&game};
 static std::atomic<uint64_t> serial{0};
+static std::atomic<int> rejected_focus_calls{0};
 static bool eligible = true;
 static HWND pause_target;
 static std::mutex gate_mutex;
@@ -35,17 +36,27 @@ static void notify_lost_focus(HWND hwnd, uint64_t sequence = 0)
     macdrv_window_lost_focus(hwnd, &event);
 }
 
+static void notify_got_focus(HWND hwnd, uint64_t sequence = 0)
+{
+    macdrv_event event{};
+    event.window = hwnd;
+    event.window_got_focus.focus_serial = sequence ? sequence : ++serial;
+    macdrv_window_got_focus(hwnd, &event);
+}
+
 extern "C" {
 void macdrv_UpdateClipboard(void) {}
+void macdrv_window_rejected_focus(const macdrv_event *) { ++rejected_focus_calls; }
+unsigned int NtUserGetWindowLongW(HWND, int) { return 0; }
 intptr_t send_message(HWND, UINT, WPARAM, LPARAM) { return 0; }
-BOOL can_window_become_foreground(HWND hwnd) { return eligible && hwnd == &game; }
+BOOL can_window_become_foreground(HWND hwnd) { return eligible && (hwnd == &game || hwnd == &game2); }
 HWND NtUserGetForegroundWindow(void) { return foreground.load(); }
 HWND NtUserGetDesktopWindow(void) { return &desktop; }
 void NtUserClipCursor(void *) {}
 DWORD GetCurrentProcessId(void) { return 42; }
 DWORD NtUserGetWindowThread(HWND hwnd, DWORD *pid)
 {
-    *pid = hwnd == &game ? 42 : 99;
+    *pid = (hwnd == &game || hwnd == &game2) ? 42 : 99;
     return 1;
 }
 void NtUserSetForegroundWindowInternal(HWND hwnd)
@@ -139,14 +150,18 @@ int main()
     for (unsigned i = 0; i < 4; ++i)
         threads.emplace_back([i] {
             for (unsigned j = 0; j < 2000; ++j) {
-                if ((i + j) % 3 == 0) notify_lost_focus(&game);
-                else notify((i + j) & 1);
+                switch ((i + j) & 3) {
+                case 0: notify_lost_focus(&game); break;
+                case 1: notify_got_focus(&game); break;
+                case 2: notify(false); break;
+                default: notify(true); break;
+                }
             }
         });
     for (auto& thread : threads) thread.join();
-    notify(true);
+    notify_got_focus(&game);
     assert(foreground == &game);
-    puts("PASS: concurrent notification ownership under sanitizers");
+    puts("PASS: concurrent 4-event focus ownership under sanitizers");
 
     // Repro 1: AppKit delivers windowDidResignKey (WINDOW_LOST_FOCUS) BEFORE
     // applicationDidResignActive (APP_DEACTIVATED). Switching back via
@@ -169,4 +184,26 @@ int main()
     notify_lost_focus(&game, stale_lost);
     assert(foreground == &game);
     puts("PASS: stale WINDOW_LOST_FOCUS after APP_ACTIVATED is ignored");
+
+    // Repro 3: Stale WINDOW_GOT_FOCUS queued before switch-away must not
+    // steal foreground back after APP_DEACTIVATED.
+    foreground = &game;
+    uint64_t stale_got = ++serial;
+    notify(false);
+    assert(foreground == &desktop);
+    notify_got_focus(&game, stale_got);
+    assert(foreground == &desktop);
+    notify(true);
+    assert(foreground == &game);
+    puts("PASS: stale WINDOW_GOT_FOCUS after APP_DEACTIVATED is ignored");
+
+    // Repro 4: Intra-process two-window switch (game -> game2):
+    // WINDOW_LOST_FOCUS(game) arriving after WINDOW_GOT_FOCUS(game2) must not
+    // clear game2's foreground.
+    foreground = &game;
+    notify_got_focus(&game2);
+    assert(foreground == &game2);
+    notify_lost_focus(&game);
+    assert(foreground == &game2);
+    puts("PASS: intra-process W1 -> W2 switch preserves W2 foreground");
 }
