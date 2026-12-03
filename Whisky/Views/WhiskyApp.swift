@@ -103,16 +103,6 @@ struct WhiskyApp: App {
         )
         credits.append(
             NSAttributedString(
-                string: "proton-wine 11 · Mullion · DXVK · KosmicKrisp · x87-JIT\n",
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-                    .foregroundColor: NSColor.labelColor,
-                    .paragraphStyle: paragraph,
-                ]
-            )
-        )
-        credits.append(
-            NSAttributedString(
                 string: "Originally derived from Whisky (GPLv3) by Isaac Marovitz & contributors",
                 attributes: [
                     .font: NSFont.systemFont(ofSize: 10),

@@ -61,28 +61,16 @@ struct BottleView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                     }
 
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("Programs")
-                                .font(.headline)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("\(bottle.pinnedPrograms.count)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.tertiary)
+                    LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 14) {
+                        ForEach(bottle.pinnedPrograms, id: \.id) { pinnedProgram in
+                            PinView(
+                                bottle: bottle,
+                                program: pinnedProgram.program,
+                                pin: pinnedProgram.pin,
+                                path: $path
+                            )
                         }
-
-                        LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 14) {
-                            ForEach(bottle.pinnedPrograms, id: \.id) { pinnedProgram in
-                                PinView(
-                                    bottle: bottle,
-                                    program: pinnedProgram.program,
-                                    pin: pinnedProgram.pin,
-                                    path: $path
-                                )
-                            }
-                            addProgramCard
-                        }
+                        addProgramCard
                     }
                 }
                 .padding(24)
@@ -117,17 +105,9 @@ struct BottleView: View {
 
     private var heroHeader: some View {
         HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(bottle.settings.name)
-                    .font(.title2.weight(.semibold))
-                    .lineLimit(1)
-
-                HStack(spacing: 6) {
-                    runtimeBadge("Windows 11", icon: "desktopcomputer")
-                    runtimeBadge("Proton 11", icon: "cpu")
-                    runtimeBadge("x87-JIT", icon: "bolt.fill", tinted: true)
-                }
-            }
+            Text(bottle.settings.name)
+                .font(.title2.weight(.semibold))
+                .lineLimit(1)
 
             Spacer(minLength: 12)
 
@@ -170,31 +150,16 @@ struct BottleView: View {
                 }
             }
         }
-        .padding(18)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(.regularMaterial)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
         )
-    }
-
-    private func runtimeBadge(_ label: String, icon: String, tinted: Bool = false) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 10, weight: .semibold))
-            Text(verbatim: label)
-                .font(.caption2.weight(.medium))
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(
-            Capsule()
-                .fill(tinted ? Self.goldAccent.opacity(0.16) : Color.primary.opacity(0.07))
-        )
-        .foregroundStyle(tinted ? Self.goldAccent : .secondary)
     }
 
     private var addProgramCard: some View {

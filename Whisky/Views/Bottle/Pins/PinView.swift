@@ -104,18 +104,16 @@ struct PinView: View {
                 Text(name)
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
+                    .lineLimit(2, reservesSpace: false)
                     .truncationMode(.tail)
 
-                Text(
-                    isLaunching
-                        ? (bottle.launchingStatus ?? String(localized: "launch.startingShort"))
-                        : program.url.lastPathComponent
-                )
-                .font(.caption)
-                .foregroundStyle(isLaunching ? Self.goldAccent : .secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                if isLaunching {
+                    Text(bottle.launchingStatus ?? String(localized: "launch.startingShort"))
+                        .font(.caption)
+                        .foregroundStyle(Self.goldAccent)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
 
             HStack {
