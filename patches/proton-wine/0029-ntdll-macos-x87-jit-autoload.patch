@@ -1,10 +1,10 @@
 Subject: [PATCH] ntdll: auto-load whisky_x87jit.dll for 32-bit native modules
 
 On i386 builds, after initial process DLL attachment completes and before
-the main executable entry point runs, load whisky_x87jit.dll (if present)
-and invoke x87jit_accelerate_module on non-builtin executables. This
-automatically translates verifiable x87 DSP/math functions to SSE2 without
-modifying game binaries or requiring environment settings.
+the main executable entry point runs, load whisky_x87jit.dll directly from
+Wine's WINEDLLDIR%u\i386-windows directory (avoiding app-dir/CWD search and
+working on existing prefixes without fake-dll stubs), invoke
+x87jit_accelerate_module on non-builtin executables, and unload the helper DLL.
 
 Skip when WHISKY_X87_JIT=0, when a debugger is attached, or for Wine
 internal executables.
@@ -13,7 +13,7 @@ internal executables.
 diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
 --- a/dlls/ntdll/loader.c
 +++ b/dlls/ntdll/loader.c
-@@ -4641,18 +4641,48 @@
+@@ -4641,18 +4641,67 @@
  #endif
  }
  
@@ -27,22 +27,39 @@ diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
 +
 +static void maybe_accelerate_x87_main_module( void *image_base )
 +{
-+    UNICODE_STRING dll_name = RTL_CONSTANT_STRING( L"whisky_x87jit.dll" );
++    static const WCHAR dll_suffix[] = L"\\whisky_x87jit.dll";
 +    ANSI_STRING proc_name = RTL_CONSTANT_STRING( "x87jit_accelerate_module" );
 +    int (CDECL *accelerate)( void *, const void *, struct x87jit_module_stats_abi * );
 +    struct x87jit_module_stats_abi stats = { 0 };
-+    WCHAR env_str[16];
++    WCHAR env_str[16], var_name[32];
++    UNICODE_STRING dll_path;
 +    HMODULE mod = NULL;
 +    void *proc = NULL;
++    DWORD i;
 +
 +    if (get_env( L"WHISKY_X87_JIT", env_str, sizeof(env_str) ) && env_str[0] == L'0') return;
-+    if (LdrLoadDll( NULL, 0, &dll_name, &mod ) != STATUS_SUCCESS || !mod) return;
-+    if (LdrGetProcedureAddress( mod, &proc_name, 0, &proc ) != STATUS_SUCCESS || !proc) return;
-+
-+    accelerate = proc;
-+    if (accelerate( image_base, NULL, &stats ) == 0 && stats.functions_patched)
-+        TRACE( "x87jit accelerated %p: found=%lu patched=%lu bytes=%Iu\n",
-+               image_base, stats.candidates_found, stats.functions_patched, stats.code_bytes_used );
++    for (i = 0; !mod; i++)
++    {
++        swprintf( var_name, ARRAY_SIZE(var_name), L"WINEDLLDIR%u", i );
++        if (get_env_var( var_name, wcslen(pe_dir) + ARRAY_SIZE(dll_suffix), &dll_path )) break;
++        if (dll_path.Length >= 4 * sizeof(WCHAR) &&
++            dll_path.Buffer[0] == L'\\' && dll_path.Buffer[1] == L'?' &&
++            dll_path.Buffer[2] == L'?' && dll_path.Buffer[3] == L'\\')
++            dll_path.Buffer[1] = L'\\';
++        RtlAppendUnicodeToString( &dll_path, pe_dir );
++        RtlAppendUnicodeToString( &dll_path, dll_suffix );
++        if (LdrLoadDll( NULL, 0, &dll_path, &mod ) != STATUS_SUCCESS) mod = NULL;
++        RtlFreeUnicodeString( &dll_path );
++    }
++    if (!mod) return;
++    if (LdrGetProcedureAddress( mod, &proc_name, 0, &proc ) == STATUS_SUCCESS && proc)
++    {
++        accelerate = proc;
++        if (accelerate( image_base, NULL, &stats ) == 0 && stats.functions_patched)
++            TRACE( "x87jit accelerated %p: found=%lu patched=%lu bytes=%Iu\n",
++                   image_base, stats.candidates_found, stats.functions_patched, stats.code_bytes_used );
++    }
++    LdrUnloadDll( mod );
 +}
 +#endif
 +
@@ -58,11 +75,13 @@ diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
      NTSTATUS status;
      ULONG_PTR cookie, port = 0;
      WINE_MODREF *wm;
++#ifdef __i386__
 +    void *x87_accel_base = NULL;
++#endif
  
      if (process_detaching) NtTerminateThread( GetCurrentThread(), 0 );
  
-@@ -4810,6 +4840,10 @@ void loader_init( CONTEXT *context, void **entry )
+@@ -4810,6 +4859,10 @@ void loader_init( CONTEXT *context, void **entry )
  
          NtQueryInformationProcess( GetCurrentProcess(), ProcessDebugPort, &port, sizeof(port), NULL );
          if (port) process_breakpoint();
@@ -73,7 +92,7 @@ diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
      }
      else
      {
-@@ -4820,4 +4854,7 @@ void loader_init( CONTEXT *context, void **entry )
+@@ -4820,4 +4873,7 @@ void loader_init( CONTEXT *context, void **entry )
      }
  
      RtlLeaveCriticalSection( &loader_section );

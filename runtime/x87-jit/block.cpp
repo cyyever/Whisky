@@ -91,22 +91,30 @@ struct ModRM {
     return (base == 5 && mod != 0) || index == 5;
   }
 
-  // Adjust top-level ESP-relative accesses that reach above the function's own
-  // stack frame into caller stack arguments (past saved EBP + JIT frame).
+  // Adjust ESP-relative accesses that reach above the function's own stack
+  // frame into caller stack arguments (past saved EBP + JIT frame).
+  // `frame_dist` is the byte distance from current ESP up to the bottom of the
+  // JIT frame (>= 0). Accesses below `frame_dist` stay untouched; at
+  // call_depth == 0 accesses >= `frame_dist` are shifted past the JIT frame;
+  // inside inlined callees (call_depth > 0) accesses reaching into the JIT
+  // frame are rejected for safety.
   [[nodiscard]] constexpr bool adjust_esp(unsigned call_depth,
-                                          int32_t esp_delta) noexcept {
+                                          int32_t frame_dist) noexcept {
     if (uses_ebp())
       return false;
-    if (mod == 3 || call_depth != 0)
+    if (mod == 3)
       return true;
     const bool uses_esp = has_sib ? ((sib & 7u) == 4) : (rm == 4);
     if (!uses_esp)
       return true;
     if (has_sib && ((sib >> 3) & 7u) != 4)
       return false;
-    const int32_t local_bytes = -esp_delta;
-    if (disp < local_bytes)
+    if (disp < 0)
+      return false;
+    if (disp < frame_dist)
       return true;
+    if (call_depth != 0)
+      return false; // Callee would read/corrupt the JIT stack frame.
     constexpr int32_t kShift = kJitFrameSize + 4;
     if (disp > std::numeric_limits<int32_t>::max() - kShift)
       return false;
@@ -654,9 +662,32 @@ public:
     return std::unexpected(X87JIT_UNSUPPORTED);
   }
 
+  // Emit LEA ESP, [ESP + delta] without modifying EFLAGS (preserves flags
+  // across inlined CALL/RET boundaries).
+  void emit_lea_esp(int32_t delta) noexcept {
+    emit8(0x8d);
+    if (delta >= -128 && delta <= 127) {
+      emit8(0x64);
+      emit8(0x24);
+      emit8(static_cast<uint8_t>(static_cast<int8_t>(delta)));
+    } else {
+      emit8(0xa4);
+      emit8(0x24);
+      emit32(static_cast<uint32_t>(delta));
+    }
+  }
+
+  static bool update_esp_delta(int32_t &esp_delta, int64_t change) noexcept {
+    const int64_t next = static_cast<int64_t>(esp_delta) + change;
+    if (next > 0 || next < -65536)
+      return false;
+    esp_delta = static_cast<int32_t>(next);
+    return true;
+  }
+
   // Emit one x87 instruction using current x87_map/x87_depth. Returns false if
   // unsupported or stack underflow/overflow.
-  bool emit_x87(const DecodedInsn &ins, unsigned call_depth, int32_t esp_delta,
+  bool emit_x87(const DecodedInsn &ins, unsigned call_depth, int32_t frame_dist,
                 const DecodedInsn *next_ins, bool next_is_branch_target,
                 bool &consumed_next) noexcept {
     ++x87_insns;
@@ -665,7 +696,7 @@ public:
     ModRM m = ins.m;
 
     if (m.mod < 3) {
-      if (!m.adjust_esp(call_depth, esp_delta))
+      if (!m.adjust_esp(call_depth, frame_dist))
         return false;
       if ((op == 0xd9 || op == 0xdd) &&
           (m.reg == 0 || m.reg == 2 || m.reg == 3)) {
@@ -689,16 +720,19 @@ public:
           } else {
             // Store-to-load peephole: FSTP m32 immediately followed by FLD m32
             // of the same memory operand (when next instruction is not a branch
-            // target). Keeps exact binary32 rounding + store, forwards in reg.
+            // target). Keeps exact binary32 rounding + store, forwards in reg,
+            // and runs x87_pop()/x87_push() to stay 100% synchronized with Pass 1.
             if (m.reg == 3 && next_ins && !next_is_branch_target &&
                 next_ins->kind == InsnKind::X87 && next_ins->op == 0xd9 &&
                 next_ins->m.mod < 3 && next_ins->m.reg == 0) {
               ModRM nm = next_ins->m;
-              if (nm.adjust_esp(call_depth, esp_delta) && nm.same_mem(m)) {
+              if (nm.adjust_esp(call_depth, frame_dist) && nm.same_mem(m)) {
                 const auto scratch = acquire_scratch(src);
                 emit_cvtsd2ss_rr(scratch.reg, src);
                 emit_movss_store(scratch.reg, m);
-                emit_cvtss2sd_rr(src, scratch.reg);
+                x87_pop();
+                const unsigned dst = x87_push();
+                emit_cvtss2sd_rr(dst, scratch.reg);
                 consumed_next = true;
                 return true;
               }
@@ -817,56 +851,66 @@ public:
   }
 
   // Straight-line callee inlining (call_depth >= 1).
+  // `parent_frame_dist` is the distance from callee-entry ESP up to the JIT
+  // frame bottom (so callee cannot read/corrupt the JIT frame).
   std::expected<uint16_t, x87jit_result>
   inline_straight_callee(x87jit_read_fn reader, void *ctx, uint32_t fn_addr,
-                         unsigned call_depth) noexcept {
-    if (call_depth > kMaxCallDepth)
+                         unsigned call_depth,
+                         int32_t parent_frame_dist) noexcept {
+    if (call_depth > kMaxCallDepth || parent_frame_dist < 0)
       return std::unexpected(X87JIT_UNSUPPORTED);
-    std::array<uint8_t, kMaxFnBytes> buf{};
-    const size_t avail = read_fn_bytes(reader, ctx, fn_addr, buf);
-    if (avail == 0)
+    auto *buf = static_cast<uint8_t *>(std::malloc(kMaxFnBytes));
+    if (!buf)
+      return std::unexpected(X87JIT_NO_MEMORY);
+    const size_t avail =
+        read_fn_bytes(reader, ctx, fn_addr, std::span<uint8_t>{buf, kMaxFnBytes});
+    if (avail == 0) {
+      std::free(buf);
       return std::unexpected(X87JIT_UNSUPPORTED);
-    const std::span<const uint8_t> bytes{buf.data(), avail};
+    }
+    const std::span<const uint8_t> bytes{buf, avail};
 
     int32_t esp_delta = 0;
     unsigned fn_insns = 0;
     for (size_t at = 0; at < bytes.size();) {
       if (failed || ++fn_insns > kMaxInsnsPerFn ||
-          ++total_insns > kMaxTotalInsns)
+          ++total_insns > kMaxTotalInsns) {
+        std::free(buf);
         return std::unexpected(X87JIT_UNSUPPORTED);
+      }
       auto d = decode_one(bytes, at, fn_addr);
-      if (!d)
+      if (!d) {
+        std::free(buf);
         return std::unexpected(d.error());
+      }
       at += d->len;
 
+      const int32_t cur_frame_dist = parent_frame_dist - esp_delta;
+
       if (d->kind == InsnKind::Ret) {
+        std::free(buf);
         if (esp_delta != 0)
           return std::unexpected(X87JIT_UNSUPPORTED);
         return static_cast<uint16_t>(d->imm);
       }
-      if (d->kind == InsnKind::Jmp || d->kind == InsnKind::Jcc)
+      if (d->kind == InsnKind::Jmp || d->kind == InsnKind::Jcc) {
+        std::free(buf);
         return std::unexpected(X87JIT_UNSUPPORTED);
+      }
 
       if (d->kind == InsnKind::CallRel32) {
-        emit8(0x83);
-        emit8(0xec);
-        emit8(0x04);
-        auto cret = inline_straight_callee(reader, ctx, d->target, call_depth + 1);
-        if (!cret)
+        emit_lea_esp(-4);
+        auto cret = inline_straight_callee(reader, ctx, d->target,
+                                           call_depth + 1, cur_frame_dist + 4);
+        if (!cret) {
+          std::free(buf);
           return cret;
-        const uint32_t pop_bytes = 4u + *cret;
-        if (pop_bytes <= 127) {
-          emit8(0x83);
-          emit8(0xc4);
-          emit8(pop_bytes);
-        } else {
-          emit8(0x81);
-          emit8(0xc4);
-          emit32(pop_bytes);
         }
-        esp_delta += static_cast<int32_t>(*cret);
-        if (esp_delta > 0)
+        emit_lea_esp(static_cast<int32_t>(4u + *cret));
+        if (!update_esp_delta(esp_delta, static_cast<int64_t>(*cret))) {
+          std::free(buf);
           return std::unexpected(X87JIT_UNSUPPORTED);
+        }
         continue;
       }
 
@@ -880,34 +924,39 @@ public:
           }
         }
         bool consumed_next = false;
-        if (!emit_x87(*d, call_depth, esp_delta, has_next ? &next_ins : nullptr,
-                      false, consumed_next))
+        if (!emit_x87(*d, call_depth, cur_frame_dist,
+                      has_next ? &next_ins : nullptr, false, consumed_next)) {
+          std::free(buf);
           return std::unexpected(X87JIT_UNSUPPORTED);
+        }
         if (consumed_next)
           at += next_ins.len;
         continue;
       }
 
-      if (!emit_non_x87(*d, call_depth, esp_delta))
+      if (!emit_non_x87(*d, call_depth, cur_frame_dist, esp_delta)) {
+        std::free(buf);
         return std::unexpected(X87JIT_UNSUPPORTED);
+      }
     }
+    std::free(buf);
     return std::unexpected(X87JIT_UNSUPPORTED);
   }
 
   // Emit a non-branch, non-call, non-x87 integer instruction.
   bool emit_non_x87(const DecodedInsn &ins, unsigned call_depth,
-                    int32_t &esp_delta) noexcept {
+                    int32_t frame_dist, int32_t &esp_delta) noexcept {
     ModRM m = ins.m;
     switch (ins.kind) {
     case InsnKind::Nop:
       return true;
     case InsnKind::PushReg:
-      esp_delta -= 4;
+      if (!update_esp_delta(esp_delta, -4))
+        return false;
       emit8(ins.op);
       return true;
     case InsnKind::PopReg:
-      esp_delta += 4;
-      if (esp_delta > 0)
+      if (!update_esp_delta(esp_delta, 4))
         return false;
       emit8(ins.op);
       return true;
@@ -916,14 +965,14 @@ public:
       emit32(static_cast<uint32_t>(ins.imm));
       return true;
     case InsnKind::MovMemImm8:
-      if (!m.adjust_esp(call_depth, esp_delta))
+      if (!m.adjust_esp(call_depth, frame_dist))
         return false;
       emit8(ins.op);
       emit_modrm(m.reg, m);
       emit8(static_cast<uint8_t>(static_cast<int8_t>(ins.imm)));
       return true;
     case InsnKind::MovMemImm32:
-      if (!m.adjust_esp(call_depth, esp_delta))
+      if (!m.adjust_esp(call_depth, frame_dist))
         return false;
       emit8(ins.op);
       emit_modrm(m.reg, m);
@@ -931,10 +980,12 @@ public:
       return true;
     case InsnKind::Grp81_83:
       if (m.mod == 3 && m.rm == 4) {
-        esp_delta += (m.reg == 0) ? ins.imm : -ins.imm;
-        if (esp_delta > 0)
+        const int64_t change = (m.reg == 0)
+                                   ? static_cast<int64_t>(ins.imm)
+                                   : -static_cast<int64_t>(ins.imm);
+        if (!update_esp_delta(esp_delta, change))
           return false;
-      } else if (!m.adjust_esp(call_depth, esp_delta)) {
+      } else if (!m.adjust_esp(call_depth, frame_dist)) {
         return false;
       }
       emit8(ins.op);
@@ -945,14 +996,14 @@ public:
         emit32(static_cast<uint32_t>(ins.imm));
       return true;
     case InsnKind::ShiftC1:
-      if (!m.adjust_esp(call_depth, esp_delta))
+      if (!m.adjust_esp(call_depth, frame_dist))
         return false;
       emit8(ins.op);
       emit_modrm(m.reg, m);
       emit8(static_cast<uint8_t>(ins.imm));
       return true;
     case InsnKind::GprModRM:
-      if (!m.adjust_esp(call_depth, esp_delta))
+      if (!m.adjust_esp(call_depth, frame_dist))
         return false;
       emit8(ins.op);
       emit_modrm(m.reg, m);
@@ -1131,33 +1182,40 @@ public:
                          false);
         break;
       case InsnKind::CallRel32: {
-        // Dry-run straight-line callee to determine net esp_delta + x87 effect.
-        BlockEmitter probe{};
-        probe.x87_map = st.x87_map;
-        probe.x87_depth = st.x87_depth;
-        auto cret = probe.inline_straight_callee(reader, ctx, ins.target, 1);
+        // Heap-allocate probe to avoid placing a 65 KB BlockEmitter on the stack.
+        auto *probe = static_cast<BlockEmitter *>(
+            std::calloc(1, sizeof(BlockEmitter)));
+        if (!probe) {
+          cfg_ok = false;
+          break;
+        }
+        probe->x87_map = st.x87_map;
+        probe->x87_depth = st.x87_depth;
+        auto cret = probe->inline_straight_callee(reader, ctx, ins.target, 1,
+                                                  -st.esp_delta + 4);
         if (!cret) {
           cfg_ok = false;
         } else {
-          st.esp_delta += static_cast<int32_t>(*cret);
-          st.x87_map = probe.x87_map;
-          st.x87_depth = static_cast<uint8_t>(probe.x87_depth);
-          if (st.esp_delta > 0)
+          st.x87_map = probe->x87_map;
+          st.x87_depth = static_cast<uint8_t>(probe->x87_depth);
+          if (!update_esp_delta(st.esp_delta, static_cast<int64_t>(*cret)))
             cfg_ok = false;
           else
             cfg_ok = enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st,
                              false);
         }
+        std::free(probe);
         break;
       }
       case InsnKind::PushReg:
-        st.esp_delta -= 4;
-        cfg_ok =
-            enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st, false);
+        if (!update_esp_delta(st.esp_delta, -4))
+          cfg_ok = false;
+        else
+          cfg_ok = enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st,
+                           false);
         break;
       case InsnKind::PopReg:
-        st.esp_delta += 4;
-        if (st.esp_delta > 0)
+        if (!update_esp_delta(st.esp_delta, 4))
           cfg_ok = false;
         else
           cfg_ok = enqueue(static_cast<uint16_t>(ins.guest_off + ins.len), st,
@@ -1165,8 +1223,10 @@ public:
         break;
       case InsnKind::Grp81_83:
         if (ins.m.mod == 3 && ins.m.rm == 4) {
-          st.esp_delta += (ins.m.reg == 0) ? ins.imm : -ins.imm;
-          if (st.esp_delta > 0) {
+          const int64_t change = (ins.m.reg == 0)
+                                     ? static_cast<int64_t>(ins.imm)
+                                     : -static_cast<int64_t>(ins.imm);
+          if (!update_esp_delta(st.esp_delta, change)) {
             cfg_ok = false;
             break;
           }
@@ -1291,24 +1351,14 @@ public:
         emit32(0);
         break;
       case InsnKind::CallRel32: {
-        emit8(0x83);
-        emit8(0xec);
-        emit8(0x04);
-        auto cret = inline_straight_callee(reader, ctx, ins.target, 1);
+        emit_lea_esp(-4);
+        auto cret = inline_straight_callee(reader, ctx, ins.target, 1,
+                                           -esp_delta + 4);
         if (!cret) {
           std::free(cfg);
           return std::unexpected(cret.error());
         }
-        const uint32_t pop_bytes = 4u + *cret;
-        if (pop_bytes <= 127) {
-          emit8(0x83);
-          emit8(0xc4);
-          emit8(pop_bytes);
-        } else {
-          emit8(0x81);
-          emit8(0xc4);
-          emit32(pop_bytes);
-        }
+        emit_lea_esp(static_cast<int32_t>(4u + *cret));
         break;
       }
       case InsnKind::X87: {
@@ -1322,7 +1372,7 @@ public:
           }
         }
         bool consumed_next = false;
-        if (!emit_x87(ins, 0, esp_delta, next_ptr, next_is_target,
+        if (!emit_x87(ins, 0, -esp_delta, next_ptr, next_is_target,
                       consumed_next)) {
           std::free(cfg);
           return std::unexpected(X87JIT_UNSUPPORTED);
@@ -1332,7 +1382,7 @@ public:
         break;
       }
       default:
-        if (!emit_non_x87(ins, 0, esp_delta)) {
+        if (!emit_non_x87(ins, 0, -esp_delta, esp_delta)) {
           std::free(cfg);
           return std::unexpected(X87JIT_UNSUPPORTED);
         }

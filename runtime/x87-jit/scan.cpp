@@ -18,6 +18,7 @@
 namespace {
 
 constexpr uint32_t kImageScnMemExecute = 0x20000000u;
+constexpr uint32_t kImageScnMemWrite = 0x80000000u;
 constexpr uint16_t kPe32Magic = 0x010bu;
 constexpr size_t kMaxExecSectionBytes = 32u * 1024u * 1024u;
 constexpr size_t kHashSlots = 65536; // power of 2
@@ -71,6 +72,15 @@ struct TargetSlot {
   return static_cast<uint64_t>(c.x87_insns) * (1u + 4u * c.loop_edges);
 }
 
+[[nodiscard]] constexpr bool candidate_better(const x87jit_candidate &a,
+                                              const x87jit_candidate &b) noexcept {
+  const uint64_t sa = candidate_score(a);
+  const uint64_t sb = candidate_score(b);
+  if (sa != sb)
+    return sa > sb;
+  return a.address < b.address;
+}
+
 } // namespace
 
 extern "C" size_t x87jit_scan_pe(x87jit_read_fn reader, void *ctx,
@@ -106,6 +116,7 @@ extern "C" size_t x87jit_scan_pe(x87jit_read_fn reader, void *ctx,
   const uint16_t opt_size = rd16(hdr.data() + pe_off + 20);
   if (opt_size < 0x60 || rd16(hdr.data() + pe_off + 24) != kPe32Magic)
     return 0;
+  const uint32_t size_of_image = rd32(hdr.data() + pe_off + 24 + 56);
 
   const uint32_t sec_table_off = pe_off + 24u + opt_size;
   if (num_secs == 0 || num_secs > 64 ||
@@ -124,18 +135,24 @@ extern "C" size_t x87jit_scan_pe(x87jit_read_fn reader, void *ctx,
 
   size_t found = 0;
 
-  for (uint16_t s = 0; s < num_secs && found < cap; ++s) {
+  for (uint16_t s = 0; s < num_secs; ++s) {
     const uint8_t *sh = hdr.data() + sec_table_off + static_cast<size_t>(s) * 40u;
     const uint32_t vsize = rd32(sh + 8);
     const uint32_t rva = rd32(sh + 12);
     const uint32_t rsize = rd32(sh + 16);
     const uint32_t chars = rd32(sh + 36);
-    if ((chars & kImageScnMemExecute) == 0)
+    // Skip non-executable or writable+executable sections (e.g. packed/UPX).
+    if ((chars & kImageScnMemExecute) == 0 || (chars & kImageScnMemWrite) != 0)
       continue;
 
     const size_t sec_len =
         (vsize && rsize) ? (vsize < rsize ? vsize : rsize) : (vsize ? vsize : rsize);
     if (sec_len < 16 || sec_len > kMaxExecSectionBytes)
+      continue;
+    if (size_of_image != 0 &&
+        static_cast<uint64_t>(rva) + sec_len > size_of_image)
+      continue;
+    if (static_cast<uint64_t>(image_base) + rva + sec_len > 0x100000000ull)
       continue;
     const uint32_t sec_va = image_base + rva;
 
@@ -184,8 +201,8 @@ extern "C" size_t x87jit_scan_pe(x87jit_read_fn reader, void *ctx,
       }
     }
 
-    // Validate each unique target that contains x87 opcodes.
-    for (size_t i = 0; i < kHashSlots && found < cap; ++i) {
+    // Validate each unique target that contains x87 opcodes, keeping top-cap by score.
+    for (size_t i = 0; i < kHashSlots; ++i) {
       if (table[i].addr == 0)
         continue;
       const uint32_t va = table[i].addr;
@@ -205,7 +222,7 @@ extern "C" size_t x87jit_scan_pe(x87jit_read_fn reader, void *ctx,
       if (!meets_threshold)
         continue;
 
-      out[found++] = x87jit_candidate{
+      const x87jit_candidate cand{
           .address = va,
           .x87_insns = info.x87_insns,
           .total_insns = info.total_insns,
@@ -213,6 +230,17 @@ extern "C" size_t x87jit_scan_pe(x87jit_read_fn reader, void *ctx,
           .call_refs = table[i].refs,
           .stolen_bytes = info.stolen_bytes,
       };
+      if (found < cap) {
+        out[found++] = cand;
+      } else {
+        size_t worst = 0;
+        for (size_t j = 1; j < cap; ++j) {
+          if (candidate_better(out[worst], out[j]))
+            worst = j;
+        }
+        if (candidate_better(cand, out[worst]))
+          out[worst] = cand;
+      }
     }
 
     std::free(sec_buf);
@@ -221,23 +249,56 @@ extern "C" size_t x87jit_scan_pe(x87jit_read_fn reader, void *ctx,
   std::free(table);
 
   // Sort highest-value x87 candidates first (deterministic tie-break by address).
-  std::sort(out, out + found,
-            [](const x87jit_candidate &a, const x87jit_candidate &b) noexcept {
-              const uint64_t sa = candidate_score(a);
-              const uint64_t sb = candidate_score(b);
-              if (sa != sb)
-                return sa > sb;
-              return a.address < b.address;
-            });
+  std::sort(out, out + found, candidate_better);
   return found;
 }
 
 #ifdef __i386__
 namespace {
 
+bool is_readable_protect(DWORD prot) noexcept {
+  if ((prot & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
+    return false;
+  switch (prot & 0xffu) {
+  case PAGE_READONLY:
+  case PAGE_READWRITE:
+  case PAGE_WRITECOPY:
+  case PAGE_EXECUTE_READ:
+  case PAGE_EXECUTE_READWRITE:
+  case PAGE_EXECUTE_WRITECOPY:
+    return true;
+  default:
+    return false;
+  }
+}
+
 bool read_local_mem(void *, uint32_t addr, void *out, size_t size) noexcept {
-  std::memcpy(out, reinterpret_cast<const void *>(static_cast<uintptr_t>(addr)),
-              size);
+  if (size == 0)
+    return true;
+  if (static_cast<uint64_t>(addr) + size > 0x100000000ull)
+    return false;
+  auto *dst = static_cast<uint8_t *>(out);
+  uint32_t cur = addr;
+  size_t rem = size;
+  while (rem > 0) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(cur)),
+                     &mbi, sizeof(mbi)) != sizeof(mbi))
+      return false;
+    if (mbi.State != MEM_COMMIT || !is_readable_protect(mbi.Protect))
+      return false;
+    const uintptr_t region_end =
+        reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    if (region_end <= static_cast<uintptr_t>(cur))
+      return false;
+    const size_t avail = region_end - static_cast<uintptr_t>(cur);
+    const size_t chunk = rem < avail ? rem : avail;
+    std::memcpy(dst, reinterpret_cast<const void *>(static_cast<uintptr_t>(cur)),
+                chunk);
+    cur += static_cast<uint32_t>(chunk);
+    dst += chunk;
+    rem -= chunk;
+  }
   return true;
 }
 
@@ -281,6 +342,7 @@ x87jit_accelerate_module(void *module_base,
   struct PendingPatch {
     uint32_t orig_va;
     uint32_t jit_va;
+    uint32_t stolen_bytes;
   };
   auto *patches = static_cast<PendingPatch *>(
       std::calloc(n, sizeof(PendingPatch)));
@@ -297,6 +359,20 @@ x87jit_accelerate_module(void *module_base,
     const x87jit_candidate &c = cands[i];
     if (c.stolen_bytes < 5 || c.stolen_bytes > 16)
       continue;
+    // Keep the 8-byte atomic entry patch within a single 4 KB page.
+    if ((c.address & 0xfffu) > 0xff8u)
+      continue;
+    // Reject overlapping entry patches.
+    bool overlaps = false;
+    for (size_t p = 0; p < patch_count; ++p) {
+      if (c.address < patches[p].orig_va + patches[p].stolen_bytes &&
+          patches[p].orig_va < c.address + c.stolen_bytes) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (overlaps)
+      continue;
     cursor = (cursor + 15u) & ~size_t{15u};
     if (cursor + 32u + 512u > kSlabSize)
       break;
@@ -305,9 +381,8 @@ x87jit_accelerate_module(void *module_base,
     const size_t tramp_off = cursor;
     const uint32_t tramp_va =
         static_cast<uint32_t>(reinterpret_cast<uintptr_t>(slab + tramp_off));
-    std::memcpy(slab + tramp_off,
-                reinterpret_cast<const void *>(static_cast<uintptr_t>(c.address)),
-                c.stolen_bytes);
+    if (!read_local_mem(nullptr, c.address, slab + tramp_off, c.stolen_bytes))
+      continue;
     slab[tramp_off + c.stolen_bytes] = 0xe9;
     const uint32_t resume_va = c.address + c.stolen_bytes;
     const uint32_t tramp_rel = resume_va - (tramp_va + c.stolen_bytes + 5u);
@@ -324,7 +399,7 @@ x87jit_accelerate_module(void *module_base,
     const uint32_t jit_va =
         static_cast<uint32_t>(reinterpret_cast<uintptr_t>(slab + cursor));
     cursor += info.code_bytes;
-    patches[patch_count++] = PendingPatch{c.address, jit_va};
+    patches[patch_count++] = PendingPatch{c.address, jit_va, c.stolen_bytes};
   }
 
   DWORD old = 0;
@@ -342,14 +417,26 @@ x87jit_accelerate_module(void *module_base,
     auto *entry = reinterpret_cast<uint8_t *>(
         static_cast<uintptr_t>(patches[i].orig_va));
     DWORD orig_prot = 0, ignored = 0;
-    if (!VirtualProtect(entry, 5, PAGE_EXECUTE_READWRITE, &orig_prot))
+    if (!VirtualProtect(entry, 8, PAGE_EXECUTE_READWRITE, &orig_prot))
       continue;
-    entry[0] = 0xe9;
+    uint64_t expected = 0;
+    std::memcpy(&expected, entry, 8);
+    uint8_t patched_bytes[8];
+    std::memcpy(patched_bytes, &expected, 8);
+    patched_bytes[0] = 0xe9;
     const uint32_t rel = patches[i].jit_va - (patches[i].orig_va + 5u);
-    std::memcpy(entry + 1, &rel, 4);
-    FlushInstructionCache(GetCurrentProcess(), entry, 5);
-    VirtualProtect(entry, 5, orig_prot, &ignored);
-    ++patched;
+    std::memcpy(patched_bytes + 1, &rel, 4);
+    uint64_t desired = 0;
+    std::memcpy(&desired, patched_bytes, 8);
+    const bool ok =
+        InterlockedCompareExchange64(
+            reinterpret_cast<volatile LONG64 *>(entry),
+            static_cast<LONG64>(desired),
+            static_cast<LONG64>(expected)) == static_cast<LONG64>(expected);
+    FlushInstructionCache(GetCurrentProcess(), entry, 8);
+    VirtualProtect(entry, 8, orig_prot, &ignored);
+    if (ok)
+      ++patched;
   }
 
   if (stats) {

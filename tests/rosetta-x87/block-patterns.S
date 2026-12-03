@@ -113,6 +113,46 @@ _test_mix_loop:
 .Lmix_done:
  ret
 
+/* Regression test for FSTP m32 + FLD m32 peephole when freed reg != top reg.
+ * void __cdecl test_peephole_xmm_order(float *out, float a, float b)
+ * Expects out[0] = a + b, out[1] = a. */
+.globl _test_peephole_xmm_order
+_test_peephole_xmm_order:
+ movl 4(%esp), %eax
+ flds 8(%esp)          /* st0 = a (xmm0) */
+ flds 12(%esp)         /* st0 = b (xmm1), st1 = a (xmm0) */
+ fxch %st(1)           /* st0 = a (xmm0), st1 = b (xmm1) */
+ fstps 4(%eax)         /* stores a to out[1], pops xmm0; st0 = b (xmm1) */
+ flds 4(%eax)          /* peephole must push into xmm0, not clobber xmm1 */
+ faddp %st, %st(1)     /* a + b */
+ fstps (%eax)          /* out[0] = a + b */
+ ret
+
+/* Regression test for EFLAGS preservation across an inlined call rel32.
+ * void __cdecl test_call_preserves_eflags(float *out, int flag, float x)
+ * Expects *out = flag ? (x*x + x) : (x*x - x). */
+eflags_leaf:
+ flds 4(%esp)
+ fmuls 4(%esp)
+ ret $4
+
+.globl _test_call_preserves_eflags
+_test_call_preserves_eflags:
+ movl 4(%esp), %eax
+ movl 8(%esp), %ecx
+ movl 12(%esp), %edx
+ pushl %edx            /* arg x */
+ testl %ecx, %ecx      /* sets ZF when flag == 0 */
+ call eflags_leaf      /* inlined: must preserve ZF */
+ je .Leflags_zero
+ fadds 12(%esp)
+ jmp .Leflags_store
+.Leflags_zero:
+ fsubs 12(%esp)
+.Leflags_store:
+ fstps (%eax)
+ ret
+
 .section .rdata,"dr"
 .align 8
 gain_const:

@@ -126,6 +126,10 @@ extern void __attribute__((stdcall))
 test_reverb_step(void *obj, float input, float *out0, float *out1);
 extern void __attribute__((cdecl))
 test_mix_loop(float *dst, const float *src, uint32_t n, float gain);
+extern void __attribute__((cdecl))
+test_peephole_xmm_order(float *out, float a, float b);
+extern void __attribute__((cdecl))
+test_call_preserves_eflags(float *out, int flag, float x);
 
 struct reverb_obj {
   float *buf;
@@ -250,6 +254,50 @@ int main(void) {
   for (unsigned i = 0; i < 64; ++i)
     assert(dst_a[i] == dst_b[i]);
   assert(lfast == 2 && lslow == 0);
+
+  /* Regression #2: FSTP m32 + FLD m32 peephole register order */
+  uint8_t *peep_code = VirtualAlloc(NULL, X87JIT_MAX_BLOCK_BYTES,
+                                    MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  assert(peep_code != NULL);
+  uint32_t pfast = 0, pslow = 0;
+  size_t pwritten = 0;
+  assert(x87jit_build_block(read_self_mem, NULL,
+                            (uint32_t)(uintptr_t)test_peephole_xmm_order,
+                            (uint32_t)(uintptr_t)&pfast,
+                            (uint32_t)(uintptr_t)&pslow, peep_code,
+                            X87JIT_MAX_BLOCK_BYTES, &pwritten) == X87JIT_OK);
+  assert(VirtualProtect(peep_code, pwritten, PAGE_EXECUTE_READ, &old));
+  assert(FlushInstructionCache(GetCurrentProcess(), peep_code, pwritten));
+  typedef void(__attribute__((cdecl)) * peep_fn)(float *, float, float);
+  peep_fn jit_peep = (peep_fn)(void *)peep_code;
+  float pout_a[2] = {0}, pout_b[2] = {0};
+  test_peephole_xmm_order(pout_a, 3.0f, 10.0f);
+  jit_peep(pout_b, 3.0f, 10.0f);
+  assert(pout_a[0] == 13.0f && pout_b[0] == 13.0f &&
+         pout_a[1] == 3.0f && pout_b[1] == 3.0f && pfast == 1 && pslow == 0);
+
+  /* Regression #3: EFLAGS preserved across inlined CallRel32 */
+  uint8_t *ef_code = VirtualAlloc(NULL, X87JIT_MAX_BLOCK_BYTES,
+                                  MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  assert(ef_code != NULL);
+  uint32_t efast = 0, eslow = 0;
+  size_t ewritten = 0;
+  assert(x87jit_build_block(read_self_mem, NULL,
+                            (uint32_t)(uintptr_t)test_call_preserves_eflags,
+                            (uint32_t)(uintptr_t)&efast,
+                            (uint32_t)(uintptr_t)&eslow, ef_code,
+                            X87JIT_MAX_BLOCK_BYTES, &ewritten) == X87JIT_OK);
+  assert(VirtualProtect(ef_code, ewritten, PAGE_EXECUTE_READ, &old));
+  assert(FlushInstructionCache(GetCurrentProcess(), ef_code, ewritten));
+  typedef void(__attribute__((cdecl)) * ef_fn)(float *, int, float);
+  ef_fn jit_ef = (ef_fn)(void *)ef_code;
+  float ef0_a = 0, ef0_b = 0, ef1_a = 0, ef1_b = 0;
+  test_call_preserves_eflags(&ef0_a, 0, 4.0f);
+  jit_ef(&ef0_b, 0, 4.0f);
+  test_call_preserves_eflags(&ef1_a, 1, 4.0f);
+  jit_ef(&ef1_b, 1, 4.0f);
+  assert(ef0_a == 12.0f && ef0_b == 12.0f &&
+         ef1_a == 20.0f && ef1_b == 20.0f && efast == 2 && eslow == 0);
 
   printf("block-wine: PASS written=%zu loop_written=%zu fast=%u slow=%u max_err=%g\n",
          written, lwritten, fast_cnt, slow_cnt, (double)max_err);
