@@ -21,6 +21,7 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage("killOnTerminate") var killOnTerminate = true
     @ObservedObject private var bottleVM = BottleVM.shared
+    @Environment(\.colorScheme) private var colorScheme
 
     private var followSystemProxy: Binding<Bool> {
         Binding(
@@ -36,16 +37,32 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Toggle("Stop apps when quitting Flagon", isOn: $killOnTerminate)
-            Toggle("config.followSystemProxy", isOn: followSystemProxy)
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                Toggle("Stop apps when quitting Flagon", isOn: $killOnTerminate)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                Divider()
+                    .opacity(0.4)
+                    .padding(.horizontal, 16)
+                Toggle("config.followSystemProxy", isOn: followSystemProxy)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(FlagonTheme.cardFill(for: colorScheme))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(FlagonTheme.cardBorder(for: colorScheme), lineWidth: 0.85)
+            )
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
+        .padding(20)
         .background(FlagonCanvasBackground())
         .tint(FlagonTheme.goldAccent)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(width: ViewWidth.medium)
+        .frame(width: ViewWidth.small)
     }
 }
 

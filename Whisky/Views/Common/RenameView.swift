@@ -24,6 +24,7 @@ struct RenameView: View {
 
     @State private var name: String = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     init(_ title: LocalizedStringKey, name: String, renameAction: @escaping (String) -> Void) {
         self.title = Text(title)
@@ -35,8 +36,12 @@ struct RenameView: View {
         NavigationStack {
             Form {
                 TextField("rename.name", text: $name)
+                    .listRowBackground(FlagonTheme.cardFill(for: colorScheme))
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .background(FlagonCanvasBackground())
+            .toolbarBackground(.hidden, for: .windowToolbar)
             .navigationTitle(title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -57,6 +62,7 @@ struct RenameView: View {
                 submit()
             }
         }
+        .tint(FlagonTheme.goldAccent)
         .fixedSize(horizontal: false, vertical: true)
         .frame(minWidth: ViewWidth.small)
     }

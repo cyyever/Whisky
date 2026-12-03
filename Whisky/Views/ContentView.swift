@@ -280,9 +280,11 @@ struct ContentView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.regularMaterial)
+            .background(FlagonTheme.statusFill(for: colorScheme))
             .overlay(alignment: .bottom) {
-                Divider()
+                Rectangle()
+                    .fill(FlagonTheme.trayBorder(for: colorScheme))
+                    .frame(height: 0.75)
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("banner.wineSkew")

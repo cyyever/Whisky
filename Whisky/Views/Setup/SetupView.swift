@@ -28,19 +28,18 @@ struct SetupView: View {
     var firstTime: Bool = true
 
     var body: some View {
-        VStack {
-            NavigationStack(path: $path) {
-                WelcomeView(path: $path, showSetup: $showSetup, firstTime: firstTime)
-                    .navigationBarBackButtonHidden(true)
-                    .navigationDestination(for: SetupStage.self) { stage in
-                        switch stage {
-                        case .rosetta:
-                            RosettaView(path: $path, showSetup: $showSetup)
-                        }
+        NavigationStack(path: $path) {
+            WelcomeView(path: $path, showSetup: $showSetup, firstTime: firstTime)
+                .navigationBarBackButtonHidden(true)
+                .navigationDestination(for: SetupStage.self) { stage in
+                    switch stage {
+                    case .rosetta:
+                        RosettaView(path: $path, showSetup: $showSetup)
                     }
-            }
+                }
         }
-        .padding()
+        .background(FlagonCanvasBackground())
+        .tint(FlagonTheme.goldAccent)
         .interactiveDismissDisabled()
     }
 }

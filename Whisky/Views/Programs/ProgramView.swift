@@ -21,6 +21,7 @@ import SwiftUI
 struct ProgramView: View {
     @ObservedObject var program: Program
     @ObservedObject var bottle: Bottle
+    @Environment(\.colorScheme) private var colorScheme
     @State private var cachedIconImage: Image?
     @AppStorage("configSectionExapnded") private var configSectionExpanded: Bool = true
     @AppStorage("envArgsSectionExpanded") private var envArgsSectionExpanded: Bool = true
@@ -37,8 +38,10 @@ struct ProgramView: View {
                         Text(locale.pretty()).id(locale)
                     }
                 }
+                .listRowBackground(FlagonTheme.cardFill(for: colorScheme))
             }
             EnvironmentArgView(program: program, isExpanded: $envArgsSectionExpanded)
+                .listRowBackground(FlagonTheme.cardFill(for: colorScheme))
         }
         .scrollContentBackground(.hidden)
         .background(FlagonCanvasBackground())

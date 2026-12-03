@@ -19,39 +19,41 @@
 import SwiftUI
 
 struct RosettaView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @State private var installing: Bool = true
     @State private var successful: Bool = true
     @Binding var path: [SetupStage]
     @Binding var showSetup: Bool
 
     var body: some View {
-        VStack {
-            Text("setup.rosetta")
-                .font(.title)
-                .fontWeight(.bold)
-            Text("setup.rosetta.subtitle")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+        VStack(spacing: 16) {
+            VStack(spacing: 6) {
+                Text("setup.rosetta")
+                    .font(.system(.title2, design: .serif).weight(.semibold))
+                Text("setup.rosetta.subtitle")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
             Group {
                 if installing {
                     ProgressView()
-                        .scaleEffect(2)
+                        .scaleEffect(1.5)
                 } else {
                     if successful {
                         Image(systemName: "checkmark.circle")
                             .resizable()
-                            .foregroundStyle(.green)
-                            .frame(width: 80, height: 80)
+                            .foregroundStyle(FlagonTheme.gold(for: colorScheme))
+                            .frame(width: 64, height: 64)
                     } else {
-                        VStack {
+                        VStack(spacing: 12) {
                             Image(systemName: "xmark.circle")
                                 .resizable()
-                                .foregroundStyle(.red)
-                                .frame(width: 80, height: 80)
-                                .padding(.bottom, 20)
+                                .foregroundStyle(.red.opacity(0.85))
+                                .frame(width: 64, height: 64)
                             Text("setup.rosetta.fail")
                                 .font(.subheadline)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -72,11 +74,13 @@ struct RosettaView: View {
                             await checkOrInstall()
                         }
                     }
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                 }
             }
         }
-        .frame(width: 400, height: 200)
+        .padding(24)
+        .frame(width: 420, height: 270)
         .onAppear {
             Task.detached {
                 await checkOrInstall()
