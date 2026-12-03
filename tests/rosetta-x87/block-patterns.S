@@ -1,0 +1,95 @@
+/* Synthetic 3-level nested x87 reverb/comb/biquad pattern for block-test. */
+.text
+
+/* Level 3 (leaf): float __thiscall leaf_biquad(struct reverb_obj *ecx, float x) */
+leaf_biquad:
+ flds 20(%ecx)         /* b0 */
+ fmuls 4(%esp)         /* b0 * x */
+ flds 24(%ecx)         /* b1 */
+ fmuls 40(%ecx)        /* b1 * x1 */
+ faddp %st, %st(1)
+ flds 28(%ecx)         /* b2 */
+ fmuls 44(%ecx)        /* b2 * x2 */
+ faddp %st, %st(1)
+ flds 32(%ecx)         /* a1 */
+ fmuls 48(%ecx)        /* a1 * y1 */
+ fsubrp %st, %st(1)    /* DE E9: st(1) - st(0) */
+ flds 36(%ecx)         /* a2 */
+ fmuls 52(%ecx)        /* a2 * y2 */
+ fsubrp %st, %st(1)
+ flds 40(%ecx)         /* x1 -> x2 */
+ fstps 44(%ecx)
+ flds 4(%esp)          /* x -> x1 */
+ fstps 40(%ecx)
+ flds 48(%ecx)         /* y1 -> y2 */
+ fstps 52(%ecx)
+ fsts 48(%ecx)         /* y -> y1 */
+ ret $4
+
+/* Level 2 (comb): float __thiscall mid_comb(struct reverb_obj *ecx, float x) */
+mid_comb:
+ subl $8, %esp
+ pushl %esi
+ movl %ecx, %esi
+ movl 8(%esi), %eax    /* pos */
+ subl 4(%esi), %eax    /* pos - delay */
+ movl 0(%esi), %ecx    /* buf */
+ addl $1, %eax
+ andl 12(%esi), %eax   /* & mask */
+ pushl %ecx
+ flds (%ecx,%eax,4)
+ movl %esi, %ecx
+ fstps (%esp)
+ call leaf_biquad
+ fmuls 16(%esi)        /* * feedback */
+ fadds 16(%esp)        /* + input x */
+ movl 8(%esi), %eax
+ movl 0(%esi), %edx
+ addl $1, %eax
+ andl 12(%esi), %eax
+ movl %eax, 8(%esi)
+ fsts (%edx,%eax,4)
+ popl %esi
+ addl $8, %esp
+ ret $4
+
+/* Level 1 (top): void __stdcall test_reverb_step(void *obj, float in, float *o0, float *o1) */
+.globl _test_reverb_step@16
+_test_reverb_step@16:
+ subl $16, %esp
+ pushl %esi
+ pushl %edi
+ /* Stack layout: [esp+0]=edi, [esp+4]=esi, [esp+8..23]=locals, [esp+24]=ret,
+  * [esp+28]=obj, [esp+32]=in, [esp+36]=o0, [esp+40]=o1 */
+ movl 28(%esp), %esi   /* obj */
+ movl 36(%esp), %edi   /* o0 */
+ pushl %ecx
+ flds 36(%esp)         /* input */
+ fstps (%esp)
+ movl %esi, %ecx
+ call mid_comb
+ fstps 8(%esp)         /* t0 (local) */
+ pushl %ecx
+ flds 12(%esp)         /* t0 (shifted +4 by pushl %ecx) */
+ fstps (%esp)
+ movl %esi, %ecx
+ call mid_comb
+ fstps 12(%esp)        /* t1 (local) */
+ flds 8(%esp)
+ fmull gain_const
+ flds 12(%esp)
+ faddp %st, %st(1)
+ fstps (%edi)          /* *o0 = t0 * 0.75 + t1 */
+ flds (%edi)
+ fchs
+ movl 40(%esp), %eax   /* o1 */
+ fstps (%eax)          /* *o1 = -(*o0) */
+ popl %edi
+ popl %esi
+ addl $16, %esp
+ ret $16
+
+.section .rdata,"dr"
+.align 8
+gain_const:
+ .double 0.75

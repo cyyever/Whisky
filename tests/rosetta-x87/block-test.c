@@ -1,0 +1,214 @@
+/* Native sanitizer/fuzz + Wine i386 differential test for x87jit_build_block. */
+#include "x87-jit.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef __i386__
+struct mem_reader {
+  uint32_t base;
+  const uint8_t *data;
+  size_t size;
+};
+
+static bool read_mem_buf(void *ctx, uint32_t addr, void *out, size_t size) {
+  const struct mem_reader *r = ctx;
+  if (addr < r->base)
+    return false;
+  uint64_t off = (uint64_t)(addr - r->base);
+  if (off > r->size || size > r->size - off)
+    return false;
+  memcpy(out, r->data + off, size);
+  return true;
+}
+
+/* Host native sanitizer & fuzz test */
+int main(void) {
+  /* Simple straight-line function with m32 load, m64 mul, fchs, ret 4:
+   *   flds [esp+4]   : d9 44 24 04
+   *   fchs           : d9 e0
+   *   fstps [ecx]    : d9 19
+   *   ret 4          : c2 04 00
+   */
+  const uint8_t simple[] = {0xd9, 0x44, 0x24, 0x04, 0xd9, 0xe0,
+                            0xd9, 0x19, 0xc2, 0x04, 0x00};
+  struct mem_reader r = {.base = 0x401000, .data = simple, .size = sizeof(simple)};
+  uint8_t out[X87JIT_MAX_BLOCK_BYTES];
+  size_t written = 0;
+  assert(x87jit_build_block(read_mem_buf, &r, 0x401000, 0, 0, out, sizeof(out),
+                            &written) == X87JIT_OK);
+  assert(written > 0 && written < sizeof(out));
+
+  /* Nested call inlining test: caller at 0x401000 calls callee at 0x401020. */
+  uint8_t nested[64];
+  memset(nested, 0xcc, sizeof(nested));
+  /* caller (0x401000): push ecx; flds [esp+8]; fstps [esp]; call +0x11; fstps [ecx]; ret 4 */
+  const uint8_t caller[] = {
+      0x51,                   /* push ecx */
+      0xd9, 0x44, 0x24, 0x08, /* flds [esp+8] */
+      0xd9, 0x1c, 0x24,       /* fstps [esp] */
+      0xe8, 0x13, 0x00, 0x00, 0x00, /* call 0x401020 (at 0x40100d -> 0x401020) */
+      0xd9, 0x19,             /* fstps [ecx] */
+      0xc2, 0x04, 0x00        /* ret 4 */
+  };
+  /* callee (0x401020): flds [esp+4]; fchs; ret 4 */
+  const uint8_t callee[] = {0xd9, 0x44, 0x24, 0x04, 0xd9, 0xe0, 0xc2, 0x04, 0x00};
+  memcpy(nested, caller, sizeof(caller));
+  memcpy(nested + 0x20, callee, sizeof(callee));
+  struct mem_reader rn = {.base = 0x401000, .data = nested, .size = sizeof(nested)};
+  assert(x87jit_build_block(read_mem_buf, &rn, 0x401000, 0, 0, out, sizeof(out),
+                            &written) == X87JIT_OK);
+  assert(written > 0);
+
+  /* Rejection tests: branch, ebp usage, stack imbalance, recursion */
+  const uint8_t bad_branch[] = {0xeb, 0x00, 0xc3};
+  struct mem_reader rb = {.base = 0x401000, .data = bad_branch, .size = sizeof(bad_branch)};
+  assert(x87jit_build_block(read_mem_buf, &rb, 0x401000, 0, 0, out, sizeof(out),
+                            &written) == X87JIT_UNSUPPORTED);
+
+  const uint8_t bad_ebp[] = {0x8b, 0x45, 0x08, 0xc3}; /* mov eax, [ebp+8]; ret */
+  struct mem_reader re = {.base = 0x401000, .data = bad_ebp, .size = sizeof(bad_ebp)};
+  assert(x87jit_build_block(read_mem_buf, &re, 0x401000, 0, 0, out, sizeof(out),
+                            &written) == X87JIT_UNSUPPORTED);
+
+  const uint8_t bad_recur[] = {0xe8, 0xfb, 0xff, 0xff, 0xff, 0xc3}; /* call self */
+  struct mem_reader rr = {.base = 0x401000, .data = bad_recur, .size = sizeof(bad_recur)};
+  assert(x87jit_build_block(read_mem_buf, &rr, 0x401000, 0, 0, out, sizeof(out),
+                            &written) == X87JIT_UNSUPPORTED);
+
+  /* Fuzz 100,000 random byte buffers under ASan+UBSan */
+  uint32_t seed = 0x87b10c4u;
+  uint8_t fuzz[256];
+  unsigned accepted = 0;
+  for (unsigned i = 0; i < 100000; ++i) {
+    seed = seed * 1664525u + 1013904223u;
+    size_t n = 1 + (seed % sizeof(fuzz));
+    for (size_t j = 0; j < n; ++j) {
+      seed = seed * 1664525u + 1013904223u;
+      fuzz[j] = (uint8_t)(seed >> 24);
+    }
+    struct mem_reader rf = {.base = 0x401000, .data = fuzz, .size = n};
+    if (x87jit_build_block(read_mem_buf, &rf, 0x401000, 0, 0, out, sizeof(out),
+                           &written) == X87JIT_OK)
+      ++accepted;
+  }
+  printf("block-host: simple, nested, rejection, and 100000 fuzz cases passed (accepted=%u)\n",
+         accepted);
+  return 0;
+}
+#else
+/* Wine i386 live execution & differential test */
+#include <windows.h>
+#include <xmmintrin.h>
+
+static bool read_self_mem(void *ctx, uint32_t addr, void *out, size_t size) {
+  (void)ctx;
+  memcpy(out, (const void *)(uintptr_t)addr, size);
+  return true;
+}
+
+/* Synthetic reverb-like 3-level hierarchy compiled with -mno-sse (x87!) in
+ * block-patterns.S or inline assembly. */
+extern void __attribute__((stdcall))
+test_reverb_step(void *obj, float input, float *out0, float *out1);
+
+struct reverb_obj {
+  float *buf;
+  uint32_t delay;
+  uint32_t pos;
+  uint32_t mask;
+  float feedback;
+  float b0, b1, b2, a1, a2;
+  float x1, x2, y1, y2;
+};
+
+static uintptr_t g_code_base;
+static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
+  PCONTEXT c = ep->ContextRecord;
+  printf("CRASH code=%08lx eip=%08lx (off=%ld) eax=%08lx ecx=%08lx edx=%08lx "
+         "esi=%08lx edi=%08lx esp=%08lx ebp=%08lx\n",
+         ep->ExceptionRecord->ExceptionCode, c->Eip,
+         (long)(c->Eip - g_code_base), c->Eax, c->Ecx, c->Edx, c->Esi, c->Edi,
+         c->Esp, c->Ebp);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+int main(void) {
+  setvbuf(stdout, NULL, _IONBF, 0);
+  AddVectoredExceptionHandler(1, crash_handler);
+  uint8_t *code = VirtualAlloc(NULL, X87JIT_MAX_BLOCK_BYTES,
+                               MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  assert(code != NULL);
+  g_code_base = (uintptr_t)code;
+  uint32_t fast_cnt = 0, slow_cnt = 0;
+  size_t written = 0;
+  enum x87jit_result res = x87jit_build_block(
+      read_self_mem, NULL, (uint32_t)(uintptr_t)test_reverb_step,
+      (uint32_t)(uintptr_t)&fast_cnt, (uint32_t)(uintptr_t)&slow_cnt, code,
+      X87JIT_MAX_BLOCK_BYTES, &written);
+  if (res != X87JIT_OK) {
+    printf("FAIL: x87jit_build_block returned %d\n", (int)res);
+    return 1;
+  }
+  DWORD old;
+  assert(VirtualProtect(code, written, PAGE_EXECUTE_READ, &old));
+  assert(FlushInstructionCache(GetCurrentProcess(), code, written));
+
+  typedef void(__attribute__((stdcall)) * step_fn)(void *, float, float *, float *);
+  step_fn jit_step = (step_fn)(void *)code;
+
+  float ring_a[64] = {0}, ring_b[64] = {0};
+  struct reverb_obj a = {.buf = ring_a, .delay = 7, .pos = 0, .mask = 63,
+                         .feedback = 0.45f, .b0 = 0.25f, .b1 = 0.25f, .b2 = 0.125f,
+                         .a1 = -0.25f, .a2 = 0.125f};
+  struct reverb_obj b = a;
+  b.buf = ring_b;
+
+  /* Test under PC24 (0x007f) and PC53 (0x027f) */
+  const uint16_t cws[2] = {0x007f, 0x027f};
+  float max_err = 0.0f;
+  for (int mode = 0; mode < 2; ++mode) {
+    uint16_t cw = cws[mode];
+    __asm__ volatile("fninit; fldcw %0" : : "m"(cw));
+    for (int i = 0; i < 1000; ++i) {
+      float in = (i < 16) ? (0.5f - 0.03f * (float)i) : 0.0f;
+      float o0a = 0, o1a = 0, o0b = 0, o1b = 0;
+      test_reverb_step(&a, in, &o0a, &o1a);
+      jit_step(&b, in, &o0b, &o1b);
+      float e0 = fabsf(o0a - o0b), e1 = fabsf(o1a - o1b);
+      float tol = (mode == 1) ? 0.0f : 1e-6f * (1.0f + fabsf(o0a));
+      if (e0 > max_err) max_err = e0;
+      if (e1 > max_err) max_err = e1;
+      if (!(e0 <= tol && e1 <= tol)) {
+        printf("MISMATCH mode=%d i=%d orig=(%g,%g) jit=(%g,%g) err=(%g,%g)\n",
+               mode, i, (double)o0a, (double)o1a, (double)o0b, (double)o1b,
+               (double)e0, (double)e1);
+        return 2;
+      }
+    }
+  }
+  assert(fast_cnt == 2000 && slow_cnt == 0);
+
+  /* Test fallback when x87 stack is nonempty */
+  __asm__ volatile("fninit; fld1");
+  float o0 = 0, o1 = 0;
+  jit_step(&b, 0.25f, &o0, &o1);
+  double sentinel = 0;
+  __asm__ volatile("fstpl %0" : "=m"(sentinel));
+  assert(sentinel == 1.0 && slow_cnt == 1);
+
+  /* Test fallback when an exception is unmasked */
+  uint16_t unmasked = 0x007e;
+  __asm__ volatile("fninit; fldcw %0" : : "m"(unmasked));
+  jit_step(&b, 0.25f, &o0, &o1);
+  uint16_t cw_after = 0;
+  __asm__ volatile("fnstcw %0" : "=m"(cw_after));
+  assert(cw_after == unmasked && slow_cnt == 2);
+
+  printf("block-wine: PASS written=%zu fast=%u slow=%u max_err=%g\n", written,
+         fast_cnt, slow_cnt, (double)max_err);
+  return 0;
+}
+#endif
