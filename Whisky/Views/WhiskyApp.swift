@@ -28,6 +28,7 @@ struct WhiskyApp: App {
         WindowGroup("Flagon") {
             ContentView(showSetup: $showSetup)
                 .frame(minWidth: 480, minHeight: 340)
+                .tint(FlagonTheme.goldAccent)
                 .environmentObject(BottleVM.shared)
                 .onAppear {
                     NSWindow.allowsAutomaticWindowTabbing = false

@@ -40,47 +40,31 @@ struct ProgramView: View {
             }
             EnvironmentArgView(program: program, isExpanded: $envArgsSectionExpanded)
         }
-        .bottomBar {
-            HStack {
-                Spacer()
-                Button("button.showInFinder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([program.url])
-                }
-                Button("button.run") {
-                    program.run()
-                }
-                .disabled(isLaunching)
-                if isLaunching {
-                    Spacer()
-                        .frame(width: 10)
-                    if let statusText = bottle.launchingStatus {
-                        Text(statusText)
-                            .foregroundStyle(.secondary)
-                            .font(.footnote)
-                    }
-                    ProgressView()
-                        .controlSize(.small)
-                }
-            }
-            .padding()
-        }
+        .scrollContentBackground(.hidden)
+        .background(FlagonCanvasBackground())
         .toolbar {
             if let image = cachedIconImage {
                 ToolbarItem(id: "ProgramViewIcon", placement: .navigation) {
                     image
                         .resizable()
-                        .frame(width: 25, height: 25)
-                        .padding(.trailing, 5)
+                        .frame(width: 24, height: 24)
+                        .padding(.trailing, 4)
                 }
-            } else {
-                ToolbarItem(id: "ProgramViewIcon", placement: .navigation) {
-                    Image(systemName: "app.dashed")
-                        .resizable()
-                        .frame(width: 25, height: 25)
-                        .padding(.trailing, 5)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                if isLaunching {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Button {
+                        program.run()
+                    } label: {
+                        Label("button.run", systemImage: "play.fill")
+                    }
                 }
             }
         }
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .navigationTitle(program.name)
         .formStyle(.grouped)
         .animation(.whiskyDefault, value: configSectionExpanded)

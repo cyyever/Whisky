@@ -24,6 +24,7 @@ struct PinView: View {
     @ObservedObject var program: Program
     @State var pin: PinnedProgram  // swiftlint:disable:this private_swiftui_state
     @Binding var path: NavigationPath
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var image: Image?
     @State private var showRenameSheet = false
@@ -32,7 +33,7 @@ struct PinView: View {
     @State private var isHovered = false
     @State private var isDropTargeted = false
 
-    private static let goldAccent = Color(red: 0.83, green: 0.67, blue: 0.34)
+    private var gold: Color { FlagonTheme.gold(for: colorScheme) }
 
     private var isLaunching: Bool {
         bottle.isLaunching(program.url)
@@ -78,7 +79,7 @@ struct PinView: View {
                     if isLaunching {
                         Text(bottle.launchingStatus ?? String(localized: "launch.startingShort"))
                             .font(.caption)
-                            .foregroundStyle(Self.goldAccent)
+                            .foregroundStyle(gold)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -88,32 +89,44 @@ struct PinView: View {
             .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(.regularMaterial)
+                    .fill(FlagonTheme.cardFill(for: colorScheme))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        isDropTargeted
-                            ? Self.goldAccent
-                            : (isLaunching
-                                ? Self.goldAccent.opacity(pulse ? 0.35 : 0.85)
-                                : (isHovered ? Self.goldAccent.opacity(0.5) : Color.primary.opacity(0.08))),
-                        lineWidth: isDropTargeted ? 2 : (isHovered || isLaunching ? 1.25 : 0.75)
-                    )
+                Group {
+                    if isDropTargeted {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(gold, lineWidth: 2)
+                    } else if isLaunching {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(gold.opacity(pulse ? 0.35 : 0.88), lineWidth: 1.35)
+                    } else if isHovered {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(gold.opacity(0.60), lineWidth: 1.15)
+                    } else {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(FlagonTheme.cardBorder(for: colorScheme), lineWidth: 0.85)
+                    }
+                }
             )
             .overlay {
                 if isDropTargeted {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(.ultraThinMaterial)
+                        .fill(FlagonTheme.cardFill(for: colorScheme).opacity(0.92))
                         .overlay {
                             Label("Run with \(name)", systemImage: "arrow.down.doc")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(Self.goldAccent)
+                                .foregroundStyle(gold)
                                 .padding(.horizontal, 10)
                         }
                 }
             }
-            .shadow(color: Color.black.opacity(isHovered ? 0.12 : 0.04), radius: isHovered ? 8 : 3, y: isHovered ? 3 : 1)
+            .shadow(
+                color: Color(red: 0.06, green: 0.04, blue: 0.02).opacity(
+                    isHovered ? (colorScheme == .dark ? 0.36 : 0.14) : (colorScheme == .dark ? 0.22 : 0.06)
+                ),
+                radius: isHovered ? 12 : 4,
+                y: isHovered ? 5 : 2
+            )
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)

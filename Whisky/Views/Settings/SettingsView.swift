@@ -41,6 +41,9 @@ struct SettingsView: View {
             Toggle("config.followSystemProxy", isOn: followSystemProxy)
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(FlagonCanvasBackground())
+        .tint(FlagonTheme.goldAccent)
         .fixedSize(horizontal: false, vertical: true)
         .frame(width: ViewWidth.medium)
     }

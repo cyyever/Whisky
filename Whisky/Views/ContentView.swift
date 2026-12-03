@@ -21,6 +21,7 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject var bottleVM: BottleVM
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var showSetup: Bool
 
     @State private var path = NavigationPath()
@@ -30,8 +31,9 @@ struct ContentView: View {
     @State private var installError: String?
     @State private var addCardHovered: Bool = false
 
-    private static let goldAccent = Color(red: 0.83, green: 0.67, blue: 0.34)
     private let gridLayout = [GridItem(.adaptive(minimum: 168, maximum: 220), spacing: 14)]
+
+    private var gold: Color { FlagonTheme.gold(for: colorScheme) }
 
     private var availableBottles: [Bottle] {
         bottleVM.bottles.filter(\.isAvailable)
@@ -47,29 +49,43 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if programLoading, let statusText = loadingStatus {
-                        statusBanner(statusText)
-                    }
+            ZStack {
+                FlagonCanvasBackground()
 
-                    ForEach(availableBottles) { bottle in
-                        BottleLaunchingBanner(bottle: bottle)
-                    }
-
-                    LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 14) {
-                        ForEach(standaloneBottles) { bottle in
-                            StandaloneAppCard(bottle: bottle, path: $path)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if programLoading, let statusText = loadingStatus {
+                            statusBanner(statusText)
                         }
-                        addProgramCard
-                    }
 
-                    ForEach(groupedBottles) { bottle in
-                        SharedAppGroupView(bottle: bottle, gridLayout: gridLayout, path: $path)
+                        ForEach(availableBottles) { bottle in
+                            BottleLaunchingBanner(bottle: bottle)
+                        }
+
+                        LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 14) {
+                            ForEach(standaloneBottles) { bottle in
+                                StandaloneAppCard(bottle: bottle, path: $path)
+                            }
+                            addProgramCard
+                        }
+
+                        ForEach(groupedBottles) { bottle in
+                            SharedAppGroupView(bottle: bottle, gridLayout: gridLayout, path: $path)
+                        }
                     }
+                    .padding(24)
                 }
-                .padding(24)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Text(verbatim: "莫使金樽空对月")
+                        .font(.system(size: 11, weight: .regular, design: .serif))
+                        .tracking(3.5)
+                        .foregroundStyle(gold.opacity(colorScheme == .dark ? 0.30 : 0.42))
+                        .padding(.bottom, 12)
+                        .padding(.top, 4)
+                        .allowsHitTesting(false)
+                }
             }
+            .toolbarBackground(.hidden, for: .windowToolbar)
             .navigationDestination(for: Program.self) { program in
                 ProgramView(program: program, bottle: program.bottle)
             }
@@ -118,10 +134,13 @@ struct ContentView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(
+            FlagonTheme.statusFill(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Self.goldAccent.opacity(0.45), lineWidth: 1)
+                .strokeBorder(gold.opacity(0.45), lineWidth: 1)
         )
         .transition(.move(edge: .top).combined(with: .opacity))
     }
@@ -152,8 +171,8 @@ struct ContentView: View {
         } label: {
             VStack(spacing: 10) {
                 Image(systemName: "plus.circle")
-                    .font(.system(size: 28, weight: .light))
-                    .foregroundStyle(addCardHovered ? Self.goldAccent : .secondary)
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(addCardHovered ? gold : .secondary)
                 Text("button.addProgram")
                     .font(.callout.weight(.medium))
                     .foregroundStyle(addCardHovered ? .primary : .secondary)
@@ -164,12 +183,16 @@ struct ContentView: View {
             .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.primary.opacity(addCardHovered ? 0.05 : 0.02))
+                    .fill(
+                        addCardHovered
+                            ? gold.opacity(colorScheme == .dark ? 0.08 : 0.07)
+                            : FlagonTheme.trayFill(for: colorScheme).opacity(0.55)
+                    )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(
-                        addCardHovered ? Self.goldAccent.opacity(0.55) : Color.primary.opacity(0.14),
+                        addCardHovered ? gold.opacity(0.65) : FlagonTheme.trayBorder(for: colorScheme),
                         style: StrokeStyle(lineWidth: 1, dash: [5, 4])
                     )
             )
@@ -288,6 +311,7 @@ private struct StandaloneAppCard: View {
 
 private struct SharedAppGroupView: View {
     @ObservedObject var bottle: Bottle
+    @Environment(\.colorScheme) private var colorScheme
     let gridLayout: [GridItem]
     @Binding var path: NavigationPath
 
@@ -298,8 +322,8 @@ private struct SharedAppGroupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(groupTitle, systemImage: "link")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12, weight: .medium, design: .serif))
+                .foregroundStyle(FlagonTheme.gold(for: colorScheme).opacity(0.85))
 
             LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 14) {
                 ForEach(bottle.pinnedPrograms, id: \.id) { pinnedProgram in
@@ -315,11 +339,11 @@ private struct SharedAppGroupView: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.ultraThinMaterial)
+                .fill(FlagonTheme.trayFill(for: colorScheme))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                .strokeBorder(FlagonTheme.trayBorder(for: colorScheme), lineWidth: 0.75)
         )
         .onChange(of: bottle.settings.pins.count) {
             BottleVM.shared.objectWillChange.send()
@@ -329,7 +353,7 @@ private struct SharedAppGroupView: View {
 
 private struct BottleLaunchingBanner: View {
     @ObservedObject var bottle: Bottle
-    private static let goldAccent = Color(red: 0.83, green: 0.67, blue: 0.34)
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if !bottle.launchingPrograms.isEmpty, let statusText = bottle.launchingStatus {
@@ -342,10 +366,13 @@ private struct BottleLaunchingBanner: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(
+                FlagonTheme.statusFill(for: colorScheme),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Self.goldAccent.opacity(0.45), lineWidth: 1)
+                    .strokeBorder(FlagonTheme.gold(for: colorScheme).opacity(0.45), lineWidth: 1)
             )
             .transition(.move(edge: .top).combined(with: .opacity))
         }
