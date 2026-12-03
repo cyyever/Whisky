@@ -1,0 +1,83 @@
+Subject: [PATCH] ntdll: auto-load whisky_x87jit.dll for 32-bit native modules
+
+On i386 builds, after initial process DLL attachment completes and before
+the main executable entry point runs, load whisky_x87jit.dll (if present)
+and invoke x87jit_accelerate_module on non-builtin executables. This
+automatically translates verifiable x87 DSP/math functions to SSE2 without
+modifying game binaries or requiring environment settings.
+
+Skip when WHISKY_X87_JIT=0, when a debugger is attached, or for Wine
+internal executables.
+
+---
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -4641,18 +4641,48 @@
+ #endif
+ }
+ 
++#ifdef __i386__
++struct x87jit_module_stats_abi
++{
++    ULONG candidates_found;
++    ULONG functions_patched;
++    SIZE_T code_bytes_used;
++};
++
++static void maybe_accelerate_x87_main_module( void *image_base )
++{
++    UNICODE_STRING dll_name = RTL_CONSTANT_STRING( L"whisky_x87jit.dll" );
++    ANSI_STRING proc_name = RTL_CONSTANT_STRING( "x87jit_accelerate_module" );
++    int (CDECL *accelerate)( void *, const void *, struct x87jit_module_stats_abi * );
++    struct x87jit_module_stats_abi stats = { 0 };
++    WCHAR env_str[16];
++    HMODULE mod = NULL;
++    void *proc = NULL;
++
++    if (get_env( L"WHISKY_X87_JIT", env_str, sizeof(env_str) ) && env_str[0] == L'0') return;
++    if (LdrLoadDll( NULL, 0, &dll_name, &mod ) != STATUS_SUCCESS || !mod) return;
++    if (LdrGetProcedureAddress( mod, &proc_name, 0, &proc ) != STATUS_SUCCESS || !proc) return;
++
++    accelerate = proc;
++    if (accelerate( image_base, NULL, &stats ) == 0 && stats.functions_patched)
++        TRACE( "x87jit accelerated %p: found=%lu patched=%lu bytes=%Iu\n",
++               image_base, stats.candidates_found, stats.functions_patched, stats.code_bytes_used );
++}
++#endif
++
+ /******************************************************************
+  *		loader_init
+  *
+  * Attach to all the loaded dlls.
+  * If this is the first time, perform the full process initialization.
+  */
+ void loader_init( CONTEXT *context, void **entry )
+ {
+     static int attach_done;
+     NTSTATUS status;
+     ULONG_PTR cookie, port = 0;
+     WINE_MODREF *wm;
++    void *x87_accel_base = NULL;
+ 
+     if (process_detaching) NtTerminateThread( GetCurrentThread(), 0 );
+ 
+@@ -4810,6 +4840,10 @@ void loader_init( CONTEXT *context, void **entry )
+ 
+         NtQueryInformationProcess( GetCurrentProcess(), ProcessDebugPort, &port, sizeof(port), NULL );
+         if (port) process_breakpoint();
++#ifdef __i386__
++        if (!port && !(wm->ldr.Flags & LDR_WINE_INTERNAL))
++            x87_accel_base = wm->ldr.DllBase;
++#endif
+     }
+     else
+     {
+@@ -4820,4 +4854,7 @@ void loader_init( CONTEXT *context, void **entry )
+     }
+ 
+     RtlLeaveCriticalSection( &loader_section );
++#ifdef __i386__
++    if (x87_accel_base) maybe_accelerate_x87_main_module( x87_accel_base );
++#endif
+ }

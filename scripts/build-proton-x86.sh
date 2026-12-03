@@ -265,6 +265,11 @@ rm -f "$WINE_STAGE/bin/"{widl,winebuild,winecpp,winedump,wineg++,winegcc,winemak
 cd "$WINE_STAGE/bin"
 [ ! -f wine64 ] && ln -s wine wine64
 
+# Build and install standalone C++26 x87-to-SSE2 runtime accelerator DLL (i386)
+echo "=== Building whisky_x87jit.dll (C++26) ==="
+make -C "$PROJECT_DIR/runtime/x87-jit" OUT="$WINE_SRC/build/whisky-x87-jit" dll
+cp "$WINE_SRC/build/whisky-x87-jit/whisky_x87jit.dll" "$WINE_STAGE/lib/wine/i386-windows/whisky_x87jit.dll"
+
 "$PROJECT_DIR/scripts/sign-wine.sh" "$WINE_STAGE"
 
 # Use VERSION for the plist. Shallow or tarball-based checkouts may lack the matching Wine tags.

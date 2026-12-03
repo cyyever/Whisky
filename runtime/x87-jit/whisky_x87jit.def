@@ -1,0 +1,11 @@
+LIBRARY whisky_x87jit.dll
+EXPORTS
+    x87jit_accelerate_module
+    x87jit_scan_pe
+    x87jit_build_block
+    x87jit_build_block_ex
+    x87jit_build_image
+    x87jit_compile
+    x87jit_entry
+    x87jit_get_stats
+    x87jit_destroy
