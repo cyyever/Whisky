@@ -41,6 +41,11 @@ struct WhiskyApp: App {
         // Don't ask me how this works, it just does
         .handlesExternalEvents(matching: ["{same path of URL?}"])
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Flagon") {
+                    Self.showAboutPanel()
+                }
+            }
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .newItem) {
                 Button("open.bottle") {
@@ -81,6 +86,50 @@ struct WhiskyApp: App {
         Settings {
             SettingsView()
         }
+    }
+
+    static func showAboutPanel() {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineSpacing = 3
+
+        let credits = NSMutableAttributedString(
+            string: "\"Don't leave your golden flagon staring at the moon with nothing inside.\"\n— Li Bai (trans. Arthur Cooper)\n\n",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: .regular),
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: paragraph,
+            ]
+        )
+        credits.append(
+            NSAttributedString(
+                string: "proton-wine 11 · Mullion · DXVK · KosmicKrisp · x87-JIT\n",
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                    .foregroundColor: NSColor.labelColor,
+                    .paragraphStyle: paragraph,
+                ]
+            )
+        )
+        credits.append(
+            NSAttributedString(
+                string: "Originally derived from Whisky (GPLv3) by Isaac Marovitz & contributors",
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 10),
+                    .foregroundColor: NSColor.tertiaryLabelColor,
+                    .paragraphStyle: paragraph,
+                ]
+            )
+        )
+
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [
+            .applicationName: "Flagon",
+            .credits: credits,
+        ]
+        if let sha = Bundle.main.infoDictionary?["FlagonBuildSHA"] as? String {
+            options[.version] = sha
+        }
+        NSApplication.shared.orderFrontStandardAboutPanel(options: options)
     }
 
     static func killBottles() {

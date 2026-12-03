@@ -12,8 +12,7 @@ See [`CLAUDE.md`](CLAUDE.md) and [`docs/`](docs) for architecture and troublesho
 
 ## Requirements
 
-- Apple Silicon (M-series), macOS 27.0+
-- Windows 11 bottle mode (older bottles migrate automatically)
+Apple Silicon (M-series) · macOS 27.0+
 
 ## Install
 
