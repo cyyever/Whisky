@@ -157,6 +157,8 @@ public:
 
   bool emit(const x87_ir &ir, uint32_t original, unsigned object_bytes,
             uint32_t fast_counter, uint32_t slow_counter) noexcept {
+    if (ir.count == 0 || ir.count > X87_MAX_OPS)
+      return false;
     const unsigned frame = kSlots + 4u * ir.slot_count;
     stack(false, frame);
     mxcsr(3, kMxcsr); // stmxcsr

@@ -16,6 +16,7 @@
 #include <utility>
 
 namespace x87jit {
+namespace {
 
 constexpr unsigned kMaxCallDepth = 4;
 constexpr unsigned kMaxInsnsPerFn = 512;
@@ -1155,20 +1156,22 @@ public:
       AbstractState st = cfg->in_state[idx];
 
       switch (ins.kind) {
-      case InsnKind::Ret:
-        if (st.esp_delta != 0 || st.x87_depth > 1) {
+      case InsnKind::Ret: {
+        const auto imm = static_cast<uint16_t>(ins.imm);
+        const bool bad_ret =
+            st.esp_delta != 0 || st.x87_depth > 1 ||
+            (has_ret && (ret_imm != imm || ret_depth != st.x87_depth ||
+                         (ret_depth == 1 && ret_reg0 != st.x87_map[0])));
+        if (bad_ret) {
           cfg_ok = false;
         } else if (!has_ret) {
           has_ret = true;
-          ret_imm = static_cast<uint16_t>(ins.imm);
+          ret_imm = imm;
           ret_depth = st.x87_depth;
           ret_reg0 = st.x87_depth ? st.x87_map[0] : 0;
-        } else if (ret_imm != static_cast<uint16_t>(ins.imm) ||
-                   ret_depth != st.x87_depth ||
-                   (ret_depth == 1 && ret_reg0 != st.x87_map[0])) {
-          cfg_ok = false;
         }
         break;
+      }
       case InsnKind::Jmp:
         if (ins.target <= ins.guest_off)
           ++loop_edges;
@@ -1428,6 +1431,7 @@ public:
   }
 };
 
+} // namespace
 } // namespace x87jit
 
 extern "C" enum x87jit_result

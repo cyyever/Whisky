@@ -16,7 +16,9 @@ namespace {
 
   if (base == 4) {
     // Only ESP, without an index register.
-    if (at == bytes.size() || bytes[at++] != 0x24)
+    if (at == bytes.size())
+      return false;
+    if (bytes[at++] != 0x24)
       return false;
   } else if (base != 1) {
     return false;

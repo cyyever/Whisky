@@ -20,7 +20,7 @@ namespace {
 constexpr uint32_t kImageScnMemExecute = 0x20000000u;
 constexpr uint32_t kImageScnMemWrite = 0x80000000u;
 constexpr uint16_t kPe32Magic = 0x010bu;
-constexpr size_t kMaxExecSectionBytes = 32u * 1024u * 1024u;
+constexpr size_t kMaxExecSectionBytes = size_t{32} * 1024u * 1024u;
 constexpr size_t kHashSlots = 65536; // power of 2
 constexpr size_t kHashMask = kHashSlots - 1;
 
