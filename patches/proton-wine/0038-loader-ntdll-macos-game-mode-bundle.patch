@@ -1,0 +1,61 @@
+Subject: [PATCH] loader/ntdll: support .app bundle wineloader for macOS Game Mode
+
+When Wine is launched from <WineRoot>/Game.app/Contents/MacOS/wine,
+loader/main.c resolves <WineRoot>/lib/wine/x86_64-unix/ntdll.so without
+requiring out-of-bundle symlinks (preserving strict codesign), and
+ntdll/unix/loader.c preserves the .app bundle executable as wineloader
+so child processes (e.g. games spawned by Steam) inherit Game.app.
+
+---
+--- a/loader/main.c
++++ b/loader/main.c
+@@ -171,6 +171,19 @@
+ 
+     if ((p = remove_tail( dir, "/loader" )))
+         path = build_path( p, "dlls/ntdll/ntdll.so" );
++#ifdef __APPLE__
++    else if ((p = remove_tail( dir, "/Contents/MacOS" )))
++    {
++        char *slash = strrchr( p, '/' );
++        if (slash && slash != p)
++        {
++            *slash = 0;
++            path = build_path( p, "lib/wine/x86_64-unix/ntdll.so" );
++        }
++        else
++            path = build_path( dir, "ntdll.so" );
++    }
++#endif
+     else
+         path = build_path( dir, "ntdll.so" );
+ 
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -71,6 +71,7 @@
+ # include <pthread.h>
+ # include <mach/mach.h>
+ # include <mach/mach_error.h>
++# include <mach-o/dyld.h>
+ # include <mach-o/getsect.h>
+ # include <crt_externs.h>
+ # ifndef _POSIX_SPAWN_DISABLE_ASLR
+@@ -446,6 +447,19 @@
+         bin_dir = build_relative_path( dll_dir, LIBDIR "/wine", BINDIR );
+         data_dir = build_relative_path( dll_dir, LIBDIR "/wine", DATADIR "/wine" );
+         wineloader = build_path( ntdll_dir, "wine" );
++#ifdef __APPLE__
++        {
++            char self_path[PATH_MAX], real_self[PATH_MAX];
++            uint32_t self_size = sizeof(self_path);
++            if (!_NSGetExecutablePath( self_path, &self_size ) &&
++                realpath( self_path, real_self ) &&
++                strstr( real_self, ".app/Contents/MacOS/" ))
++            {
++                free( (char *)wineloader );
++                wineloader = strdup( real_self );
++            }
++        }
++#endif
+     }
+ 
+     set_dll_path();

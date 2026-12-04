@@ -70,7 +70,7 @@ extension Program {
         }
         do {
             try await Wine.runProgram(
-                at: url, bottle: bottle, environment: generateEnvironment()
+                at: url, bottle: bottle, environment: generateEnvironment(), gameMode: true
             )
             if isSteam {
                 let targetBottle = bottle

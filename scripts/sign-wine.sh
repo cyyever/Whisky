@@ -17,6 +17,13 @@ for relative in bin/wine lib/wine/x86_64-unix/wine; do
     codesign --verify --strict "$launcher"
 done
 
+# Sign the Game.app bundle used for macOS Game Mode (LSSupportsGameMode).
+game_app="$1/Game.app"
+if [ -d "$game_app" ]; then
+    codesign --force --sign - --identifier dev.cyyever.Flagon.wine-game --timestamp=none "$game_app"
+    codesign --verify --strict "$game_app"
+fi
+
 # Re-sign winemetal.so after install_name_tool adds @loader_path/../.. to its LC_RPATH.
 winemetal_so="$1/lib/wine/x86_64-unix/winemetal.so"
 if [ -f "$winemetal_so" ]; then

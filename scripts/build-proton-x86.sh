@@ -269,6 +269,45 @@ echo "=== Building whisky_x87jit.dll (C++26) ==="
 make -C "$PROJECT_DIR/runtime/x87-jit" OUT="$WINE_SRC/build/whisky-x87-jit" dll
 cp "$WINE_SRC/build/whisky-x87-jit/whisky_x87jit.dll" "$WINE_STAGE/lib/wine/i386-windows/whisky_x87jit.dll"
 
+# Create a minimal Game.app bundle around the Wine loader so macOS gamepolicyd
+# automatically enables Game Mode when games launched via Steam/platforms enter
+# fullscreen, while keeping Flagon.app as public.app-category.utilities and
+# bin/wine64 as a non-game launcher for utilities/non-game apps.
+echo "=== Creating Game.app bundle for macOS Game Mode ==="
+GAME_APP="$WINE_STAGE/Game.app"
+mkdir -p "$GAME_APP/Contents/MacOS"
+cp "$WINE_STAGE/lib/wine/x86_64-unix/wine" "$GAME_APP/Contents/MacOS/wine"
+cat > "$GAME_APP/Contents/Info.plist" <<'GAMEPLISTEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>wine</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.cyyever.Flagon.wine-game</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Flagon Game</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.games</string>
+	<key>LSSupportsGameMode</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>
+GAMEPLISTEOF
+
 "$PROJECT_DIR/scripts/sign-wine.sh" "$WINE_STAGE"
 
 # Use VERSION for the plist. Shallow or tarball-based checkouts may lack the matching Wine tags.

@@ -32,6 +32,20 @@ public class Wine {
     public static func wineBinary(for bottle: Bottle?) -> URL {
         binFolder(for: bottle).appending(path: "wine64")
     }
+    /// Path to the Game.app Wine loader bundle for macOS Game Mode.
+    /// Falls back to `wineBinary(for:)` if `Game.app` is not present.
+    public static func gameWineBinary(for bottle: Bottle?) -> URL {
+        let gameLoader = binFolder(for: bottle)
+            .deletingLastPathComponent()
+            .appending(path: "Game.app")
+            .appending(path: "Contents")
+            .appending(path: "MacOS")
+            .appending(path: "wine")
+        if FileManager.default.isExecutableFile(atPath: gameLoader.path(percentEncoded: false)) {
+            return gameLoader
+        }
+        return wineBinary(for: bottle)
+    }
     /// Path to the `wineserver` binary for a bottle's selected backend
     private static func wineserverBinary(for bottle: Bottle?) -> URL {
         binFolder(for: bottle).appending(path: "wineserver")
@@ -130,7 +144,7 @@ public class Wine {
     /// installers, where callers act on the *result* of the install.
     public static func runProgram(
         at url: URL, args: [String] = [], bottle: Bottle,
-        environment: [String: String] = [:], waitForExit: Bool = false
+        environment: [String: String] = [:], waitForExit: Bool = false, gameMode: Bool = false
     ) async throws {
         // Windows 11 is the fixed target. Migrate older prefixes before their
         // first launch, and only record it after winecfg has completed.
@@ -170,10 +184,11 @@ public class Wine {
         // that only reproduces under the GUI launch needs somewhere for the trace to
         // land. Default WINEDEBUG is `-all`, so the file stays near-empty unless a
         // bottle or per-program setting asks for channels.
+        let launcher = gameMode ? gameWineBinary(for: bottle) : wineBinary(for: bottle)
         let process = Process()
-        process.executableURL = wineBinary(for: bottle)
+        process.executableURL = launcher
         process.arguments = allArgs
-        process.currentDirectoryURL = wineBinary(for: bottle).deletingLastPathComponent()
+        process.currentDirectoryURL = launcher.deletingLastPathComponent()
         // As in `runProcess`, merge Whisky's environment with inherited values.
         let wineEnv = constructWineEnvironment(for: bottle, environment: environment)
         process.environment = ProcessInfo.processInfo.environment
