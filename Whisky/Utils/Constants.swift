@@ -47,6 +47,15 @@ enum FlagonTheme {
         return .system(size: size, weight: .regular, design: .serif)
     }
 
+    /// Editorial serif (Apple New York) for English titles & labels, pairing with the bronze seal script.
+    static func titleFont(size: CGFloat = 15, weight: Font.Weight = .semibold) -> Font {
+        .system(size: size, weight: weight, design: .serif)
+    }
+
+    static func captionFont(size: CGFloat = 11.5, weight: Font.Weight = .medium) -> Font {
+        .system(size: size, weight: weight, design: .serif)
+    }
+
     static func gold(for scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color(red: 0.85, green: 0.69, blue: 0.39)

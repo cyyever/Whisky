@@ -125,7 +125,7 @@ struct ContentView: View {
             ProgressView()
                 .controlSize(.small)
             Text(statusText)
-                .font(.callout.weight(.medium))
+                .font(FlagonTheme.titleFont(size: 13.5, weight: .medium))
             Spacer()
         }
         .padding(.horizontal, 14)
@@ -170,7 +170,8 @@ struct ContentView: View {
                     .font(.system(size: 24, weight: .light))
                     .foregroundStyle(addCardHovered ? gold : .secondary)
                 Text("button.addProgram")
-                    .font(.callout.weight(.medium))
+                    .font(FlagonTheme.titleFont(size: 14, weight: .medium))
+                    .tracking(0.25)
                     .foregroundStyle(addCardHovered ? .primary : .secondary)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)

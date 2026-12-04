@@ -30,6 +30,7 @@ struct PinView: View {
     @State private var showRenameSheet = false
     @State private var name: String = ""
     @State private var pulse = false
+    @State private var ringAngle: Double = 0
     @State private var isHovered = false
     @State private var isDropTargeted = false
 
@@ -45,45 +46,74 @@ struct PinView: View {
             program.run()
         } label: {
             VStack(alignment: .leading, spacing: 10) {
-                ZStack {
-                    if let image {
-                        image
-                            .resizable()
-                            .interpolation(.high)
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 44, height: 44)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    } else {
-                        Image(systemName: "app.dashed")
-                            .font(.system(size: 30, weight: .light))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44)
+                HStack(alignment: .top) {
+                    ZStack {
+                        if let image {
+                            image
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 44, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .scaleEffect(isLaunching ? 0.90 : 1.0)
+                        } else {
+                            Image(systemName: "app.dashed")
+                                .font(.system(size: 30, weight: .light))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44)
+                        }
+
+                        if isLaunching {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(gold.opacity(0.20), lineWidth: 2)
+                                .frame(width: 50, height: 50)
+
+                            Circle()
+                                .trim(from: 0.0, to: 0.68)
+                                .stroke(
+                                    AngularGradient(
+                                        gradient: Gradient(colors: [gold.opacity(0.0), gold]),
+                                        center: .center
+                                    ),
+                                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                                )
+                                .frame(width: 52, height: 52)
+                                .rotationEffect(.degrees(ringAngle))
+                        }
                     }
+                    .frame(width: 48, height: 48)
+
+                    Spacer(minLength: 4)
 
                     if isLaunching {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(.ultraThinMaterial)
-                            .frame(width: 44, height: 44)
-                        ProgressView()
-                            .controlSize(.small)
+                        Circle()
+                            .fill(gold)
+                            .frame(width: 6, height: 6)
+                            .opacity(pulse ? 1.0 : 0.25)
+                            .padding(.top, 4)
                     }
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name)
-                        .font(.callout.weight(.semibold))
+                        .font(FlagonTheme.titleFont(size: 15, weight: .semibold))
+                        .tracking(0.25)
                         .foregroundStyle(.primary)
-                        .lineLimit(2, reservesSpace: false)
+                        .lineLimit(1)
                         .truncationMode(.tail)
 
                     if isLaunching {
                         Text(bottle.launchingStatus ?? String(localized: "launch.startingShort"))
-                            .font(.caption)
+                            .font(FlagonTheme.captionFont(size: 11.5, weight: .regular))
+                            .italic()
                             .foregroundStyle(gold)
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                            .truncationMode(.tail)
+                            .id(bottle.launchingStatus ?? "starting")
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                 }
+                .animation(.easeInOut(duration: 0.22), value: bottle.launchingStatus)
             }
             .padding(14)
             .frame(maxWidth: .infinity, minHeight: 112, maxHeight: 112, alignment: .topLeading)
@@ -142,12 +172,17 @@ struct PinView: View {
         }
         .onChange(of: isLaunching, initial: true) { _, launching in
             if launching {
+                ringAngle = 0
+                withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
+                    ringAngle = 360
+                }
                 withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
                     pulse = true
                 }
             } else {
                 withAnimation(.easeOut(duration: 0.2)) {
                     pulse = false
+                    ringAngle = 0
                 }
             }
         }
