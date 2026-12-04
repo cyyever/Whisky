@@ -279,128 +279,40 @@ struct PinView: View {
     }
 }
 
-/// Pouring amber-gold wine animation ("斟酒") driven by real launch progress (0...1).
+/// Hardware-accelerated Metal fluid shader ("斟酒") driven by real launch progress (0...1).
 private struct WinePourOverlay: View {
     let progress: Double
     let gold: Color
     let colorScheme: ColorScheme
 
+    @State private var displayProgress: Double = 0
+    @State private var startDate: Date = .now
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let phase = t * 3.4
-            let clamped = min(max(progress, 0.0), 1.0)
-
+        TimelineView(.animation) { timeline in
+            let elapsed = Float(timeline.date.timeIntervalSince(startDate))
             GeometryReader { geo in
-                let w = geo.size.width
-                let h = geo.size.height
-                let surfaceY = h * (1.0 - clamped)
-
-                ZStack(alignment: .top) {
-                    // Back wave for depth
-                    WineWaveShape(progress: clamped, phase: phase + 1.8, amplitude: clamped > 0.96 ? 1.0 : 2.6)
-                        .fill(gold.opacity(colorScheme == .dark ? 0.14 : 0.10))
-
-                    // Front amber-gold wine body
-                    WineWaveShape(progress: clamped, phase: phase, amplitude: clamped > 0.96 ? 1.2 : 3.2)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    gold.opacity(colorScheme == .dark ? 0.34 : 0.24),
-                                    gold.opacity(colorScheme == .dark ? 0.16 : 0.12),
-                                ],
-                                startPoint: .bottom,
-                                endPoint: .top
-                            )
+                let size = geo.size
+                Color.clear
+                    .colorEffect(
+                        ShaderLibrary.winePour(
+                            .float2(size),
+                            .float(elapsed),
+                            .float(Float(displayProgress)),
+                            .float(colorScheme == .dark ? 1.0 : 0.0)
                         )
-
-                    // Luminous meniscus edge along the rising liquid surface
-                    WineCrestShape(progress: clamped, phase: phase, amplitude: clamped > 0.96 ? 1.2 : 3.2)
-                        .stroke(gold.opacity(colorScheme == .dark ? 0.65 : 0.50), lineWidth: 1.1)
-
-                    // Delicate golden stream pouring from the top lip down to the liquid surface
-                    if clamped < 0.98 && surfaceY > 4 {
-                        let shimmer = 0.65 + 0.35 * sin(t * 9.0)
-                        let streamX = w * 0.5 + sin(t * 5.0) * 0.6
-                        Path { path in
-                            path.move(to: CGPoint(x: streamX, y: 0))
-                            path.addLine(to: CGPoint(x: streamX, y: surfaceY))
-                        }
-                        .stroke(
-                            LinearGradient(
-                                colors: [gold.opacity(0.85 * shimmer), gold.opacity(0.35 * shimmer)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
-                        )
-
-                        // Soft splash ripple where the stream meets the wine surface
-                        Ellipse()
-                            .stroke(gold.opacity(0.55 * shimmer), lineWidth: 1.0)
-                            .frame(width: 10 + 4 * sin(t * 7.0), height: 3.2)
-                            .position(x: streamX, y: surfaceY)
-                    }
-                }
+                    )
             }
         }
-        .animation(.easeOut(duration: 0.35), value: progress)
+        .onAppear {
+            startDate = .now
+            displayProgress = progress
+        }
+        .onChange(of: progress) { _, newValue in
+            withAnimation(.easeOut(duration: 0.45)) {
+                displayProgress = newValue
+            }
+        }
         .allowsHitTesting(false)
-    }
-}
-
-private struct WineWaveShape: Shape {
-    var progress: Double
-    var phase: Double
-    var amplitude: Double
-
-    var animatableData: Double {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let surfaceY = rect.height * (1.0 - progress)
-        path.move(to: CGPoint(x: 0, y: rect.height))
-        path.addLine(to: CGPoint(x: 0, y: surfaceY))
-        let steps = 28
-        for i in 0...steps {
-            let x = rect.width * CGFloat(i) / CGFloat(steps)
-            let rel = Double(i) / Double(steps) * .pi * 2.0
-            let y = surfaceY + sin(rel + phase) * amplitude
-            path.addLine(to: CGPoint(x: x, y: y))
-        }
-        path.addLine(to: CGPoint(x: rect.width, y: rect.height))
-        path.closeSubpath()
-        return path
-    }
-}
-
-private struct WineCrestShape: Shape {
-    var progress: Double
-    var phase: Double
-    var amplitude: Double
-
-    var animatableData: Double {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let surfaceY = rect.height * (1.0 - progress)
-        let steps = 28
-        for i in 0...steps {
-            let x = rect.width * CGFloat(i) / CGFloat(steps)
-            let rel = Double(i) / Double(steps) * .pi * 2.0
-            let y = surfaceY + sin(rel + phase) * amplitude
-            if i == 0 {
-                path.move(to: CGPoint(x: x, y: y))
-            } else {
-                path.addLine(to: CGPoint(x: x, y: y))
-            }
-        }
-        return path
     }
 }

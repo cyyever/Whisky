@@ -57,14 +57,17 @@ extension Steam {
     public static func reapSteamProcesses(in bottle: Bottle) async {
         await SteamLaunchGuard.shared.serialize {
             let prefix = bottle.url.path(percentEncoded: false)
-            for pid in WineProcesses.matching(patterns: steamProcessPatterns) {
-                kill(pid, SIGKILL)
-            }
-            // SIGKILL is prompt, but reparented children can take a moment to
-            // disappear; wait (bounded ~5s) before clearing the server.
-            for _ in 0..<25 {
-                if WineProcesses.matching(patterns: steamProcessPatterns).isEmpty { break }
-                try? await Task.sleep(for: .milliseconds(200))
+            let staleSteam = WineProcesses.matching(patterns: steamProcessPatterns)
+            if !staleSteam.isEmpty {
+                for pid in staleSteam {
+                    kill(pid, SIGKILL)
+                }
+                // SIGKILL is prompt, but reparented children can take a moment to
+                // disappear; wait (bounded ~5s) before clearing the server.
+                for _ in 0..<25 {
+                    if WineProcesses.matching(patterns: steamProcessPatterns).isEmpty { break }
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
             }
             // Kill the bottle's whole Wine tree by working directory, not by name:
             // the wineserver plus its detached service processes (services.exe,
