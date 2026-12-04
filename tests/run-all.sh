@@ -13,7 +13,7 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WINE_PREFIX_BIN="${WHISKY_WINE_BIN:-$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin}"
+WINE_PREFIX_BIN="${WHISKY_WINE_BIN:-$HOME/Library/Application Support/dev.cyyever.Flagon/Libraries/Wine/bin}"
 WINE_ROOT="$(cd "$WINE_PREFIX_BIN/.." 2>/dev/null && pwd || echo "")"
 WINE="$WINE_PREFIX_BIN/wine64"
 WS="${WINESERVER:-$WINE_PREFIX_BIN/wineserver}"
@@ -227,6 +227,22 @@ if [ -x "$WINE" ]; then
             run_pe "steam-appid-unix-env" "tests/steam-appid-unix-env-test.c" "" "-u SteamGameId -u SteamAppId -u STEAM_COMPAT_APP_ID"
         run_case "ws2_32-sockopt" \
             run_pe "ws2_32-sockopt" "tests/ws2_32-sockopt-test.c" "-lws2_32" ""
+        run_case "ws2_32-macos-10045" \
+            run_pe "ws2_32-macos-10045" "scripts/ws2_32-macos-10045-test.c" "-lws2_32" ""
+        run_mft_ffmpeg_transform() {
+            local exe="$TMPDIR_PE/mft-ffmpeg-transform.exe"
+            local load_log="$TMPDIR_PE/mft-ffmpeg-transform-loaddll.log"
+            "$PE_CC64" "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/scripts/mft-ffmpeg-transform-test.c" -lole32 -lmfplat -lmfuuid -lm
+            WINEPREFIX="$TMPDIR_PE/prefix" WINEDEBUG=+loaddll \
+                perl -e 'alarm 45; exec @ARGV' "$WINE" "$exe" 2>"$load_log"
+            if grep -qi 'winegstreamer\.dll' "$load_log"; then
+                echo "FAIL: winegstreamer.dll was loaded during FFmpeg MFT transform test!"
+                grep -i 'winegstreamer' "$load_log"
+                return 1
+            fi
+            echo "PASS: zero winegstreamer.dll load verified"
+        }
+        run_case "mft-ffmpeg-transform" run_mft_ffmpeg_transform
         run_case "ws2_32-fd-write-rearm" \
             run_pe "ws2_32-fd-write-rearm" "tests/ws2_32-fd-write-rearm-test.c" "-lws2_32" "WINEMSYNC=1"
         run_case "rawinput-active-window" \
