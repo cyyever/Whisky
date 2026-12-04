@@ -1,0 +1,16 @@
+Subject: [PATCH] wine.inf: disable winegstreamer for steamwebhelper.exe
+
+Isolate Steam's Chromium helper (steamwebhelper.exe) from winegstreamer.dll
+via AppDefaults DllOverrides under [ProtonOverrides] (applied by [BaseInstall]
+for both new bottles and wineboot -u).
+
+---
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+index 91ced6e8..e2a65cf4 100644
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -1547,3 +1547,4 @@ HKLM,Software\Wow6432Node\Khronos\OpenXR\1,"ActiveRuntime",,"C:\openxr\wineopenx
+ ;;Other app-specific overrides
+ HKCU,Software\Wine\AppDefaults\Pentiment.exe\DllOverrides,"SpeechSynthesisWrapper",4,
+ HKCU,Software\Wine\AppDefaults\Maine-Win64-Shipping.exe\DllOverrides,"SpeechSynthWrapper",4,
++HKCU,Software\Wine\AppDefaults\steamwebhelper.exe\DllOverrides,"winegstreamer",,""

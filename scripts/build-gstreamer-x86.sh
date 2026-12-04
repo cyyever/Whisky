@@ -251,9 +251,12 @@ rm -f "$OUT_DIR"/lib/libgirepository-* \
       "$OUT_DIR"/lib/libgstsctp-* \
       "$OUT_DIR"/lib/libgsttranscoder-* \
       "$OUT_DIR"/lib/libgsturidownloader-* \
+      "$OUT_DIR"/lib/libgstfft-* \
+      "$OUT_DIR"/lib/libgstnet-* \
       "$OUT_DIR"/lib/libgstvulkan-* \
       "$OUT_DIR"/lib/libgstwayland-* \
-      "$OUT_DIR"/lib/libgstwebrtc*
+      "$OUT_DIR"/lib/libgstwebrtc* \
+      "$OUT_DIR"/lib/gstreamer-1.0/libgstnavigationtest*
 
 echo "=== Done ==="
 echo "Installed to: $OUT_DIR"
