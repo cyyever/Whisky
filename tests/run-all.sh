@@ -260,6 +260,23 @@ if [ -x "$WINE" ]; then
             echo "PASS: zero winegstreamer.dll load verified"
         }
         run_case "mft-ffmpeg-audio-decoder" run_mft_ffmpeg_audio_decoder
+        run_mft_ffmpeg_video_decoder() {
+            local exe="$TMPDIR_PE/mft-ffmpeg-video-decoder.exe"
+            local load_log="$TMPDIR_PE/mft-ffmpeg-video-decoder-loaddll.log"
+            "$PE_CC64" "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/scripts/mft-ffmpeg-video-decoder-test.c" \
+                -lole32 -lmfplat -lmfuuid -lmsdmo -lwmcodecdspuuid -lstrmiids -ldmoguids -lm
+            WINEPREFIX="$TMPDIR_PE/prefix" WINEDEBUG=+loaddll \
+                perl -e 'alarm 45; exec @ARGV' "$WINE" "$exe" \
+                "Z:$PROJECT_DIR/vendor/proton-wine/dlls/mf/tests/h264data.bin" \
+                "Z:$PROJECT_DIR/vendor/proton-wine/dlls/mf/tests/wmvencdata.bin" 2>"$load_log"
+            if grep -qi 'winegstreamer\.dll' "$load_log"; then
+                echo "FAIL: winegstreamer.dll was loaded during FFmpeg video decoder test!"
+                grep -i 'winegstreamer' "$load_log"
+                return 1
+            fi
+            echo "PASS: zero winegstreamer.dll load verified"
+        }
+        run_case "mft-ffmpeg-video-decoder" run_mft_ffmpeg_video_decoder
         run_case "ws2_32-fd-write-rearm" \
             run_pe "ws2_32-fd-write-rearm" "tests/ws2_32-fd-write-rearm-test.c" "-lws2_32" "WINEMSYNC=1"
         run_case "rawinput-active-window" \
