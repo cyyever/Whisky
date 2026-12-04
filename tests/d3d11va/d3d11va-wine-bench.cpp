@@ -39,6 +39,8 @@ int main(void) {
 
   static uint8_t h264_bs[512 * 1024];
   size_t h264_len = read_file("Z:\\tmp\\idr_1080p_h264.bin", h264_bs, sizeof(h264_bs));
+  static uint8_t hevc_bs[512 * 1024];
+  size_t hevc_len = read_file("Z:\\tmp\\idr_1080p_hevc.bin", hevc_bs, sizeof(hevc_bs));
 
   ID3D11Device *dev = NULL;
   ID3D11DeviceContext *ctx = NULL;
@@ -170,11 +172,110 @@ int main(void) {
   double elapsed = qpc_ms() - t0;
 
   printf(
-      "[Wine x86_64 D3D11VA 1080p H.264 Zero-Copy, %d frames]\n"
+      "[Wine x86_64 D3D11VA 1080p H.264, %d frames]\n"
       "  Total: %.2f ms  |  Avg: %.2f ms/frame  |  Throughput: %.1f fps\n",
       FRAMES, elapsed, elapsed / FRAMES, 1000.0 * FRAMES / elapsed
   );
 
+  /* Now verify + benchmark 1080p HEVC through Wine D3D11VA! */
+  D3D11_VIDEO_DECODER_DESC hvdesc{};
+  hvdesc.Guid = kHevcVldMain;
+  hvdesc.SampleWidth = W;
+  hvdesc.SampleHeight = H;
+  hvdesc.OutputFormat = DXGI_FORMAT_NV12;
+
+  D3D11_VIDEO_DECODER_CONFIG hvcfg{};
+  assert(SUCCEEDED(vdev->GetVideoDecoderConfig(&hvdesc, 0, &hvcfg)));
+
+  ID3D11VideoDecoder *hdecoder = NULL;
+  assert(SUCCEEDED(vdev->CreateVideoDecoder(&hvdesc, &hvcfg, &hdecoder)));
+
+  D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC hovdesc{};
+  hovdesc.DecodeProfile = kHevcVldMain;
+  hovdesc.ViewDimension = D3D11_VDOV_DIMENSION_TEXTURE2D;
+  hovdesc.Texture2D.ArraySlice = 0;
+
+  ID3D11VideoDecoderOutputView *hov = NULL;
+  assert(SUCCEEDED(vdev->CreateVideoDecoderOutputView(tex, &hovdesc, &hov)));
+
+  auto decode_hevc_one = [&]() {
+    assert(SUCCEEDED(vctx->DecoderBeginFrame(hdecoder, hov, 0, NULL)));
+
+    UINT sz = 0;
+    void *ptr = NULL;
+    assert(SUCCEEDED(vctx->GetDecoderBuffer(hdecoder, D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS, &sz, &ptr)));
+    DXVA_PicParams_HEVC *hpp = (DXVA_PicParams_HEVC *)ptr;
+    memset(hpp, 0, sizeof(*hpp));
+    hpp->PicWidthInMinCbsY = W / 8;
+    hpp->PicHeightInMinCbsY = (H + 15) / 16 * 2;
+    hpp->wFormatAndSequenceInfoFlags = (1u << 0) | (7u << 9);
+    hpp->sps_max_dec_pic_buffering_minus1 = 4;
+    hpp->log2_min_luma_coding_block_size_minus3 = 0;
+    hpp->log2_diff_max_min_luma_coding_block_size = 2;
+    hpp->log2_min_transform_block_size_minus2 = 0;
+    hpp->log2_diff_max_min_transform_block_size = 3;
+    hpp->max_transform_hierarchy_depth_inter = 1;
+    hpp->max_transform_hierarchy_depth_intra = 0;
+    hpp->dwCodingParamToolFlags = (1u << 2) | (1u << 19);
+    hpp->dwCodingSettingPicturePropertyFlags = (1u << 2) | (1u << 8) | (1u << 16) | (1u << 17) | (1u << 18);
+    hpp->diff_cu_qp_delta_depth = 2;
+    vctx->ReleaseDecoderBuffer(hdecoder, D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS);
+
+    assert(SUCCEEDED(vctx->GetDecoderBuffer(hdecoder, D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL, &sz, &ptr)));
+    DXVA_Slice_HEVC_Short *hsl = (DXVA_Slice_HEVC_Short *)ptr;
+    hsl->BSNALunitDataLocation = 0;
+    hsl->SliceBytesInBuffer = (UINT)hevc_len;
+    hsl->wBadSliceChopping = 0;
+    vctx->ReleaseDecoderBuffer(hdecoder, D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL);
+
+    assert(SUCCEEDED(vctx->GetDecoderBuffer(hdecoder, D3D11_VIDEO_DECODER_BUFFER_BITSTREAM, &sz, &ptr)));
+    memcpy(ptr, hevc_bs, hevc_len);
+    vctx->ReleaseDecoderBuffer(hdecoder, D3D11_VIDEO_DECODER_BUFFER_BITSTREAM);
+
+    D3D11_VIDEO_DECODER_BUFFER_DESC hbdescs[3]{};
+    hbdescs[0].BufferType = D3D11_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS;
+    hbdescs[0].DataSize = sizeof(DXVA_PicParams_HEVC);
+    hbdescs[1].BufferType = D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL;
+    hbdescs[1].DataSize = sizeof(DXVA_Slice_HEVC_Short);
+    hbdescs[2].BufferType = D3D11_VIDEO_DECODER_BUFFER_BITSTREAM;
+    hbdescs[2].DataSize = (UINT)hevc_len;
+
+    assert(SUCCEEDED(vctx->SubmitDecoderBuffers(hdecoder, 3, hbdescs)));
+    assert(SUCCEEDED(vctx->DecoderEndFrame(hdecoder)));
+  };
+
+  decode_hevc_one();
+
+  ID3D11Texture2D *hstaging = NULL;
+  assert(SUCCEEDED(dev->CreateTexture2D(&sdesc, NULL, &hstaging)));
+  ctx->CopySubresourceRegion(hstaging, 0, 0, 0, 0, tex, 0, NULL);
+  D3D11_MAPPED_SUBRESOURCE hmapped{};
+  assert(SUCCEEDED(ctx->Map(hstaging, 0, D3D11_MAP_READ, 0, &hmapped)));
+  const uint8_t *hbase = (const uint8_t *)hmapped.pData;
+  uint8_t hy = hbase[(H / 2) * hmapped.RowPitch + (W / 2)];
+  uint8_t hu = hbase[H * hmapped.RowPitch + (H / 4) * hmapped.RowPitch + (W / 2)];
+  uint8_t hv = hbase[H * hmapped.RowPitch + (H / 4) * hmapped.RowPitch + (W / 2) + 1];
+  ctx->Unmap(hstaging, 0);
+  hstaging->Release();
+
+  printf("Wine 1080p HEVC NV12 pixel check: Y=%u (~180), U=%u (~90), V=%u (~200)\n", hy, hu, hv);
+  assert(abs((int)hy - 180) <= 12);
+  assert(abs((int)hu - 90) <= 12);
+  assert(abs((int)hv - 200) <= 12);
+
+  double ht0 = qpc_ms();
+  for (int i = 0; i < FRAMES; i++)
+    decode_hevc_one();
+  double helapsed = qpc_ms() - ht0;
+
+  printf(
+      "[Wine x86_64 D3D11VA 1080p HEVC, %d frames]\n"
+      "  Total: %.2f ms  |  Avg: %.2f ms/frame  |  Throughput: %.1f fps\n",
+      FRAMES, helapsed, helapsed / FRAMES, 1000.0 * FRAMES / helapsed
+  );
+
+  hov->Release();
+  hdecoder->Release();
   ov->Release();
   tex->Release();
   decoder->Release();

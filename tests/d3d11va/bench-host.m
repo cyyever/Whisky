@@ -224,6 +224,60 @@ int main(void) {
 
     free(cpu_nv12);
     wmt_vt_video_decoder_destroy(dec);
+
+    /* Now benchmark & verify 1080p HEVC Zero-Copy! */
+    obj_handle_t hdec = wmt_vt_video_decoder_create((obj_handle_t)(uintptr_t)dev, W, H, 1);
+    assert(hdec != 0);
+
+    struct wmt_dxva_pic_params_hevc hpp;
+    memset(&hpp, 0, sizeof(hpp));
+    hpp.PicWidthInMinCbsY = W / 8;
+    hpp.PicHeightInMinCbsY = (H + 15) / 16 * 2; /* 1088 / 8 = 136 */
+    /* chroma_format_idc=1, log2_max_poc_lsb_minus4=7 (Apple VT HEVC encoder default) */
+    hpp.wFormatAndSequenceInfoFlags = (1u << 0) | (7u << 9);
+    hpp.sps_max_dec_pic_buffering_minus1 = 4;
+    hpp.log2_min_luma_coding_block_size_minus3 = 0; /* 8x8 */
+    hpp.log2_diff_max_min_luma_coding_block_size = 2; /* 32x32 CTU */
+    hpp.log2_min_transform_block_size_minus2 = 0; /* 4x4 */
+    hpp.log2_diff_max_min_transform_block_size = 3; /* 32x32 */
+    hpp.max_transform_hierarchy_depth_inter = 1;
+    hpp.max_transform_hierarchy_depth_intra = 0;
+    /* sao=1, temporal_mvp=0, strong_intra_smoothing=1 */
+    hpp.dwCodingParamToolFlags = (1u << 2) | (1u << 19);
+    /* cu_qp_delta=1, entropy_coding_sync=1, IrapPicFlag=1, IdrPicFlag=1, IntraPicFlag=1 */
+    hpp.dwCodingSettingPicturePropertyFlags = (1u << 2) | (1u << 8) | (1u << 16) | (1u << 17) | (1u << 18);
+    hpp.diff_cu_qp_delta_depth = 2;
+
+    struct wmt_dxva_slice_short hsl = {0, (uint32_t)hevc_idr.slice_len, 0};
+    struct unixcall_wmtvideodecoder_decode hreq = {0};
+    hreq.decoder = hdec;
+    hreq.pic_params.ptr = &hpp;
+    hreq.pic_params_size = sizeof(hpp);
+    hreq.slices.ptr = &hsl;
+    hreq.slice_count = 1;
+    hreq.slice_stride = sizeof(hsl);
+    hreq.bitstream.ptr = hevc_idr.slice;
+    hreq.bitstream_size = (uint32_t)hevc_idr.slice_len;
+    hreq.dst_y_texture = (obj_handle_t)(uintptr_t)dstY;
+    hreq.dst_uv_texture = (obj_handle_t)(uintptr_t)dstUV;
+    hreq.dst_slice = 0;
+    hreq.out_width = W;
+    hreq.out_height = H;
+    hreq.out_stride = W;
+
+    int32_t hrc = wmt_vt_video_decoder_decode(&hreq);
+    assert(hrc == 0);
+    double ht0 = now_ms();
+    for (int i = 0; i < FRAMES; i++)
+      assert(wmt_vt_video_decoder_decode(&hreq) == 0);
+    double hzc_ms = now_ms() - ht0;
+    printf(
+        "\n[Host 1080p HEVC, %d frames]\n"
+        "  Zero-Copy IOSurface -> Metal GPU Blit : %.2f ms/frame (%.1f fps)\n",
+        FRAMES, hzc_ms / FRAMES, 1000.0 * FRAMES / hzc_ms
+    );
+    wmt_vt_video_decoder_destroy(hdec);
+
     [dstY release];
     [dstUV release];
   }
