@@ -30,7 +30,6 @@ struct PinView: View {
     @State private var showRenameSheet = false
     @State private var name: String = ""
     @State private var pulse = false
-    @State private var ringAngle: Double = 0
     @State private var isHovered = false
     @State private var isDropTargeted = false
 
@@ -54,30 +53,12 @@ struct PinView: View {
                             .aspectRatio(contentMode: .fit)
                             .frame(width: 40, height: 40)
                             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .scaleEffect(isLaunching ? 0.88 : 1.0)
+                            .scaleEffect(isLaunching ? 0.94 : 1.0)
                     } else {
                         Image(systemName: "app.dashed")
                             .font(.system(size: 26, weight: .light))
                             .foregroundStyle(.secondary)
                             .frame(width: 40, height: 40)
-                    }
-
-                    if isLaunching {
-                        Circle()
-                            .stroke(gold.opacity(0.22), lineWidth: 2)
-                            .frame(width: 48, height: 48)
-
-                        Circle()
-                            .trim(from: 0.0, to: 0.68)
-                            .stroke(
-                                AngularGradient(
-                                    gradient: Gradient(colors: [gold.opacity(0.0), gold]),
-                                    center: .center
-                                ),
-                                style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
-                            )
-                            .frame(width: 48, height: 48)
-                            .rotationEffect(.degrees(ringAngle))
                     }
                 }
                 .frame(width: 48, height: 48)
@@ -108,16 +89,27 @@ struct PinView: View {
             .frame(maxWidth: .infinity, minHeight: 104, maxHeight: 104, alignment: .center)
             .overlay(alignment: .topTrailing) {
                 if isLaunching {
-                    Circle()
-                        .fill(gold)
-                        .frame(width: 5, height: 5)
-                        .opacity(pulse ? 1.0 : 0.25)
-                        .padding(10)
+                    Text("\(Int((bottle.launchingProgress * 100).rounded()))%")
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(gold.opacity(0.85))
+                        .padding(.top, 8)
+                        .padding(.trailing, 9)
                 }
             }
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(FlagonTheme.cardFill(for: colorScheme))
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(FlagonTheme.cardFill(for: colorScheme))
+                    if isLaunching {
+                        WinePourOverlay(
+                            progress: bottle.launchingProgress,
+                            gold: gold,
+                            colorScheme: colorScheme
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .transition(.opacity)
+                    }
+                }
             )
             .overlay(
                 Group {
@@ -170,17 +162,12 @@ struct PinView: View {
         }
         .onChange(of: isLaunching, initial: true) { _, launching in
             if launching {
-                ringAngle = 0
-                withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
-                    ringAngle = 360
-                }
                 withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
                     pulse = true
                 }
             } else {
                 withAnimation(.easeOut(duration: 0.2)) {
                     pulse = false
-                    ringAngle = 0
                 }
             }
         }
@@ -289,5 +276,131 @@ struct PinView: View {
         let lower = url.deletingPathExtension().lastPathComponent.lowercased()
         let transientTokens = ["setup", "install", "patch", "update", "unins"]
         return !transientTokens.contains { lower.contains($0) }
+    }
+}
+
+/// Pouring amber-gold wine animation ("斟酒") driven by real launch progress (0...1).
+private struct WinePourOverlay: View {
+    let progress: Double
+    let gold: Color
+    let colorScheme: ColorScheme
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let phase = t * 3.4
+            let clamped = min(max(progress, 0.0), 1.0)
+
+            GeometryReader { geo in
+                let w = geo.size.width
+                let h = geo.size.height
+                let surfaceY = h * (1.0 - clamped)
+
+                ZStack(alignment: .top) {
+                    // Back wave for depth
+                    WineWaveShape(progress: clamped, phase: phase + 1.8, amplitude: clamped > 0.96 ? 1.0 : 2.6)
+                        .fill(gold.opacity(colorScheme == .dark ? 0.14 : 0.10))
+
+                    // Front amber-gold wine body
+                    WineWaveShape(progress: clamped, phase: phase, amplitude: clamped > 0.96 ? 1.2 : 3.2)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    gold.opacity(colorScheme == .dark ? 0.34 : 0.24),
+                                    gold.opacity(colorScheme == .dark ? 0.16 : 0.12),
+                                ],
+                                startPoint: .bottom,
+                                endPoint: .top
+                            )
+                        )
+
+                    // Luminous meniscus edge along the rising liquid surface
+                    WineCrestShape(progress: clamped, phase: phase, amplitude: clamped > 0.96 ? 1.2 : 3.2)
+                        .stroke(gold.opacity(colorScheme == .dark ? 0.65 : 0.50), lineWidth: 1.1)
+
+                    // Delicate golden stream pouring from the top lip down to the liquid surface
+                    if clamped < 0.98 && surfaceY > 4 {
+                        let shimmer = 0.65 + 0.35 * sin(t * 9.0)
+                        let streamX = w * 0.5 + sin(t * 5.0) * 0.6
+                        Path { path in
+                            path.move(to: CGPoint(x: streamX, y: 0))
+                            path.addLine(to: CGPoint(x: streamX, y: surfaceY))
+                        }
+                        .stroke(
+                            LinearGradient(
+                                colors: [gold.opacity(0.85 * shimmer), gold.opacity(0.35 * shimmer)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                        )
+
+                        // Soft splash ripple where the stream meets the wine surface
+                        Ellipse()
+                            .stroke(gold.opacity(0.55 * shimmer), lineWidth: 1.0)
+                            .frame(width: 10 + 4 * sin(t * 7.0), height: 3.2)
+                            .position(x: streamX, y: surfaceY)
+                    }
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.35), value: progress)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct WineWaveShape: Shape {
+    var progress: Double
+    var phase: Double
+    var amplitude: Double
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let surfaceY = rect.height * (1.0 - progress)
+        path.move(to: CGPoint(x: 0, y: rect.height))
+        path.addLine(to: CGPoint(x: 0, y: surfaceY))
+        let steps = 28
+        for i in 0...steps {
+            let x = rect.width * CGFloat(i) / CGFloat(steps)
+            let rel = Double(i) / Double(steps) * .pi * 2.0
+            let y = surfaceY + sin(rel + phase) * amplitude
+            path.addLine(to: CGPoint(x: x, y: y))
+        }
+        path.addLine(to: CGPoint(x: rect.width, y: rect.height))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct WineCrestShape: Shape {
+    var progress: Double
+    var phase: Double
+    var amplitude: Double
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let surfaceY = rect.height * (1.0 - progress)
+        let steps = 28
+        for i in 0...steps {
+            let x = rect.width * CGFloat(i) / CGFloat(steps)
+            let rel = Double(i) / Double(steps) * .pi * 2.0
+            let y = surfaceY + sin(rel + phase) * amplitude
+            if i == 0 {
+                path.move(to: CGPoint(x: x, y: y))
+            } else {
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+        return path
     }
 }

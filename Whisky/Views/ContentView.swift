@@ -81,6 +81,25 @@ struct ContentView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .navigationTitle("")
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    if Locale.preferredLanguages.first?.hasPrefix("zh") == true {
+                        Text(verbatim: "金樽")
+                            .font(FlagonTheme.sealFont(size: 21))
+                            .tracking(4)
+                            .foregroundStyle(gold)
+                            .padding(.leading, 4)
+                    } else {
+                        Text(verbatim: "Flagon")
+                            .font(.custom("Copperplate-Bold", size: 17))
+                            .tracking(3.6)
+                            .foregroundStyle(gold)
+                            .padding(.leading, 4)
+                    }
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
             .toolbarBackground(.hidden, for: .windowToolbar)
             .navigationDestination(for: Program.self) { program in
                 ProgramView(program: program, bottle: program.bottle)

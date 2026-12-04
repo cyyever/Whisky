@@ -170,22 +170,46 @@ extension Steam {
     /// (`steamwebhelper`) starts up.
     public static func waitForWindowAfterLaunch(
         in bottle: Bottle,
-        onLoadingUI: @Sendable () async -> Void
+        onProgress: @Sendable (Double, String?) async -> Void
     ) async {
         var sawSteam = false
-        var reportedWebHelper = false
+        var stage = 0  // 0: launching, 1: steam.exe, 2: webhelper, 3: webhelper renderers
+        var progress = 0.24
         var missingTicksAfterSawSteam = 0
         for _ in 0..<180 {  // ~45s at 250ms
             if hasVisibleBottleWindow(in: bottle) {
+                await onProgress(1.0, String(localized: "launch.ready", defaultValue: "Ready"))
+                try? await Task.sleep(for: .milliseconds(350))
                 return
             }
-            if !reportedWebHelper, !WineProcesses.matching(patterns: ["steamwebhelper"], in: bottle).isEmpty {
-                reportedWebHelper = true
-                await onLoadingUI()
+
+            let webHelpers = WineProcesses.matching(patterns: ["steamwebhelper"], in: bottle).count
+            if webHelpers >= 3 && stage < 3 {
+                stage = 3
+                progress = max(progress, 0.76)
+                await onProgress(
+                    progress,
+                    String(localized: "launch.loadingSteamUI", defaultValue: "Loading Steam UI…")
+                )
+            } else if webHelpers >= 1 && stage < 2 {
+                stage = 2
+                progress = max(progress, 0.52)
+                await onProgress(
+                    progress,
+                    String(localized: "launch.startingWebHelper", defaultValue: "Starting Web Helper…")
+                )
             }
+
             let running = !WineProcesses.matching(patterns: ["steam.exe"], in: bottle).isEmpty
             if running {
-                sawSteam = true
+                if !sawSteam {
+                    sawSteam = true
+                    if stage < 1 {
+                        stage = 1
+                        progress = max(progress, 0.32)
+                        await onProgress(progress, nil)
+                    }
+                }
                 missingTicksAfterSawSteam = 0
             } else if sawSteam {
                 // Allow a brief gap (~1.5s) in case Steam's bootstrapper restarts steam.exe.
@@ -194,6 +218,19 @@ extension Steam {
                     return
                 }
             }
+
+            // Smoothly ease toward the next milestone ceiling so the pour stays fluid.
+            let ceiling: Double = switch stage {
+            case 0: 0.30
+            case 1: 0.49
+            case 2: 0.73
+            default: 0.94
+            }
+            if progress < ceiling {
+                progress = min(ceiling, progress + (ceiling - progress) * 0.08 + 0.004)
+                await onProgress(progress, nil)
+            }
+
             try? await Task.sleep(for: .milliseconds(250))
         }
     }

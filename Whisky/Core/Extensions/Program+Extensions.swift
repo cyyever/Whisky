@@ -48,16 +48,18 @@ extension Program {
             }
             await bottle.beginLaunching(
                 url,
-                status: String(localized: "launch.preparingSteam", defaultValue: "Preparing Steam…")
+                status: String(localized: "launch.preparingSteam", defaultValue: "Preparing Steam…"),
+                progress: 0.12
             )
             await Steam.reapSteamProcesses(in: bottle)
             await bottle.updateLaunchingStatus(
-                String(localized: "launch.startingSteam", defaultValue: "Starting Steam…")
+                String(localized: "launch.startingSteam", defaultValue: "Starting Steam…"),
+                progress: 0.24
             )
         } else {
             let displayName = url.deletingPathExtension().lastPathComponent
             let format = NSLocalizedString("launch.startingProgram", value: "Starting %@…", comment: "")
-            await bottle.beginLaunching(url, status: String(format: format, displayName))
+            await bottle.beginLaunching(url, status: String(format: format, displayName), progress: 0.18)
         }
 
         // GOG Galaxy is single-instance too, but decides that from lock files that
@@ -72,16 +74,23 @@ extension Program {
             )
             if isSteam {
                 let targetBottle = bottle
-                await Steam.waitForWindowAfterLaunch(in: targetBottle) {
-                    await targetBottle.updateLaunchingStatus(
-                        String(localized: "launch.loadingSteamUI", defaultValue: "Loading Steam UI…")
-                    )
+                await Steam.waitForWindowAfterLaunch(in: targetBottle) { progress, status in
+                    if let status {
+                        await targetBottle.updateLaunchingStatus(status, progress: progress)
+                    } else {
+                        await targetBottle.updateLaunchingProgress(progress)
+                    }
                 }
             } else {
                 // Keep feedback visible briefly until a window maps (bounded ~3s) so
                 // double-clicking an exe never feels unresponsive.
-                for _ in 0..<12 {
-                    if Steam.hasVisibleBottleWindow(in: bottle) { break }
+                for tick in 0..<12 {
+                    if Steam.hasVisibleBottleWindow(in: bottle) {
+                        await bottle.updateLaunchingProgress(1.0)
+                        try? await Task.sleep(for: .milliseconds(250))
+                        break
+                    }
+                    await bottle.updateLaunchingProgress(0.25 + Double(tick) * 0.06)
                     try? await Task.sleep(for: .milliseconds(250))
                 }
             }

@@ -32,6 +32,7 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
     @Published public var isAvailable: Bool = false
     @Published public var launchingPrograms: Set<URL> = []
     @Published public var launchingStatus: String?
+    @Published public var launchingProgress: Double = 0
 
     @MainActor public func isLaunching(_ programURL: URL) -> Bool {
         let target = programURL.standardizedFileURL.path(percentEncoded: false)
@@ -40,14 +41,26 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
         }
     }
 
-    @MainActor public func beginLaunching(_ programURL: URL, status: String) {
+    @MainActor public func beginLaunching(
+        _ programURL: URL, status: String, progress: Double = 0.12
+    ) {
         launchingPrograms.insert(programURL.standardizedFileURL)
         launchingStatus = status
+        launchingProgress = min(max(progress, 0), 1)
     }
 
-    @MainActor public func updateLaunchingStatus(_ status: String) {
+    @MainActor public func updateLaunchingStatus(_ status: String, progress: Double? = nil) {
         if !launchingPrograms.isEmpty {
             launchingStatus = status
+            if let progress {
+                launchingProgress = min(max(progress, launchingProgress), 1)
+            }
+        }
+    }
+
+    @MainActor public func updateLaunchingProgress(_ progress: Double) {
+        if !launchingPrograms.isEmpty {
+            launchingProgress = min(max(progress, launchingProgress), 1)
         }
     }
 
@@ -58,6 +71,7 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
         }
         if launchingPrograms.isEmpty {
             launchingStatus = nil
+            launchingProgress = 0
         }
     }
 
