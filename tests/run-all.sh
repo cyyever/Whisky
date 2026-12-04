@@ -277,6 +277,22 @@ if [ -x "$WINE" ]; then
             echo "PASS: zero winegstreamer.dll load verified"
         }
         run_case "mft-ffmpeg-video-decoder" run_mft_ffmpeg_video_decoder
+        run_dshow_ffmpeg() {
+            local exe="$TMPDIR_PE/dshow-ffmpeg.exe"
+            local load_log="$TMPDIR_PE/dshow-ffmpeg-loaddll.log"
+            "$PE_CC64" "${PE_OPT_FLAGS[@]}" -o "$exe" "$PROJECT_DIR/scripts/dshow-ffmpeg-test.c" \
+                -lole32 -loleaut32 -lstrmiids -luuid
+            WINEPREFIX="$TMPDIR_PE/prefix" WINEDEBUG=+loaddll \
+                perl -e 'alarm 45; exec @ARGV' "$WINE" "$exe" \
+                "Z:$PROJECT_DIR/vendor/proton-wine/dlls/mf/tests/mp3encdata.bin" 2>"$load_log"
+            if grep -qi 'winegstreamer\.dll' "$load_log"; then
+                echo "FAIL: winegstreamer.dll was loaded during DirectShow FFmpeg test!"
+                grep -i 'winegstreamer' "$load_log"
+                return 1
+            fi
+            echo "PASS: zero winegstreamer.dll load verified"
+        }
+        run_case "dshow-ffmpeg" run_dshow_ffmpeg
         run_case "ws2_32-fd-write-rearm" \
             run_pe "ws2_32-fd-write-rearm" "tests/ws2_32-fd-write-rearm-test.c" "-lws2_32" "WINEMSYNC=1"
         run_case "rawinput-active-window" \

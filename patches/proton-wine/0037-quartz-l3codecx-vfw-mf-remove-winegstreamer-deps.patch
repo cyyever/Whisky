@@ -1,0 +1,4152 @@
+--- a/dlls/ir50_32/Makefile.in
++++ b/dlls/ir50_32/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE       = ir50_32.dll
+-IMPORTS      = winegstreamer user32 mfplat mfuuid
++IMPORTS      = user32 winedmo
+ 
+ SOURCES = \
+ 	ir50.c \
+--- a/dlls/ir50_32/ir50.c
++++ b/dlls/ir50_32/ir50.c
+@@ -18,8 +18,11 @@
+  *
+  */
+ 
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
+ #include <stdarg.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include "windef.h"
+ #include "winbase.h"
+ #include "wingdi.h"
+@@ -40,27 +43,33 @@
+ 
+ DEFINE_MEDIATYPE_GUID(MFVideoFormat_IV50, MAKEFOURCC('I','V','5','0'));
+ 
+-static inline UINT64
+-make_uint64( UINT32 high, UINT32 low )
++struct ir50_instance
+ {
+-    return ((UINT64)high << 32) | low;
+-}
++    struct winedmo_decoder decoder;
++    UINT32 out_width;
++    UINT32 out_height;
++    INT32 out_stride;
++    UINT32 out_bpp;
++    BYTE *tmp_buf;
++    UINT32 tmp_cap;
++};
+ 
+-
+-static LRESULT
+-IV50_Open( const ICINFO *icinfo )
++static LRESULT IV50_Open( const ICINFO *icinfo )
+ {
+-    IMFTransform *decoder = NULL;
++    struct ir50_instance *inst;
+ 
+     TRACE("DRV_OPEN %p\n", icinfo);
+ 
+     if ( icinfo && compare_fourcc( icinfo->fccType, ICTYPE_VIDEO ) )
+         return 0;
+ 
+-    if ( FAILED(winegstreamer_create_video_decoder( &decoder )) )
++    if ( winedmo_video_decoder_check( &MFVideoFormat_IV50 ) )
+         return 0;
+ 
+-    return (LRESULT)decoder;
++    if ( !(inst = calloc( 1, sizeof(*inst) )) )
++        return 0;
++
++    return (LRESULT)inst;
+ }
+ 
+ static LRESULT decompress_query( ICDECOMPRESSEX *params )
+@@ -125,8 +134,7 @@
+     return ICERR_OK;
+ }
+ 
+-static LRESULT
+-IV50_DecompressGetFormat( LPBITMAPINFO in, LPBITMAPINFO out )
++static LRESULT IV50_DecompressGetFormat( LPBITMAPINFO in, LPBITMAPINFO out )
+ {
+     TRACE("ICM_DECOMPRESS_GETFORMAT %p %p\n", in, out);
+ 
+@@ -142,24 +150,24 @@
+         out->bmiHeader.biCompression = BI_RGB;
+         out->bmiHeader.biPlanes = 1;
+         out->bmiHeader.biBitCount = 24;
+-        out->bmiHeader.biSizeImage = out->bmiHeader.biWidth * out->bmiHeader.biHeight * 3;
++        out->bmiHeader.biSizeImage = ((out->bmiHeader.biWidth * 3 + 3) & ~3) * out->bmiHeader.biHeight;
+         return ICERR_OK;
+     }
+ 
+     return offsetof(BITMAPINFO, bmiColors[256]);
+ }
+ 
+-static LRESULT decompress_begin( IMFTransform *decoder, ICDECOMPRESSEX *params )
++static LRESULT decompress_begin( struct ir50_instance *inst, ICDECOMPRESSEX *params )
+ {
+     const BITMAPINFO *in = (BITMAPINFO *)params->lpbiSrc, *out = (BITMAPINFO *)params->lpbiDst;
+-    IMFMediaType *input_type, *output_type;
++    struct winedmo_video_decoder_config cfg = {0};
+     const GUID *output_subtype;
+-    LRESULT r = ICERR_INTERNAL;
+-    unsigned int stride;
++    LONG depth, row_stride;
++    NTSTATUS status;
+ 
+-    TRACE( "decoder %p, in %p, out %p.\n", decoder, in, out );
++    TRACE( "inst %p, in %p, out %p.\n", inst, in, out );
+ 
+-    if ( !decoder )
++    if ( !inst )
+         return ICERR_BADPARAM;
+ 
+     if (out->bmiHeader.biCompression == BI_BITFIELDS)
+@@ -173,133 +181,113 @@
+     else
+         return ICERR_BADFORMAT;
+ 
+-    stride = (out->bmiHeader.biWidth + 3) & ~3;
+-    if (out->bmiHeader.biHeight >= 0)
+-        stride = -stride;
++    winedmo_video_decoder_destroy( &inst->decoder );
+ 
+-    if ( FAILED(MFCreateMediaType( &input_type )) )
+-        return ICERR_INTERNAL;
++    depth = out->bmiHeader.biBitCount / 8;
++    row_stride = (params->dxDst * depth + 3) & ~3;
+ 
+-    if ( FAILED(MFCreateMediaType( &output_type )) )
++    cfg.subtype = MFVideoFormat_IV50;
++    cfg.width = in->bmiHeader.biWidth;
++    cfg.height = abs( in->bmiHeader.biHeight );
++    cfg.flags = WINEDMO_VIDEO_DECODER_FLAG_LOW_LATENCY;
++    cfg.output.subtype = *output_subtype;
++    cfg.output.width = params->dxDst;
++    cfg.output.height = params->dyDst;
++    cfg.output.stride = out->bmiHeader.biHeight >= 0 ? -row_stride : row_stride;
++
++    if ( (status = winedmo_video_decoder_create( &cfg, NULL, 0, &inst->decoder )) )
+     {
+-        IMFMediaType_Release( input_type );
++        ERR( "winedmo_video_decoder_create failed, status %#lx.\n", status );
+         return ICERR_INTERNAL;
+     }
+ 
+-    if ( FAILED(IMFMediaType_SetGUID( input_type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video )) ||
+-         FAILED(IMFMediaType_SetGUID( input_type, &MF_MT_SUBTYPE, &MFVideoFormat_IV50 )) )
+-        goto done;
+-    if ( FAILED(IMFMediaType_SetUINT64(
+-                    input_type, &MF_MT_FRAME_SIZE,
+-                    make_uint64( in->bmiHeader.biWidth, in->bmiHeader.biHeight ) )) )
+-        goto done;
++    inst->out_width = params->dxDst;
++    inst->out_height = params->dyDst;
++    inst->out_stride = row_stride;
++    inst->out_bpp = depth;
++    return ICERR_OK;
++}
+ 
+-    if ( FAILED(IMFMediaType_SetGUID( output_type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video )) ||
+-         FAILED(IMFMediaType_SetGUID( output_type, &MF_MT_SUBTYPE, output_subtype )) )
+-        goto done;
+-    if (FAILED(IMFMediaType_SetUINT64( output_type, &MF_MT_FRAME_SIZE,
+-            make_uint64( params->dxDst, params->dyDst ) )))
+-        goto done;
+-    if ( FAILED(IMFMediaType_SetUINT32( output_type, &MF_MT_DEFAULT_STRIDE, stride)) )
+-        goto done;
++static LRESULT decompress( struct ir50_instance *inst, ICDECOMPRESSEX *params )
++{
++    struct winedmo_decoder_packet pkt = {0};
++    struct winedmo_decoder_output_info info = {0};
++    LONG depth, dst_stride, copy_bytes, y;
++    BOOL direct;
++    BYTE *dst_buf;
++    UINT32 dst_cap;
++    NTSTATUS status;
+ 
+-    if ( FAILED(IMFTransform_SetInputType( decoder, 0, input_type, 0 )) ||
+-         FAILED(IMFTransform_SetOutputType( decoder, 0, output_type, 0 )) )
+-        goto done;
++    TRACE( "inst %p, params %p.\n", inst, params );
+ 
+-    r = ICERR_OK;
++    if ( !inst )
++        return ICERR_BADPARAM;
+ 
+-done:
+-    IMFMediaType_Release( input_type );
+-    IMFMediaType_Release( output_type );
+-    return r;
+-}
++    if ( !inst->decoder.handle )
++    {
++        LRESULT r = decompress_begin( inst, params );
++        if ( r != ICERR_OK )
++            return r;
++    }
+ 
+-static LRESULT decompress( IMFTransform *decoder, ICDECOMPRESSEX *params )
+-{
+-    IMFSample *in_sample = NULL, *out_sample = NULL;
+-    IMFMediaBuffer *in_buf = NULL, *out_buf = NULL;
+-    MFT_OUTPUT_DATA_BUFFER mft_buf;
+-    DWORD mft_status;
+-    BYTE *data;
+-    HRESULT hr;
+-    LRESULT r = ICERR_INTERNAL;
++    pkt.data = params->lpSrc;
++    pkt.size = params->lpbiSrc->biSizeImage;
+ 
+-    TRACE( "decoder %p, params %p.\n", decoder, params );
++    if ( (status = winedmo_video_decoder_process_input( inst->decoder, &pkt )) )
++    {
++        ERR( "winedmo_video_decoder_process_input failed, status %#lx.\n", status );
++        return ICERR_INTERNAL;
++    }
+ 
+-    if ( FAILED(MFCreateSample( &in_sample )) )
+-        return ICERR_INTERNAL;
++    depth = params->lpbiDst->biBitCount / 8;
++    dst_stride = (params->lpbiDst->biWidth * depth + 3) & ~3;
++    direct = !params->xDst && !params->yDst
++            && params->dxDst == params->lpbiDst->biWidth
++            && params->dyDst == abs( params->lpbiDst->biHeight );
+ 
+-    if ( FAILED(MFCreateMemoryBuffer( params->lpbiSrc->biSizeImage, &in_buf )) )
+-        goto done;
+-
+-    if ( FAILED(IMFSample_AddBuffer( in_sample, in_buf )) )
+-        goto done;
+-
+-    if ( FAILED(MFCreateSample( &out_sample )) )
+-        goto done;
+-
+-    if ( FAILED(MFCreateMemoryBuffer( params->lpbiDst->biSizeImage, &out_buf )) )
+-        goto done;
+-
+-    if ( FAILED(IMFSample_AddBuffer( out_sample, out_buf )) )
+-        goto done;
+-
+-    if ( FAILED(IMFMediaBuffer_Lock( in_buf, &data, NULL, NULL )))
+-        goto done;
+-
+-    memcpy( data, params->lpSrc, params->lpbiSrc->biSizeImage );
+-
+-    if ( FAILED(IMFMediaBuffer_Unlock( in_buf )) )
+-        goto done;
+-
+-    if ( FAILED(IMFMediaBuffer_SetCurrentLength( in_buf, params->lpbiSrc->biSizeImage )) )
+-        goto done;
+-
+-    if ( FAILED(IMFTransform_ProcessInput( decoder, 0, in_sample, 0 )) )
+-        goto done;
+-
+-    memset( &mft_buf, 0, sizeof(mft_buf) );
+-    mft_buf.pSample = out_sample;
+-
+-    hr = IMFTransform_ProcessOutput( decoder, 0, 1, &mft_buf, &mft_status );
+-    if ( hr == MF_E_TRANSFORM_STREAM_CHANGE )
+-        hr = IMFTransform_ProcessOutput( decoder, 0, 1, &mft_buf, &mft_status );
+-
+-    if ( SUCCEEDED(hr) )
++    if ( direct )
+     {
+-        LONG depth = params->lpbiDst->biBitCount / 8;
+-        LONG width = params->lpbiDst->biWidth * depth;
+-        LONG stride = (width + 3) & ~3;
+-        BYTE *output = params->lpDst;
++        dst_buf = params->lpDst;
++        dst_cap = params->lpbiDst->biSizeImage ? params->lpbiDst->biSizeImage : (UINT32)(dst_stride * params->dyDst);
++    }
++    else
++    {
++        dst_cap = (UINT32)inst->out_stride * inst->out_height;
++        if ( inst->tmp_cap < dst_cap )
++        {
++            BYTE *new_buf = realloc( inst->tmp_buf, dst_cap );
++            if ( !new_buf )
++                return ICERR_MEMORY;
++            inst->tmp_buf = new_buf;
++            inst->tmp_cap = dst_cap;
++        }
++        dst_buf = inst->tmp_buf;
++    }
+ 
+-        if ( FAILED(IMFMediaBuffer_Lock( out_buf, &data, NULL, NULL )))
+-            goto done;
++    status = winedmo_video_decoder_process_output( inst->decoder, dst_buf, dst_cap, 0, &info );
++    if ( status == STATUS_MEDIA_CHANGED )
++        status = winedmo_video_decoder_process_output( inst->decoder, dst_buf, dst_cap, 0, &info );
+ 
+-        output += params->yDst * stride;
+-        output += params->xDst * depth;
+-        MFCopyImage( output, stride, data, stride, params->dxDst * depth, params->dyDst );
+-
+-        IMFMediaBuffer_Unlock( out_buf );
+-        r = ICERR_OK;
+-    }
+-    else if ( hr == MF_E_TRANSFORM_NEED_MORE_INPUT )
++    if ( status == STATUS_NO_MORE_ENTRIES )
+     {
+         TRACE("no output received.\n");
+-        r = ICERR_OK;
++        return ICERR_OK;
+     }
++    if ( status != STATUS_SUCCESS )
++    {
++        ERR( "winedmo_video_decoder_process_output failed, status %#lx.\n", status );
++        return ICERR_INTERNAL;
++    }
+ 
+-done:
+-    if ( in_buf )
+-        IMFMediaBuffer_Release( in_buf );
+-    if ( in_sample )
+-        IMFSample_Release( in_sample );
+-    if ( out_buf )
+-        IMFMediaBuffer_Release( out_buf );
+-    if ( out_sample )
+-        IMFSample_Release( out_sample );
++    if ( !direct )
++    {
++        BYTE *output = (BYTE *)params->lpDst + params->yDst * dst_stride + params->xDst * depth;
++        copy_bytes = params->dxDst * depth;
++        for ( y = 0; y < params->dyDst; ++y )
++            memcpy( output + y * dst_stride, dst_buf + y * inst->out_stride, copy_bytes );
++    }
+ 
+-    return r;
++    return ICERR_OK;
+ }
+ 
+ static LRESULT IV50_GetInfo( ICINFO *icinfo, DWORD dwSize )
+@@ -344,7 +332,7 @@
+ LRESULT WINAPI IV50_DriverProc( DWORD_PTR dwDriverId, HDRVR hdrvr, UINT msg,
+                                 LPARAM lParam1, LPARAM lParam2 )
+ {
+-    IMFTransform *decoder = (IMFTransform *) dwDriverId;
++    struct ir50_instance *inst = (struct ir50_instance *)dwDriverId;
+     LRESULT r = ICERR_UNSUPPORTED;
+ 
+     TRACE("%Id %p %04x %08Ix %08Ix\n", dwDriverId, hdrvr, msg, lParam1, lParam2);
+@@ -362,8 +350,12 @@
+ 
+     case DRV_CLOSE:
+         TRACE("DRV_CLOSE\n");
+-        if ( decoder )
+-            IMFTransform_Release( decoder );
++        if ( inst )
++        {
++            winedmo_video_decoder_destroy( &inst->decoder );
++            free( inst->tmp_buf );
++            free( inst );
++        }
+         r = 1;
+         break;
+ 
+@@ -404,25 +396,27 @@
+         ex_params.dwFlags = params->dwFlags;
+         ex_params.lpSrc = params->lpInput;
+         ex_params.lpDst = params->lpOutput;
+-        return decompress( decoder, &ex_params );
++        return decompress( inst, &ex_params );
+     }
+ 
+     case ICM_DECOMPRESSEX:
+-        return decompress( decoder, (ICDECOMPRESSEX *)lParam1 );
++        return decompress( inst, (ICDECOMPRESSEX *)lParam1 );
+ 
+     case ICM_DECOMPRESS_BEGIN:
+     {
+         ICDECOMPRESSEX params;
+ 
+         fill_decompressex_params( &params, (BITMAPINFOHEADER *)lParam1, (BITMAPINFOHEADER *)lParam2 );
+-        return decompress_begin( decoder, &params );
++        return decompress_begin( inst, &params );
+     }
+ 
+     case ICM_DECOMPRESSEX_BEGIN:
+-        return decompress_begin( decoder, (ICDECOMPRESSEX *)lParam1 );
++        return decompress_begin( inst, (ICDECOMPRESSEX *)lParam1 );
+ 
+     case ICM_DECOMPRESS_END:
+     case ICM_DECOMPRESSEX_END:
++        if ( inst )
++            winedmo_video_decoder_destroy( &inst->decoder );
+         r = ICERR_OK;
+         break;
+ 
+--- a/dlls/ir50_32/ir50_private.h
++++ b/dlls/ir50_32/ir50_private.h
+@@ -20,17 +20,9 @@
+ #define __IR50_PRIVATE_H
+ 
+ #include <windef.h>
++#include "wine/winedmo.h"
+ 
+-#define COBJMACROS
+-#include "mfapi.h"
+-#include "mferror.h"
+-#include "mfobjects.h"
+-#include "mfidl.h"
+-#include "mftransform.h"
+-
+ #define IDS_NAME        100
+ #define IDS_DESCRIPTION 101
+ 
+-HRESULT WINAPI winegstreamer_create_video_decoder(IMFTransform **out);
+-
+ #endif /* __IR50_PRIVATE_H */
+--- a/dlls/iyuv_32/Makefile.in
++++ b/dlls/iyuv_32/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE       = iyuv_32.dll
+-IMPORTS      = user32 mfplat ole32 winegstreamer
++IMPORTS      = user32 winedmo
+ 
+ SOURCES = \
+ 	iyuv.c \
+--- a/dlls/iyuv_32/iyuv.c
++++ b/dlls/iyuv_32/iyuv.c
+@@ -18,6 +18,8 @@
+  *
+  */
+ 
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
+ #include "windef.h"
+ #include <stdarg.h>
+ #include <stdlib.h>
+@@ -34,8 +36,6 @@
+ #include "iyuv_private.h"
+ #include "wine/debug.h"
+ 
+-#include "mferror.h"
+-
+ WINE_DEFAULT_DEBUG_CHANNEL(iyuv_32);
+ 
+ static HINSTANCE IYUV_32_module;
+@@ -45,26 +45,48 @@
+ 
+ #define compare_fourcc(fcc1, fcc2) (((fcc1) ^ (fcc2)) & ~0x20202020)
+ 
+-static inline UINT64 make_uint64(UINT32 high, UINT32 low)
++struct iyuv_instance
+ {
+-    return ((UINT64)high << 32) | low;
+-}
++    struct winedmo_video_converter converter;
++};
+ 
+ static LRESULT IYUV_Open(const ICINFO *icinfo)
+ {
+-    IMFTransform *transform;
++    struct iyuv_instance *inst;
+ 
+     TRACE("DRV_OPEN %p\n", icinfo);
+ 
+     if (icinfo && compare_fourcc(icinfo->fccType, ICTYPE_VIDEO))
+         return 0;
+ 
+-    if (FAILED(winegstreamer_create_color_converter(&transform)))
+-        transform = NULL;
++    if (!(inst = calloc(1, sizeof(*inst))))
++        return 0;
+ 
+-    return (LRESULT)transform;
++    return (LRESULT)inst;
+ }
+ 
++static const GUID *iyuv_output_subtype(const BITMAPINFOHEADER *out)
++{
++    if (out->biCompression == BI_BITFIELDS)
++    {
++        const DWORD *masks = (const DWORD *)((const BYTE *)out + out->biSize);
++        if (out->biBitCount == 16 && masks[0] == 0xf800 && masks[1] == 0x07e0 && masks[2] == 0x001f)
++            return &MFVideoFormat_RGB565;
++        return NULL;
++    }
++    if (out->biCompression != BI_RGB)
++        return NULL;
++
++    switch (out->biBitCount)
++    {
++    case 32: return &MFVideoFormat_RGB32;
++    case 24: return &MFVideoFormat_RGB24;
++    case 16: return &MFVideoFormat_RGB555;
++    case 8:  return &MFVideoFormat_RGB8;
++    default: return NULL;
++    }
++}
++
+ static LRESULT IYUV_DecompressQuery(const BITMAPINFOHEADER *in, const BITMAPINFOHEADER *out)
+ {
+     TRACE("in->planes  = %d\n", in->biPlanes);
+@@ -91,14 +113,11 @@
+         TRACE("out->width  = %ld\n", out->biWidth);
+         TRACE("out->compr  = %#lx\n", out->biCompression);
+ 
+-        if (out->biCompression != BI_RGB)
++        if (!iyuv_output_subtype(out))
+             return ICERR_BADFORMAT;
+ 
+-        if (out->biBitCount != 24 && out->biBitCount != 16 && out->biBitCount != 8)
++        if (in->biWidth != out->biWidth || abs(in->biHeight) != abs(out->biHeight))
+             return ICERR_BADFORMAT;
+-
+-        if (in->biWidth != out->biWidth || in->biHeight != out->biHeight)
+-            return ICERR_BADFORMAT;
+     }
+ 
+     return ICERR_OK;
+@@ -120,150 +139,94 @@
+         out->biCompression = BI_RGB;
+         out->biPlanes = 1;
+         out->biBitCount = 24;
+-        out->biSizeImage = out->biWidth * out->biHeight * 3;
++        out->biSizeImage = ((out->biWidth * 3 + 3) & ~3) * out->biHeight;
+         return ICERR_OK;
+     }
+ 
+     return sizeof(*out);
+ }
+ 
+-static LRESULT IYUV_DecompressBegin(IMFTransform *transform, const BITMAPINFOHEADER *in, const BITMAPINFOHEADER *out)
++static LRESULT IYUV_DecompressBegin(struct iyuv_instance *inst, const BITMAPINFOHEADER *in, const BITMAPINFOHEADER *out)
+ {
+-    IMFMediaType *input_type, *output_type;
+-    LRESULT r = ICERR_INTERNAL;
++    struct winedmo_video_format src_fmt = {0}, dst_fmt = {0};
+     const GUID *output_subtype;
+     LONG stride, depth;
++    NTSTATUS status;
+ 
+-    TRACE("transform %p, in %p, out %p.\n", transform, in, out);
++    TRACE("inst %p, in %p, out %p.\n", inst, in, out);
+ 
+-    if (!transform)
++    if (!inst)
+         return ICERR_BADPARAM;
+ 
+-    if (out->biCompression != BI_RGB)
++    if (compare_fourcc(in->biCompression, FOURCC_I420) && compare_fourcc(in->biCompression, FOURCC_IYUV))
+         return ICERR_BADFORMAT;
+ 
+-    if (out->biBitCount == 24)
+-        output_subtype = &MFVideoFormat_RGB24;
+-    else if (out->biBitCount == 16)
+-        output_subtype = &MFVideoFormat_RGB555;
+-    else if (out->biBitCount == 8)
+-        output_subtype = &MFVideoFormat_RGB8;
+-    else
++    if (!(output_subtype = iyuv_output_subtype(out)))
+         return ICERR_BADFORMAT;
+ 
+-    if (in->biWidth != out->biWidth || in->biHeight != out->biHeight)
++    if (in->biWidth != out->biWidth || abs(in->biHeight) != abs(out->biHeight))
+         return ICERR_BADFORMAT;
+ 
++    winedmo_video_converter_destroy(&inst->converter);
++
+     depth = out->biBitCount / 8;
+-    stride = -((out->biWidth * depth + 3) & ~3);
++    stride = (out->biWidth * depth + 3) & ~3;
+ 
+-    if (FAILED(MFCreateMediaType(&input_type)))
+-        return ICERR_INTERNAL;
++    src_fmt.subtype = MFVideoFormat_I420;
++    src_fmt.width = in->biWidth;
++    src_fmt.height = abs(in->biHeight);
++    src_fmt.stride = in->biWidth;
+ 
+-    if (FAILED(MFCreateMediaType(&output_type)))
++    dst_fmt.subtype = *output_subtype;
++    dst_fmt.width = out->biWidth;
++    dst_fmt.height = abs(out->biHeight);
++    dst_fmt.stride = out->biHeight >= 0 ? -stride : stride;
++
++    if ((status = winedmo_video_converter_create(&src_fmt, &dst_fmt, &inst->converter)))
+     {
+-        IMFMediaType_Release(input_type);
++        ERR("winedmo_video_converter_create failed, status %#lx.\n", status);
+         return ICERR_INTERNAL;
+     }
+ 
+-    if (FAILED(IMFMediaType_SetGUID(input_type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video)) ||
+-        FAILED(IMFMediaType_SetGUID(input_type, &MF_MT_SUBTYPE, &MFVideoFormat_I420)))
+-        goto done;
+-    if (FAILED(IMFMediaType_SetUINT64(input_type, &MF_MT_FRAME_SIZE, make_uint64(in->biWidth, in->biHeight))))
+-        goto done;
++    return ICERR_OK;
++}
+ 
+-    if (FAILED(IMFMediaType_SetGUID(output_type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video)) ||
+-        FAILED(IMFMediaType_SetGUID(output_type, &MF_MT_SUBTYPE, output_subtype)))
+-        goto done;
+-    if (FAILED(IMFMediaType_SetUINT64(output_type, &MF_MT_FRAME_SIZE, make_uint64(out->biWidth, out->biHeight))))
+-        goto done;
+-    if (FAILED(IMFMediaType_SetUINT32(output_type, &MF_MT_DEFAULT_STRIDE, stride)))
+-        goto done;
++static LRESULT IYUV_Decompress(struct iyuv_instance *inst, const ICDECOMPRESS *params)
++{
++    UINT32 src_size, dst_size;
++    LONG depth, stride;
++    NTSTATUS status;
+ 
+-    if (FAILED(IMFTransform_SetInputType(transform, 0, input_type, 0)) ||
+-        FAILED(IMFTransform_SetOutputType(transform, 0, output_type, 0)))
+-        goto done;
++    TRACE("inst %p, params %p.\n", inst, params);
+ 
+-    r = ICERR_OK;
++    if (!inst)
++        return ICERR_BADPARAM;
+ 
+-done:
+-    IMFMediaType_Release(input_type);
+-    IMFMediaType_Release(output_type);
+-    return r;
+-}
+-
+-static LRESULT IYUV_Decompress(IMFTransform *transform, const ICDECOMPRESS *params)
+-{
+-    IMFSample *in_sample = NULL, *out_sample = NULL;
+-    IMFMediaBuffer *in_buf = NULL, *out_buf = NULL;
+-    MFT_OUTPUT_DATA_BUFFER mft_buf;
+-    LRESULT r = ICERR_INTERNAL;
+-    DWORD mft_status;
+-    BYTE *data;
+-
+-    TRACE("transform %p, params %p.\n", transform, params);
+-
+-    if (FAILED(MFCreateSample(&in_sample)))
+-        return ICERR_INTERNAL;
+-
+-    if (FAILED(MFCreateMemoryBuffer(params->lpbiInput->biSizeImage, &in_buf)))
+-        goto done;
+-
+-    if (FAILED(IMFSample_AddBuffer(in_sample, in_buf)))
+-        goto done;
+-
+-    if (FAILED(MFCreateSample(&out_sample)))
+-        goto done;
+-
+-    if (FAILED(MFCreateMemoryBuffer(params->lpbiOutput->biSizeImage, &out_buf)))
+-        goto done;
+-
+-    if (FAILED(IMFSample_AddBuffer(out_sample, out_buf)))
+-        goto done;
+-
+-    if (FAILED(IMFMediaBuffer_Lock(in_buf, &data, NULL, NULL)))
+-        goto done;
+-
+-    memcpy(data, params->lpInput, params->lpbiInput->biSizeImage);
+-
+-    if (FAILED(IMFMediaBuffer_Unlock(in_buf)))
+-        goto done;
+-
+-    if (FAILED(IMFMediaBuffer_SetCurrentLength(in_buf, params->lpbiInput->biSizeImage)))
+-        goto done;
+-
+-    if (FAILED(IMFTransform_ProcessInput(transform, 0, in_sample, 0)))
+-        goto done;
+-
+-    memset(&mft_buf, 0, sizeof(mft_buf));
+-    mft_buf.pSample = out_sample;
+-
+-    if (SUCCEEDED(IMFTransform_ProcessOutput(transform, 0, 1, &mft_buf, &mft_status)))
++    if (!inst->converter.handle)
+     {
+-        LONG depth = params->lpbiOutput->biBitCount / 8;
+-        LONG width = params->lpbiOutput->biWidth * depth;
+-        LONG stride = (width + 3) & ~3;
++        LRESULT r = IYUV_DecompressBegin(inst, params->lpbiInput, params->lpbiOutput);
++        if (r != ICERR_OK)
++            return r;
++    }
+ 
+-        if (FAILED(IMFMediaBuffer_Lock(out_buf, &data, NULL, NULL)))
+-            goto done;
++    src_size = params->lpbiInput->biSizeImage;
++    if (!src_size)
++        src_size = params->lpbiInput->biWidth * abs(params->lpbiInput->biHeight) * 3 / 2;
+ 
+-        MFCopyImage(params->lpOutput, stride, data, stride, width, params->lpbiOutput->biHeight);
++    depth = params->lpbiOutput->biBitCount / 8;
++    stride = (params->lpbiOutput->biWidth * depth + 3) & ~3;
++    dst_size = params->lpbiOutput->biSizeImage;
++    if (!dst_size)
++        dst_size = stride * abs(params->lpbiOutput->biHeight);
+ 
+-        IMFMediaBuffer_Unlock(out_buf);
+-        r = ICERR_OK;
++    if ((status = winedmo_video_converter_convert(inst->converter, params->lpInput, src_size,
++            params->lpOutput, dst_size)))
++    {
++        ERR("winedmo_video_converter_convert failed, status %#lx.\n", status);
++        return ICERR_INTERNAL;
+     }
+ 
+-done:
+-    if (in_buf)
+-        IMFMediaBuffer_Release(in_buf);
+-    if (in_sample)
+-        IMFSample_Release(in_sample);
+-    if (out_buf)
+-        IMFMediaBuffer_Release(out_buf);
+-    if (out_sample)
+-        IMFSample_Release(out_sample);
+-
+-    return r;
++    return ICERR_OK;
+ }
+ 
+ static LRESULT IYUV_GetInfo(ICINFO *icinfo, DWORD size)
+@@ -294,7 +257,7 @@
+  */
+ LRESULT WINAPI IYUV_DriverProc(DWORD_PTR driver_id, HDRVR hdrvr, UINT msg, LPARAM param1, LPARAM param2)
+ {
+-    IMFTransform *transform = (IMFTransform *)driver_id;
++    struct iyuv_instance *inst = (struct iyuv_instance *)driver_id;
+     LRESULT r = ICERR_UNSUPPORTED;
+ 
+     TRACE("%Id %p %04x %08Ix %08Ix\n", driver_id, hdrvr, msg, param1, param2);
+@@ -312,8 +275,11 @@
+ 
+     case DRV_CLOSE:
+         TRACE("DRV_CLOSE\n");
+-        if (transform)
+-            IMFTransform_Release(transform);
++        if (inst)
++        {
++            winedmo_video_converter_destroy(&inst->converter);
++            free(inst);
++        }
+         r = TRUE;
+         break;
+ 
+@@ -339,14 +305,16 @@
+         break;
+ 
+     case ICM_DECOMPRESS:
+-        r = IYUV_Decompress(transform, (ICDECOMPRESS *)param1);
++        r = IYUV_Decompress(inst, (ICDECOMPRESS *)param1);
+         break;
+ 
+     case ICM_DECOMPRESS_BEGIN:
+-        r = IYUV_DecompressBegin(transform, (BITMAPINFOHEADER *)param1, (BITMAPINFOHEADER *)param2);
++        r = IYUV_DecompressBegin(inst, (BITMAPINFOHEADER *)param1, (BITMAPINFOHEADER *)param2);
+         break;
+ 
+     case ICM_DECOMPRESS_END:
++        if (inst)
++            winedmo_video_converter_destroy(&inst->converter);
+         r = ICERR_OK;
+         break;
+ 
+--- a/dlls/iyuv_32/iyuv_private.h
++++ b/dlls/iyuv_32/iyuv_private.h
+@@ -20,13 +20,8 @@
+ #define __IYUV_PRIVATE_H
+ 
+ #include "windef.h"
++#include "wine/winedmo.h"
+ 
+-#define COBJMACROS
+-#include "mfapi.h"
+-#include "mftransform.h"
+-
+-HRESULT WINAPI winegstreamer_create_color_converter(IMFTransform **out);
+-
+ #define IDS_NAME        100
+ #define IDS_DESCRIPTION 101
+ 
+--- a/dlls/l3codecx.ax/Makefile.in
++++ b/dlls/l3codecx.ax/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = l3codecx.ax
+-IMPORTS   = combase msdmo dmoguids strmiids wmcodecdspuuid uuid
++IMPORTS   = combase ole32 oleaut32 msdmo dmoguids mfuuid strmbase strmiids wmcodecdspuuid uuid winedmo
+ 
+ SOURCES = \
+ 	l3codecx.c \
+--- a/dlls/l3codecx.ax/l3codecx.c
++++ b/dlls/l3codecx.ax/l3codecx.c
+@@ -1,4 +1,6 @@
+ /*
++ * DirectShow MPEG Layer-3 Decoder Filter (l3codecx.ax)
++ *
+  * Copyright 2024 Rémi Bernon for CodeWeavers
+  *
+  * This library is free software; you can redistribute it and/or
+@@ -16,18 +18,26 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++
+ #include <stdarg.h>
+ #include <stddef.h>
++#include <stdbool.h>
++#include <stdlib.h>
+ 
+ #define COBJMACROS
+ #include "windef.h"
+ #include "winbase.h"
+ 
+ #include "dshow.h"
++#include "mmreg.h"
+ #include "mpegtype.h"
+ #include "rpcproxy.h"
+ 
+ #include "wine/debug.h"
++#include "wine/strmbase.h"
++#include "wine/winedmo.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(quartz);
+ 
+@@ -35,7 +45,438 @@
+ 
+ DEFINE_GUID(CLSID_MPEGLayer3Decoder,0x38be3000,0xdbf4,0x11d0,0x86,0x0e,0x00,0xa0,0x24,0xcf,0xef,0x6d);
+ DEFINE_GUID(MEDIASUBTYPE_MP3,WAVE_FORMAT_MPEGLAYER3,0x0000,0x0010,0x80,0x00,0x00,0xaa,0x00,0x38,0x9b,0x71);
++
++struct mp3_decoder
++{
++    struct strmbase_filter filter;
++    struct strmbase_sink sink;
++    struct strmbase_source source;
++    struct strmbase_passthrough passthrough;
++
++    struct winedmo_decoder decoder;
++    bool discontinuity;
++};
++
++static inline struct mp3_decoder *impl_from_strmbase_filter(struct strmbase_filter *iface)
++{
++    return CONTAINING_RECORD(iface, struct mp3_decoder, filter);
++}
++
++static struct strmbase_pin *mp3_decoder_get_pin(struct strmbase_filter *iface, unsigned int index)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(iface);
++    if (index == 0)
++        return &filter->sink.pin;
++    if (index == 1)
++        return &filter->source.pin;
++    return NULL;
++}
++
++static void mp3_decoder_destroy(struct strmbase_filter *iface)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(iface);
++
++    winedmo_audio_decoder_destroy(&filter->decoder);
++    strmbase_passthrough_cleanup(&filter->passthrough);
++    strmbase_source_cleanup(&filter->source);
++    strmbase_sink_cleanup(&filter->sink);
++    strmbase_filter_cleanup(&filter->filter);
++    free(filter);
++}
++
++static HRESULT mp3_decoder_init_stream(struct strmbase_filter *iface)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(iface);
++    struct winedmo_audio_decoder_config cfg = {0};
++    const WAVEFORMATEX *in_fmt, *out_fmt;
++    NTSTATUS status;
++    HRESULT hr;
++
++    if (!filter->source.pin.peer)
++        return S_OK;
++
++    in_fmt = (const WAVEFORMATEX *)filter->sink.pin.mt.pbFormat;
++    out_fmt = (const WAVEFORMATEX *)filter->source.pin.mt.pbFormat;
++
++    cfg.subtype = MFAudioFormat_MP3;
++    cfg.channels = in_fmt->nChannels;
++    cfg.sample_rate = in_fmt->nSamplesPerSec;
++    cfg.bits_per_sample = in_fmt->wBitsPerSample;
++    cfg.block_align = in_fmt->nBlockAlign;
++    cfg.avg_bytes_per_sec = in_fmt->nAvgBytesPerSec;
++
++    cfg.output.format_tag = WAVE_FORMAT_PCM;
++    cfg.output.channels = out_fmt->nChannels;
++    cfg.output.sample_rate = out_fmt->nSamplesPerSec;
++    cfg.output.bits_per_sample = out_fmt->wBitsPerSample ? out_fmt->wBitsPerSample : 16;
++
++    if ((status = winedmo_audio_decoder_create(&cfg, NULL, 0, &filter->decoder)))
++    {
++        ERR("winedmo_audio_decoder_create failed, status %#lx.\n", status);
++        return E_FAIL;
++    }
++
++    filter->discontinuity = true;
++
++    if (FAILED(hr = IMemAllocator_Commit(filter->source.pAllocator)))
++        ERR("Failed to commit allocator, hr %#lx.\n", hr);
++
++    return S_OK;
++}
++
++static HRESULT mp3_decoder_cleanup_stream(struct strmbase_filter *iface)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(iface);
++
++    if (filter->source.pin.peer)
++    {
++        IMemAllocator_Decommit(filter->source.pAllocator);
++
++        EnterCriticalSection(&filter->filter.stream_cs);
++        winedmo_audio_decoder_destroy(&filter->decoder);
++        LeaveCriticalSection(&filter->filter.stream_cs);
++    }
++
++    return S_OK;
++}
++
++static const struct strmbase_filter_ops filter_ops =
++{
++    .filter_get_pin = mp3_decoder_get_pin,
++    .filter_destroy = mp3_decoder_destroy,
++    .filter_init_stream = mp3_decoder_init_stream,
++    .filter_cleanup_stream = mp3_decoder_cleanup_stream,
++};
++
++static HRESULT mp3_decoder_deliver_output(struct mp3_decoder *filter)
++{
++    const WAVEFORMATEX *out_fmt = (const WAVEFORMATEX *)filter->source.pin.mt.pbFormat;
++    struct winedmo_decoder_output_info info;
++    IMediaSample *output_sample;
++    BYTE *dst_ptr;
++    LONG dst_cap;
++    NTSTATUS status;
++    HRESULT hr;
++
++    for (;;)
++    {
++        if (FAILED(hr = IMemAllocator_GetBuffer(filter->source.pAllocator, &output_sample, NULL, NULL, 0)))
++            return hr;
++
++        if (FAILED(hr = IMediaSample_GetPointer(output_sample, &dst_ptr)))
++        {
++            IMediaSample_Release(output_sample);
++            return hr;
++        }
++        dst_cap = IMediaSample_GetSize(output_sample);
++
++        memset(&info, 0, sizeof(info));
++        status = winedmo_audio_decoder_process_output(filter->decoder, dst_ptr, dst_cap, &info);
++        if (status == STATUS_NO_MORE_ENTRIES)
++        {
++            IMediaSample_Release(output_sample);
++            return S_OK;
++        }
++        if (status != STATUS_SUCCESS)
++        {
++            ERR("winedmo_audio_decoder_process_output failed, status %#lx.\n", status);
++            IMediaSample_Release(output_sample);
++            return E_FAIL;
++        }
++
++        IMediaSample_SetActualDataLength(output_sample, info.size);
++        IMediaSample_SetSyncPoint(output_sample, TRUE);
++        IMediaSample_SetPreroll(output_sample, FALSE);
++        IMediaSample_SetDiscontinuity(output_sample, filter->discontinuity);
++        filter->discontinuity = false;
++
++        if (info.flags & WINEDMO_DECODER_OUT_FLAG_HAS_PTS)
++        {
++            REFERENCE_TIME start = info.pts;
++            REFERENCE_TIME dur = info.duration;
++            REFERENCE_TIME end;
++            if (!dur && out_fmt->nAvgBytesPerSec)
++                dur = MulDiv(info.size, 10000000, out_fmt->nAvgBytesPerSec);
++            end = start + dur;
++            IMediaSample_SetTime(output_sample, &start, &end);
++        }
++        else
++        {
++            IMediaSample_SetTime(output_sample, NULL, NULL);
++        }
++
++        hr = IMemInputPin_Receive(filter->source.pMemInputPin, output_sample);
++        IMediaSample_Release(output_sample);
++        if (FAILED(hr) || hr == S_FALSE)
++            return hr;
++    }
++}
++
++static HRESULT mp3_decoder_sink_query_accept(struct strmbase_pin *pin, const AM_MEDIA_TYPE *mt)
++{
++    const WAVEFORMATEX *format;
++
++    if (!IsEqualGUID(&mt->majortype, &MEDIATYPE_Audio)
++            || !IsEqualGUID(&mt->formattype, &FORMAT_WaveFormatEx)
++            || mt->cbFormat < sizeof(WAVEFORMATEX))
++        return S_FALSE;
++
++    format = (const WAVEFORMATEX *)mt->pbFormat;
++    if (format->wFormatTag != WAVE_FORMAT_MPEGLAYER3)
++        return S_FALSE;
++
++    return S_OK;
++}
++
++static HRESULT mp3_decoder_sink_query_interface(struct strmbase_pin *pin, REFIID iid, void **out)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(pin->filter);
++
++    if (IsEqualGUID(iid, &IID_IMemInputPin))
++        *out = &filter->sink.IMemInputPin_iface;
++    else
++        return E_NOINTERFACE;
++
++    IUnknown_AddRef((IUnknown *)*out);
++    return S_OK;
++}
++
++static HRESULT WINAPI mp3_decoder_sink_receive(struct strmbase_sink *pin, IMediaSample *sample)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(pin->pin.filter);
++    struct winedmo_decoder_packet pkt = {0};
++    REFERENCE_TIME start = 0, end = 0;
++    BYTE *src_ptr;
++    LONG src_len;
++    NTSTATUS status;
++    HRESULT hr;
++
++    if (!filter->source.pMemInputPin)
++    {
++        WARN("Source is not connected, returning VFW_E_NOT_CONNECTED.\n");
++        return VFW_E_NOT_CONNECTED;
++    }
++
++    if (filter->filter.state == State_Stopped)
++        return VFW_E_WRONG_STATE;
++
++    if (filter->sink.flushing)
++        return S_FALSE;
++
++    if (!filter->decoder.handle)
++        return VFW_E_WRONG_STATE;
+ 
++    if (FAILED(hr = IMediaSample_GetPointer(sample, &src_ptr)))
++        return hr;
++    src_len = IMediaSample_GetActualDataLength(sample);
++    if (src_len <= 0)
++        return S_OK;
++
++    pkt.data = src_ptr;
++    pkt.size = (UINT32)src_len;
++    if (IMediaSample_GetTime(sample, &start, &end) == S_OK)
++    {
++        pkt.flags |= WINEDMO_DECODER_PKT_FLAG_HAS_PTS;
++        pkt.pts = start;
++        pkt.duration = end > start ? (end - start) : 0;
++    }
++    if (IMediaSample_IsDiscontinuity(sample) == S_OK)
++    {
++        pkt.flags |= WINEDMO_DECODER_PKT_FLAG_DISCONTINUITY;
++        filter->discontinuity = true;
++    }
++
++    status = winedmo_audio_decoder_process_input(filter->decoder, &pkt);
++    if (status == STATUS_DEVICE_BUSY)
++    {
++        if (FAILED(hr = mp3_decoder_deliver_output(filter)))
++            return hr;
++        status = winedmo_audio_decoder_process_input(filter->decoder, &pkt);
++    }
++    if (status != STATUS_SUCCESS)
++    {
++        ERR("winedmo_audio_decoder_process_input failed, status %#lx.\n", status);
++        return E_FAIL;
++    }
++
++    return mp3_decoder_deliver_output(filter);
++}
++
++static HRESULT mp3_decoder_sink_eos(struct strmbase_sink *pin)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(pin->pin.filter);
++
++    if (filter->decoder.handle && filter->source.pMemInputPin)
++    {
++        winedmo_audio_decoder_drain(filter->decoder);
++        mp3_decoder_deliver_output(filter);
++    }
++
++    if (filter->source.pin.peer)
++        return IPin_EndOfStream(filter->source.pin.peer);
++    return S_OK;
++}
++
++static HRESULT mp3_decoder_sink_begin_flush(struct strmbase_sink *pin)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(pin->pin.filter);
++
++    if (filter->source.pin.peer)
++        return IPin_BeginFlush(filter->source.pin.peer);
++    return S_OK;
++}
++
++static HRESULT mp3_decoder_sink_end_flush(struct strmbase_sink *pin)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(pin->pin.filter);
++
++    EnterCriticalSection(&filter->filter.stream_cs);
++    if (filter->decoder.handle)
++        winedmo_audio_decoder_flush(filter->decoder);
++    filter->discontinuity = true;
++    LeaveCriticalSection(&filter->filter.stream_cs);
++
++    if (filter->source.pin.peer)
++        return IPin_EndFlush(filter->source.pin.peer);
++    return S_OK;
++}
++
++static HRESULT mp3_decoder_sink_new_segment(struct strmbase_sink *pin,
++        REFERENCE_TIME start, REFERENCE_TIME stop, double rate)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(pin->pin.filter);
++
++    if (filter->source.pin.peer)
++        return IPin_NewSegment(filter->source.pin.peer, start, stop, rate);
++    return S_OK;
++}
++
++static const struct strmbase_sink_ops sink_ops =
++{
++    .base.pin_query_accept = mp3_decoder_sink_query_accept,
++    .base.pin_query_interface = mp3_decoder_sink_query_interface,
++    .pfnReceive = mp3_decoder_sink_receive,
++    .sink_eos = mp3_decoder_sink_eos,
++    .sink_begin_flush = mp3_decoder_sink_begin_flush,
++    .sink_end_flush = mp3_decoder_sink_end_flush,
++    .sink_new_segment = mp3_decoder_sink_new_segment,
++};
++
++static HRESULT mp3_decoder_source_query_accept(struct strmbase_pin *pin, const AM_MEDIA_TYPE *mt)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(pin->filter);
++
++    if (!filter->sink.pin.peer)
++        return S_FALSE;
++
++    if (!IsEqualGUID(&mt->majortype, &MEDIATYPE_Audio)
++            || !IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_PCM))
++        return S_FALSE;
++
++    return S_OK;
++}
++
++static HRESULT mp3_decoder_source_get_media_type(struct strmbase_pin *pin, unsigned int index, AM_MEDIA_TYPE *mt)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(pin->filter);
++    const WAVEFORMATEX *input_format;
++    WAVEFORMATEX *output_format;
++
++    if (!filter->sink.pin.peer || index > 0)
++        return VFW_S_NO_MORE_ITEMS;
++
++    input_format = (const WAVEFORMATEX *)filter->sink.pin.mt.pbFormat;
++
++    if (!(output_format = CoTaskMemAlloc(sizeof(*output_format))))
++        return E_OUTOFMEMORY;
++
++    memset(output_format, 0, sizeof(*output_format));
++    output_format->wFormatTag = WAVE_FORMAT_PCM;
++    output_format->nSamplesPerSec = input_format->nSamplesPerSec;
++    output_format->nChannels = input_format->nChannels;
++    output_format->wBitsPerSample = 16;
++    output_format->nBlockAlign = output_format->nChannels * output_format->wBitsPerSample / 8;
++    output_format->nAvgBytesPerSec = output_format->nBlockAlign * output_format->nSamplesPerSec;
++
++    memset(mt, 0, sizeof(*mt));
++    mt->majortype = MEDIATYPE_Audio;
++    mt->subtype = MEDIASUBTYPE_PCM;
++    mt->bFixedSizeSamples = TRUE;
++    mt->lSampleSize = 1152 * output_format->nBlockAlign;
++    mt->formattype = FORMAT_WaveFormatEx;
++    mt->cbFormat = sizeof(*output_format);
++    mt->pbFormat = (BYTE *)output_format;
++
++    return S_OK;
++}
++
++static HRESULT mp3_decoder_source_query_interface(struct strmbase_pin *pin, REFIID iid, void **out)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(pin->filter);
++
++    if (IsEqualGUID(iid, &IID_IMediaPosition))
++        *out = &filter->passthrough.IMediaPosition_iface;
++    else if (IsEqualGUID(iid, &IID_IMediaSeeking))
++        *out = &filter->passthrough.IMediaSeeking_iface;
++    else
++        return E_NOINTERFACE;
++
++    IUnknown_AddRef((IUnknown *)*out);
++    return S_OK;
++}
++
++static HRESULT WINAPI mp3_decoder_source_decide_buffer_size(struct strmbase_source *pin,
++        IMemAllocator *allocator, ALLOCATOR_PROPERTIES *props)
++{
++    struct mp3_decoder *filter = impl_from_strmbase_filter(pin->pin.filter);
++    ALLOCATOR_PROPERTIES ret_props;
++    LONG sample_size = filter->source.pin.mt.lSampleSize;
++
++    if (sample_size < 4608)
++        sample_size = 4608;
++
++    props->cBuffers = max(props->cBuffers, 8);
++    props->cbBuffer = max(props->cbBuffer, sample_size * 4);
++    props->cbAlign = max(props->cbAlign, 1);
++
++    return IMemAllocator_SetProperties(allocator, props, &ret_props);
++}
++
++static const struct strmbase_source_ops source_ops =
++{
++    .base.pin_query_accept = mp3_decoder_source_query_accept,
++    .base.pin_get_media_type = mp3_decoder_source_get_media_type,
++    .base.pin_query_interface = mp3_decoder_source_query_interface,
++    .pfnAttemptConnection = BaseOutputPinImpl_AttemptConnection,
++    .pfnDecideAllocator = BaseOutputPinImpl_DecideAllocator,
++    .pfnDecideBufferSize = mp3_decoder_source_decide_buffer_size,
++};
++
++static HRESULT mpeg_layer3_decoder_create(IUnknown *outer, IUnknown **out)
++{
++    struct mp3_decoder *object;
++
++    if (winedmo_audio_decoder_check(&MFAudioFormat_MP3))
++    {
++        ERR("FFmpeg MP3 audio decoder is not available.\n");
++        return E_FAIL;
++    }
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++
++    strmbase_filter_init(&object->filter, outer, &CLSID_MPEGLayer3Decoder, &filter_ops);
++    strmbase_sink_init(&object->sink, &object->filter, L"XForm In", &sink_ops, NULL);
++    strmbase_source_init(&object->source, &object->filter, L"XForm Out", &source_ops);
++
++    strmbase_passthrough_init(&object->passthrough, (IUnknown *)&object->source.pin.IPin_iface);
++    ISeekingPassThru_Init(&object->passthrough.ISeekingPassThru_iface, FALSE, &object->sink.pin.IPin_iface);
++
++    TRACE("Created MPEG Layer-3 decoder %p.\n", object);
++    *out = &object->filter.IUnknown_inner;
++    return S_OK;
++}
++
+ static inline HRESULT WINAPI class_factory_QueryInterface(IClassFactory *iface, REFIID riid, void **out)
+ {
+     *out = IsEqualGUID(riid, &IID_IClassFactory) || IsEqualGUID(riid, &IID_IUnknown) ? iface : NULL;
+@@ -52,8 +493,19 @@
+ static HRESULT WINAPI mpeg_layer3_decoder_factory_CreateInstance(IClassFactory *iface,
+         IUnknown *outer, REFIID riid, void **out)
+ {
+-    static const GUID CLSID_wg_mp3_decoder = {0x84cd8e3e,0xb221,0x434a,{0x88,0x82,0x9d,0x6c,0x8d,0xf4,0x90,0xe1}};
+-    return CoCreateInstance(&CLSID_wg_mp3_decoder, outer, CLSCTX_INPROC_SERVER, riid, out);
++    IUnknown *unk;
++    HRESULT hr;
++
++    *out = NULL;
++    if (outer && !IsEqualGUID(riid, &IID_IUnknown))
++        return CLASS_E_NOAGGREGATION;
++
++    if (FAILED(hr = mpeg_layer3_decoder_create(outer, &unk)))
++        return hr;
++
++    hr = IUnknown_QueryInterface(unk, riid, out);
++    IUnknown_Release(unk);
++    return hr;
+ }
+ static inline HRESULT WINAPI class_factory_LockServer(IClassFactory *iface, BOOL dolock)
+ {
+--- a/dlls/mfh264enc/mfh264enc.c
++++ b/dlls/mfh264enc/mfh264enc.c
+@@ -34,8 +34,9 @@
+ static HRESULT WINAPI h264_encoder_factory_CreateInstance(IClassFactory *iface, IUnknown *outer,
+         REFIID riid, void **out)
+ {
+-    static const GUID CLSID_wg_h264_encoder = {0x6c34de69,0x4670,0x46cd,{0x8c,0xb4,0x1f,0x2f,0xa1,0xdf,0xfb,0x65}};
+-    return CoCreateInstance(&CLSID_wg_h264_encoder, outer, CLSCTX_INPROC_SERVER, riid, out);
++    FIXME("H.264 encoder MFT not implemented.\n");
++    *out = NULL;
++    return CLASS_E_CLASSNOTAVAILABLE;
+ }
+ 
+ static HRESULT WINAPI class_factory_QueryInterface(IClassFactory *iface, REFIID riid, void **out)
+--- a/dlls/mfsrcsnk/media_sink.c
++++ b/dlls/mfsrcsnk/media_sink.c
+@@ -39,8 +39,12 @@
+ 
+ static HRESULT WINAPI mp3_sink_class_factory_CreateInstance(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
+ {
+-    static const GUID CLSID_wg_mp3_sink_factory = {0x1f302877,0xaaab,0x40a3,{0xb9,0xe0,0x9f,0x48,0xda,0xf3,0x5b,0xc8}};
+-    return CoCreateInstance(&CLSID_wg_mp3_sink_factory, outer, CLSCTX_INPROC_SERVER, riid, out);
++    struct sink_class_factory *factory = sink_class_factory_from_IClassFactory(iface);
++
++    if (outer)
++        return CLASS_E_NOAGGREGATION;
++
++    return IMFSinkClassFactory_QueryInterface(&factory->IMFSinkClassFactory_iface, riid, out);
+ }
+ 
+ static const IClassFactoryVtbl mp3_sink_class_factory_vtbl =
+@@ -77,8 +81,12 @@
+ 
+ static HRESULT WINAPI mpeg4_sink_class_factory_CreateInstance(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
+ {
+-    static const GUID CLSID_wg_mpeg4_sink_factory = {0x5d5407d9,0xc6ca,0x4770,{0xa7,0xcc,0x27,0xc0,0xcb,0x8a,0x76,0x27}};
+-    return CoCreateInstance(&CLSID_wg_mpeg4_sink_factory, outer, CLSCTX_INPROC_SERVER, riid, out);
++    struct sink_class_factory *factory = sink_class_factory_from_IClassFactory(iface);
++
++    if (outer)
++        return CLASS_E_NOAGGREGATION;
++
++    return IMFSinkClassFactory_QueryInterface(&factory->IMFSinkClassFactory_iface, riid, out);
+ }
+ 
+ static const IClassFactoryVtbl mpeg4_sink_class_factory_vtbl =
+--- a/dlls/mfsrcsnk/media_source.c
++++ b/dlls/mfsrcsnk/media_source.c
+@@ -2071,29 +2071,16 @@
+     return hr;
+ }
+ 
+-static BOOL use_gst_byte_stream_handler(void)
+-{
+-    BOOL result;
+-    DWORD size = sizeof(result);
+-
+-    /* @@ Wine registry key: HKCU\Software\Wine\MediaFoundation */
+-    if (!RegGetValueW( HKEY_CURRENT_USER, L"Software\\Wine\\MediaFoundation", L"DisableGstByteStreamHandler",
+-                       RRF_RT_REG_DWORD, NULL, &result, &size ))
+-        return !result;
+-
+-    return FALSE;
+-}
+-
+ static HRESULT WINAPI asf_byte_stream_plugin_factory_CreateInstance(IClassFactory *iface,
+         IUnknown *outer, REFIID riid, void **out)
+ {
+     NTSTATUS status;
+ 
+-    if ((status = winedmo_demuxer_check("video/x-ms-asf")) || use_gst_byte_stream_handler())
++    if ((status = winedmo_demuxer_check("video/x-ms-asf")))
+     {
+-        static const GUID CLSID_GStreamerByteStreamHandler = {0x317df618,0x5e5a,0x468a,{0x9f,0x15,0xd8,0x27,0xa9,0xa0,0x81,0x62}};
+-        if (status) WARN("Unsupported demuxer, status %#lx.\n", status);
+-        return CoCreateInstance(&CLSID_GStreamerByteStreamHandler, outer, CLSCTX_INPROC_SERVER, riid, out);
++        WARN("Unsupported demuxer, status %#lx.\n", status);
++        *out = NULL;
++        return CLASS_E_CLASSNOTAVAILABLE;
+     }
+ 
+     return byte_stream_plugin_create(outer, riid, out);
+@@ -2115,11 +2102,11 @@
+ {
+     NTSTATUS status;
+ 
+-    if ((status = winedmo_demuxer_check("video/avi")) || use_gst_byte_stream_handler())
++    if ((status = winedmo_demuxer_check("video/avi")))
+     {
+-        static const GUID CLSID_GStreamerByteStreamHandler = {0x317df618,0x5e5a,0x468a,{0x9f,0x15,0xd8,0x27,0xa9,0xa0,0x81,0x62}};
+-        if (status) WARN("Unsupported demuxer, status %#lx.\n", status);
+-        return CoCreateInstance(&CLSID_GStreamerByteStreamHandler, outer, CLSCTX_INPROC_SERVER, riid, out);
++        WARN("Unsupported demuxer, status %#lx.\n", status);
++        *out = NULL;
++        return CLASS_E_CLASSNOTAVAILABLE;
+     }
+ 
+     return byte_stream_plugin_create(outer, riid, out);
+@@ -2141,11 +2128,11 @@
+ {
+     NTSTATUS status;
+ 
+-    if ((status = winedmo_demuxer_check("video/mp4")) || use_gst_byte_stream_handler())
++    if ((status = winedmo_demuxer_check("video/mp4")))
+     {
+-        static const GUID CLSID_GStreamerByteStreamHandler = {0x317df618,0x5e5a,0x468a,{0x9f,0x15,0xd8,0x27,0xa9,0xa0,0x81,0x62}};
+-        if (status) WARN("Unsupported demuxer, status %#lx.\n", status);
+-        return CoCreateInstance(&CLSID_GStreamerByteStreamHandler, outer, CLSCTX_INPROC_SERVER, riid, out);
++        WARN("Unsupported demuxer, status %#lx.\n", status);
++        *out = NULL;
++        return CLASS_E_CLASSNOTAVAILABLE;
+     }
+ 
+     return byte_stream_plugin_create(outer, riid, out);
+@@ -2167,11 +2154,11 @@
+ {
+     NTSTATUS status;
+ 
+-    if ((status = winedmo_demuxer_check("audio/wav")) || use_gst_byte_stream_handler())
++    if ((status = winedmo_demuxer_check("audio/wav")))
+     {
+-        static const GUID CLSID_GStreamerByteStreamHandler = {0x317df618,0x5e5a,0x468a,{0x9f,0x15,0xd8,0x27,0xa9,0xa0,0x81,0x62}};
+-        if (status) WARN("Unsupported demuxer, status %#lx.\n", status);
+-        return CoCreateInstance(&CLSID_GStreamerByteStreamHandler, outer, CLSCTX_INPROC_SERVER, riid, out);
++        WARN("Unsupported demuxer, status %#lx.\n", status);
++        *out = NULL;
++        return CLASS_E_CLASSNOTAVAILABLE;
+     }
+ 
+     return byte_stream_plugin_create(outer, riid, out);
+@@ -2193,11 +2180,11 @@
+ {
+     NTSTATUS status;
+ 
+-    if ((status = winedmo_demuxer_check("audio/mp3")) || use_gst_byte_stream_handler())
++    if ((status = winedmo_demuxer_check("audio/mp3")))
+     {
+-        static const GUID CLSID_GStreamerByteStreamHandler = {0x317df618,0x5e5a,0x468a,{0x9f,0x15,0xd8,0x27,0xa9,0xa0,0x81,0x62}};
+-        if (status) WARN("Unsupported demuxer, status %#lx.\n", status);
+-        return CoCreateInstance(&CLSID_GStreamerByteStreamHandler, outer, CLSCTX_INPROC_SERVER, riid, out);
++        WARN("Unsupported demuxer, status %#lx.\n", status);
++        *out = NULL;
++        return CLASS_E_CLASSNOTAVAILABLE;
+     }
+ 
+     return byte_stream_plugin_create(outer, riid, out);
+--- a/dlls/quartz/Makefile.in
++++ b/dlls/quartz/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE       = quartz.dll
+ IMPORTLIB    = quartz
+-IMPORTS      = strmiids dxguid strmbase uuid dsound msacm32 msvfw32 ole32 oleaut32 rpcrt4 user32 gdi32 advapi32 winmm msvcrt
++IMPORTS      = strmiids dxguid dmoguids mfuuid strmbase uuid dsound msacm32 msvfw32 ole32 oleaut32 rpcrt4 user32 gdi32 advapi32 winmm msvcrt winedmo
+ DELAYIMPORTS = ddraw
+ 
+ SOURCES = \
+--- a/dlls/quartz/decoder.c
++++ b/dlls/quartz/decoder.c
+@@ -1,4 +1,7 @@
+ /*
++ * DirectShow MPEG-1 audio & video decoder filters (FFmpeg via winedmo)
++ *
++ * Copyright 2022 Anton Baskanov
+  * Copyright 2024 Rémi Bernon for CodeWeavers
+  *
+  * This library is free software; you can redistribute it and/or
+@@ -16,16 +19,1217 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++
+ #include "quartz_private.h"
++#include "mmreg.h"
++#include "mpegtype.h"
++#include "wine/winedmo.h"
+ 
+-HRESULT mpeg_audio_codec_create(IUnknown *outer, IUnknown **out)
++WINE_DEFAULT_DEBUG_CHANNEL(quartz);
++
++#define ALIGN(n, alignment) (((n) + (alignment) - 1) & ~((alignment) - 1))
++
++struct decoder_filter
+ {
+-    static const GUID CLSID_wg_mpeg_audio_decoder = {0xc9f285f8,0x4380,0x4121,{0x97,0x1f,0x49,0xa9,0x53,0x16,0xc2,0x7b}};
+-    return CoCreateInstance(&CLSID_wg_mpeg_audio_decoder, outer, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)out);
++    struct strmbase_filter filter;
++    IMpegAudioDecoder IMpegAudioDecoder_iface;
++
++    struct strmbase_sink sink;
++    struct strmbase_source source;
++    struct strmbase_passthrough passthrough;
++
++    AM_MEDIA_TYPE source_mt;
++
++    IQualityControl sink_IQualityControl_iface;
++    IQualityControl source_IQualityControl_iface;
++    IQualityControl *qc_sink;
++
++    struct winedmo_decoder decoder;
++    bool is_video;
++    bool discontinuity;
++    REFERENCE_TIME avg_frame_time;
++    REFERENCE_TIME last_pts;
++    bool has_last_pts;
++
++    const struct decoder_ops *ops;
++};
++
++struct decoder_ops
++{
++    HRESULT (*sink_query_accept)(struct decoder_filter *filter, const AM_MEDIA_TYPE *mt);
++    HRESULT (*source_query_accept)(struct decoder_filter *filter, const AM_MEDIA_TYPE *mt);
++    HRESULT (*source_get_media_type)(struct decoder_filter *filter, unsigned int index, AM_MEDIA_TYPE *mt);
++    HRESULT (*source_decide_buffer_size)(struct decoder_filter *filter, IMemAllocator *allocator, ALLOCATOR_PROPERTIES *props);
++    HRESULT (*init_decoder)(struct decoder_filter *filter);
++    void (*destroy_decoder)(struct decoder_filter *filter);
++    HRESULT (*process_input)(struct decoder_filter *filter, const struct winedmo_decoder_packet *pkt);
++    HRESULT (*deliver_output)(struct decoder_filter *filter);
++    void (*drain_decoder)(struct decoder_filter *filter);
++    void (*flush_decoder)(struct decoder_filter *filter);
++};
++
++static inline struct decoder_filter *impl_from_strmbase_filter(struct strmbase_filter *iface)
++{
++    return CONTAINING_RECORD(iface, struct decoder_filter, filter);
++}
++
++static bool compare_media_types(const AM_MEDIA_TYPE *a, const AM_MEDIA_TYPE *b)
++{
++    return IsEqualGUID(&a->majortype, &b->majortype)
++            && IsEqualGUID(&a->subtype, &b->subtype)
++            && IsEqualGUID(&a->formattype, &b->formattype)
++            && a->cbFormat == b->cbFormat
++            && (!a->cbFormat || !memcmp(a->pbFormat, b->pbFormat, a->cbFormat));
++}
++
++static bool subtype_is_rgb(const GUID *subtype)
++{
++    return IsEqualGUID(subtype, &MEDIASUBTYPE_RGB32)
++            || IsEqualGUID(subtype, &MEDIASUBTYPE_ARGB32)
++            || IsEqualGUID(subtype, &MEDIASUBTYPE_RGB24)
++            || IsEqualGUID(subtype, &MEDIASUBTYPE_RGB565)
++            || IsEqualGUID(subtype, &MEDIASUBTYPE_RGB555)
++            || IsEqualGUID(subtype, &MEDIASUBTYPE_RGB8);
++}
++
++static INT32 video_stride_from_mt(const AM_MEDIA_TYPE *mt)
++{
++    const VIDEOINFOHEADER *vih = (const VIDEOINFOHEADER *)mt->pbFormat;
++    UINT32 width = vih->bmiHeader.biWidth;
++    INT32 stride;
++
++    if (IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_RGB32) || IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_ARGB32))
++        stride = (INT32)(width * 4);
++    else if (IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_RGB24))
++        stride = (INT32)ALIGN(width * 3, 4);
++    else if (IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_RGB565) || IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_RGB555))
++        stride = (INT32)ALIGN(width * 2, 4);
++    else if (IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_YUY2) || IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_UYVY))
++        stride = (INT32)ALIGN(width * 2, 4);
++    else if (IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_YV12))
++        stride = (INT32)ALIGN(width, 4);
++    else
++        stride = (INT32)width;
++
++    if (subtype_is_rgb(&mt->subtype) && vih->bmiHeader.biHeight >= 0)
++        stride = -stride;
++
++    return stride;
++}
++
++static void video_format_from_mt(const AM_MEDIA_TYPE *mt, struct winedmo_video_format *out)
++{
++    const VIDEOINFOHEADER *vih = (const VIDEOINFOHEADER *)mt->pbFormat;
++
++    memset(out, 0, sizeof(*out));
++    out->subtype = mt->subtype;
++    out->width = vih->bmiHeader.biWidth;
++    out->height = abs(vih->bmiHeader.biHeight);
++    out->stride = video_stride_from_mt(mt);
++}
++
++static struct strmbase_pin *decoder_get_pin(struct strmbase_filter *iface, unsigned int index)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(iface);
++    if (index == 0)
++        return &filter->sink.pin;
++    if (index == 1)
++        return &filter->source.pin;
++    return NULL;
++}
++
++static void decoder_destroy(struct strmbase_filter *iface)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(iface);
++
++    filter->ops->destroy_decoder(filter);
++    FreeMediaType(&filter->source_mt);
++    strmbase_passthrough_cleanup(&filter->passthrough);
++    strmbase_source_cleanup(&filter->source);
++    strmbase_sink_cleanup(&filter->sink);
++    strmbase_filter_cleanup(&filter->filter);
++    free(filter);
++}
++
++static HRESULT decoder_query_interface(struct strmbase_filter *iface, REFIID iid, void **out)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(iface);
++
++    if (IsEqualGUID(iid, &IID_IMpegAudioDecoder) && filter->IMpegAudioDecoder_iface.lpVtbl)
++        *out = &filter->IMpegAudioDecoder_iface;
++    else
++        return E_NOINTERFACE;
++
++    IUnknown_AddRef((IUnknown *)*out);
++    return S_OK;
++}
++
++static HRESULT decoder_init_stream(struct strmbase_filter *iface)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(iface);
++    HRESULT hr;
++
++    if (!filter->source.pin.peer)
++        return S_OK;
++
++    FreeMediaType(&filter->source_mt);
++    if (FAILED(hr = CopyMediaType(&filter->source_mt, &filter->source.pin.mt)))
++        return hr;
++
++    if (FAILED(hr = filter->ops->init_decoder(filter)))
++    {
++        FreeMediaType(&filter->source_mt);
++        return hr;
++    }
++
++    filter->discontinuity = true;
++    filter->has_last_pts = false;
++
++    if (FAILED(hr = IMemAllocator_Commit(filter->source.pAllocator)))
++        ERR("Failed to commit allocator, hr %#lx.\n", hr);
++
++    return S_OK;
++}
++
++static HRESULT decoder_cleanup_stream(struct strmbase_filter *iface)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(iface);
++
++    if (filter->source.pin.peer)
++    {
++        IMemAllocator_Decommit(filter->source.pAllocator);
++
++        EnterCriticalSection(&filter->filter.stream_cs);
++        filter->ops->destroy_decoder(filter);
++        LeaveCriticalSection(&filter->filter.stream_cs);
++        FreeMediaType(&filter->source_mt);
++    }
++
++    return S_OK;
++}
++
++static const struct strmbase_filter_ops filter_ops =
++{
++    .filter_get_pin = decoder_get_pin,
++    .filter_destroy = decoder_destroy,
++    .filter_query_interface = decoder_query_interface,
++    .filter_init_stream = decoder_init_stream,
++    .filter_cleanup_stream = decoder_cleanup_stream,
++};
++
++/* IMpegAudioDecoder stub interface (preserved for compatibility) */
++static struct decoder_filter *impl_from_IMpegAudioDecoder(IMpegAudioDecoder *iface)
++{
++    return CONTAINING_RECORD(iface, struct decoder_filter, IMpegAudioDecoder_iface);
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_QueryInterface(IMpegAudioDecoder *iface, REFIID iid, void **out)
++{
++    struct decoder_filter *filter = impl_from_IMpegAudioDecoder(iface);
++    return IUnknown_QueryInterface(filter->filter.outer_unk, iid, out);
++}
++
++static ULONG WINAPI mpeg_audio_decoder_AddRef(IMpegAudioDecoder *iface)
++{
++    struct decoder_filter *filter = impl_from_IMpegAudioDecoder(iface);
++    return IUnknown_AddRef(filter->filter.outer_unk);
++}
++
++static ULONG WINAPI mpeg_audio_decoder_Release(IMpegAudioDecoder *iface)
++{
++    struct decoder_filter *filter = impl_from_IMpegAudioDecoder(iface);
++    return IUnknown_Release(filter->filter.outer_unk);
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_get_FrequencyDivider(IMpegAudioDecoder *iface, ULONG *divider)
++{
++    FIXME("iface %p, divider %p, stub!\n", iface, divider);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_put_FrequencyDivider(IMpegAudioDecoder *iface, ULONG divider)
++{
++    FIXME("iface %p, divider %lu, stub!\n", iface, divider);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_get_DecoderAccuracy(IMpegAudioDecoder *iface, ULONG *accuracy)
++{
++    FIXME("iface %p, accuracy %p, stub!\n", iface, accuracy);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_put_DecoderAccuracy(IMpegAudioDecoder *iface, ULONG accuracy)
++{
++    FIXME("iface %p, accuracy %lu, stub!\n", iface, accuracy);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_get_Stereo(IMpegAudioDecoder *iface, ULONG *stereo)
++{
++    FIXME("iface %p, stereo %p, stub!\n", iface, stereo);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_put_Stereo(IMpegAudioDecoder *iface, ULONG stereo)
++{
++    FIXME("iface %p, stereo %lu, stub!\n", iface, stereo);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_get_DecoderWordSize(IMpegAudioDecoder *iface, ULONG *word_size)
++{
++    FIXME("iface %p, word_size %p, stub!\n", iface, word_size);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_put_DecoderWordSize(IMpegAudioDecoder *iface, ULONG word_size)
++{
++    FIXME("iface %p, word_size %lu, stub!\n", iface, word_size);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_get_IntegerDecode(IMpegAudioDecoder *iface, ULONG *integer_decode)
++{
++    FIXME("iface %p, integer_decode %p, stub!\n", iface, integer_decode);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_put_IntegerDecode(IMpegAudioDecoder *iface, ULONG integer_decode)
++{
++    FIXME("iface %p, integer_decode %lu, stub!\n", iface, integer_decode);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_get_DualMode(IMpegAudioDecoder *iface, ULONG *dual_mode)
++{
++    FIXME("iface %p, dual_mode %p, stub!\n", iface, dual_mode);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_put_DualMode(IMpegAudioDecoder *iface, ULONG dual_mode)
++{
++    FIXME("iface %p, dual_mode %lu, stub!\n", iface, dual_mode);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI mpeg_audio_decoder_get_AudioFormat(IMpegAudioDecoder *iface, MPEG1WAVEFORMAT *format)
++{
++    FIXME("iface %p, format %p, stub!\n", iface, format);
++    return E_NOTIMPL;
++}
++
++static const IMpegAudioDecoderVtbl mpeg_audio_decoder_vtbl =
++{
++    mpeg_audio_decoder_QueryInterface,
++    mpeg_audio_decoder_AddRef,
++    mpeg_audio_decoder_Release,
++    mpeg_audio_decoder_get_FrequencyDivider,
++    mpeg_audio_decoder_put_FrequencyDivider,
++    mpeg_audio_decoder_get_DecoderAccuracy,
++    mpeg_audio_decoder_put_DecoderAccuracy,
++    mpeg_audio_decoder_get_Stereo,
++    mpeg_audio_decoder_put_Stereo,
++    mpeg_audio_decoder_get_DecoderWordSize,
++    mpeg_audio_decoder_put_DecoderWordSize,
++    mpeg_audio_decoder_get_IntegerDecode,
++    mpeg_audio_decoder_put_IntegerDecode,
++    mpeg_audio_decoder_get_DualMode,
++    mpeg_audio_decoder_put_DualMode,
++    mpeg_audio_decoder_get_AudioFormat,
++};
++
++/* Sink pin */
++static HRESULT decoder_sink_query_accept(struct strmbase_pin *pin, const AM_MEDIA_TYPE *mt)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(pin->filter);
++    return filter->ops->sink_query_accept(filter, mt);
++}
++
++static HRESULT decoder_sink_query_interface(struct strmbase_pin *pin, REFIID iid, void **out)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(pin->filter);
++
++    if (IsEqualGUID(iid, &IID_IMemInputPin))
++        *out = &filter->sink.IMemInputPin_iface;
++    else if (IsEqualGUID(iid, &IID_IQualityControl))
++        *out = &filter->sink_IQualityControl_iface;
++    else
++        return E_NOINTERFACE;
++
++    IUnknown_AddRef((IUnknown *)*out);
++    return S_OK;
++}
++
++static HRESULT WINAPI decoder_sink_receive(struct strmbase_sink *pin, IMediaSample *sample)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(pin->pin.filter);
++    struct winedmo_decoder_packet pkt = {0};
++    REFERENCE_TIME start = 0, end = 0;
++    BYTE *src_ptr;
++    LONG src_len;
++    HRESULT hr;
++
++    if (!filter->source.pMemInputPin)
++    {
++        WARN("Source is not connected, returning VFW_E_NOT_CONNECTED.\n");
++        return VFW_E_NOT_CONNECTED;
++    }
++
++    if (filter->filter.state == State_Stopped)
++        return VFW_E_WRONG_STATE;
++
++    if (filter->sink.flushing)
++        return S_FALSE;
++
++    if (!filter->decoder.handle)
++        return VFW_E_WRONG_STATE;
++
++    if (FAILED(hr = IMediaSample_GetPointer(sample, &src_ptr)))
++        return hr;
++    src_len = IMediaSample_GetActualDataLength(sample);
++    if (src_len <= 0)
++        return S_OK;
++
++    pkt.data = src_ptr;
++    pkt.size = (UINT32)src_len;
++    if (IMediaSample_GetTime(sample, &start, &end) == S_OK)
++    {
++        pkt.flags |= WINEDMO_DECODER_PKT_FLAG_HAS_PTS;
++        pkt.pts = start;
++        pkt.duration = end > start ? (end - start) : 0;
++    }
++    if (IMediaSample_IsDiscontinuity(sample) == S_OK)
++    {
++        pkt.flags |= WINEDMO_DECODER_PKT_FLAG_DISCONTINUITY;
++        filter->discontinuity = true;
++    }
++
++    if (FAILED(hr = filter->ops->process_input(filter, &pkt)))
++        return hr;
++
++    return filter->ops->deliver_output(filter);
++}
++
++static HRESULT decoder_sink_eos(struct strmbase_sink *pin)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(pin->pin.filter);
++
++    if (filter->decoder.handle && filter->source.pMemInputPin)
++    {
++        filter->ops->drain_decoder(filter);
++        filter->ops->deliver_output(filter);
++    }
++
++    if (filter->source.pin.peer)
++        return IPin_EndOfStream(filter->source.pin.peer);
++    return S_OK;
++}
++
++static HRESULT decoder_sink_begin_flush(struct strmbase_sink *pin)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(pin->pin.filter);
++
++    if (filter->source.pin.peer)
++        return IPin_BeginFlush(filter->source.pin.peer);
++    return S_OK;
++}
++
++static HRESULT decoder_sink_end_flush(struct strmbase_sink *pin)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(pin->pin.filter);
++
++    EnterCriticalSection(&filter->filter.stream_cs);
++    if (filter->decoder.handle)
++        filter->ops->flush_decoder(filter);
++    filter->discontinuity = true;
++    filter->has_last_pts = false;
++    LeaveCriticalSection(&filter->filter.stream_cs);
++
++    if (filter->source.pin.peer)
++        return IPin_EndFlush(filter->source.pin.peer);
++    return S_OK;
++}
++
++static HRESULT decoder_sink_new_segment(struct strmbase_sink *pin,
++        REFERENCE_TIME start, REFERENCE_TIME stop, double rate)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(pin->pin.filter);
++
++    if (filter->source.pin.peer)
++        return IPin_NewSegment(filter->source.pin.peer, start, stop, rate);
++    return S_OK;
++}
++
++static const struct strmbase_sink_ops sink_ops =
++{
++    .base.pin_query_accept = decoder_sink_query_accept,
++    .base.pin_query_interface = decoder_sink_query_interface,
++    .pfnReceive = decoder_sink_receive,
++    .sink_eos = decoder_sink_eos,
++    .sink_begin_flush = decoder_sink_begin_flush,
++    .sink_end_flush = decoder_sink_end_flush,
++    .sink_new_segment = decoder_sink_new_segment,
++};
++
++/* Source pin */
++static HRESULT decoder_source_query_accept(struct strmbase_pin *pin, const AM_MEDIA_TYPE *mt)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(pin->filter);
++    return filter->ops->source_query_accept(filter, mt);
++}
++
++static HRESULT decoder_source_get_media_type(struct strmbase_pin *pin, unsigned int index, AM_MEDIA_TYPE *mt)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(pin->filter);
++    return filter->ops->source_get_media_type(filter, index, mt);
++}
++
++static HRESULT decoder_source_query_interface(struct strmbase_pin *pin, REFIID iid, void **out)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(pin->filter);
++
++    if (IsEqualGUID(iid, &IID_IMediaPosition))
++        *out = &filter->passthrough.IMediaPosition_iface;
++    else if (IsEqualGUID(iid, &IID_IMediaSeeking))
++        *out = &filter->passthrough.IMediaSeeking_iface;
++    else if (IsEqualGUID(iid, &IID_IQualityControl))
++        *out = &filter->source_IQualityControl_iface;
++    else
++        return E_NOINTERFACE;
++
++    IUnknown_AddRef((IUnknown *)*out);
++    return S_OK;
++}
++
++static HRESULT WINAPI decoder_source_decide_buffer_size(struct strmbase_source *pin,
++        IMemAllocator *allocator, ALLOCATOR_PROPERTIES *props)
++{
++    struct decoder_filter *filter = impl_from_strmbase_filter(pin->pin.filter);
++    return filter->ops->source_decide_buffer_size(filter, allocator, props);
++}
++
++static const struct strmbase_source_ops source_ops =
++{
++    .base.pin_query_accept = decoder_source_query_accept,
++    .base.pin_get_media_type = decoder_source_get_media_type,
++    .base.pin_query_interface = decoder_source_query_interface,
++    .pfnAttemptConnection = BaseOutputPinImpl_AttemptConnection,
++    .pfnDecideAllocator = BaseOutputPinImpl_DecideAllocator,
++    .pfnDecideBufferSize = decoder_source_decide_buffer_size,
++};
++
++/* IQualityControl */
++static struct decoder_filter *impl_from_sink_IQualityControl(IQualityControl *iface)
++{
++    return CONTAINING_RECORD(iface, struct decoder_filter, sink_IQualityControl_iface);
++}
++
++static HRESULT WINAPI sink_quality_control_QueryInterface(IQualityControl *iface, REFIID iid, void **out)
++{
++    struct decoder_filter *filter = impl_from_sink_IQualityControl(iface);
++    return IPin_QueryInterface(&filter->source.pin.IPin_iface, iid, out);
++}
++
++static ULONG WINAPI sink_quality_control_AddRef(IQualityControl *iface)
++{
++    struct decoder_filter *filter = impl_from_sink_IQualityControl(iface);
++    return IPin_AddRef(&filter->source.pin.IPin_iface);
++}
++
++static ULONG WINAPI sink_quality_control_Release(IQualityControl *iface)
++{
++    struct decoder_filter *filter = impl_from_sink_IQualityControl(iface);
++    return IPin_Release(&filter->source.pin.IPin_iface);
++}
++
++static HRESULT WINAPI sink_quality_control_Notify(IQualityControl *iface, IBaseFilter *sender, Quality q)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI sink_quality_control_SetSink(IQualityControl *iface, IQualityControl *sink)
++{
++    struct decoder_filter *filter = impl_from_sink_IQualityControl(iface);
++    filter->qc_sink = sink;
++    return S_OK;
++}
++
++static const IQualityControlVtbl sink_quality_control_vtbl =
++{
++    sink_quality_control_QueryInterface,
++    sink_quality_control_AddRef,
++    sink_quality_control_Release,
++    sink_quality_control_Notify,
++    sink_quality_control_SetSink,
++};
++
++static struct decoder_filter *impl_from_source_IQualityControl(IQualityControl *iface)
++{
++    return CONTAINING_RECORD(iface, struct decoder_filter, source_IQualityControl_iface);
++}
++
++static HRESULT WINAPI source_quality_control_QueryInterface(IQualityControl *iface, REFIID iid, void **out)
++{
++    struct decoder_filter *filter = impl_from_source_IQualityControl(iface);
++    return IPin_QueryInterface(&filter->source.pin.IPin_iface, iid, out);
++}
++
++static ULONG WINAPI source_quality_control_AddRef(IQualityControl *iface)
++{
++    struct decoder_filter *filter = impl_from_source_IQualityControl(iface);
++    return IPin_AddRef(&filter->source.pin.IPin_iface);
++}
++
++static ULONG WINAPI source_quality_control_Release(IQualityControl *iface)
++{
++    struct decoder_filter *filter = impl_from_source_IQualityControl(iface);
++    return IPin_Release(&filter->source.pin.IPin_iface);
++}
++
++static HRESULT WINAPI source_quality_control_Notify(IQualityControl *iface, IBaseFilter *sender, Quality q)
++{
++    struct decoder_filter *filter = impl_from_source_IQualityControl(iface);
++    IQualityControl *peer;
++    HRESULT hr = VFW_E_NOT_FOUND;
++
++    if (filter->qc_sink)
++        return IQualityControl_Notify(filter->qc_sink, &filter->filter.IBaseFilter_iface, q);
++
++    if (filter->sink.pin.peer
++            && SUCCEEDED(IPin_QueryInterface(filter->sink.pin.peer, &IID_IQualityControl, (void **)&peer)))
++    {
++        hr = IQualityControl_Notify(peer, &filter->filter.IBaseFilter_iface, q);
++        IQualityControl_Release(peer);
++    }
++
++    return hr;
++}
++
++static HRESULT WINAPI source_quality_control_SetSink(IQualityControl *iface, IQualityControl *sink)
++{
++    return S_OK;
++}
++
++static const IQualityControlVtbl source_quality_control_vtbl =
++{
++    source_quality_control_QueryInterface,
++    source_quality_control_AddRef,
++    source_quality_control_Release,
++    source_quality_control_Notify,
++    source_quality_control_SetSink,
++};
++
++static HRESULT decoder_filter_create(IUnknown *outer, const CLSID *clsid,
++        const struct decoder_ops *ops, struct decoder_filter **out)
++{
++    struct decoder_filter *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++
++    strmbase_filter_init(&object->filter, outer, clsid, &filter_ops);
++    strmbase_sink_init(&object->sink, &object->filter, L"In", &sink_ops, NULL);
++    strmbase_source_init(&object->source, &object->filter, L"Out", &source_ops);
++
++    strmbase_passthrough_init(&object->passthrough, (IUnknown *)&object->source.pin.IPin_iface);
++    ISeekingPassThru_Init(&object->passthrough.ISeekingPassThru_iface, FALSE, &object->sink.pin.IPin_iface);
++
++    object->sink_IQualityControl_iface.lpVtbl = &sink_quality_control_vtbl;
++    object->source_IQualityControl_iface.lpVtbl = &source_quality_control_vtbl;
++    object->ops = ops;
++
++    *out = object;
++    return S_OK;
++}
++
++/* ======================== MPEG-1 Audio Decoder ======================== */
++
++static HRESULT mpeg_audio_sink_query_accept(struct decoder_filter *filter, const AM_MEDIA_TYPE *mt)
++{
++    const MPEG1WAVEFORMAT *format;
++
++    if (!IsEqualGUID(&mt->majortype, &MEDIATYPE_Audio))
++        return S_FALSE;
++
++    if (!IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_MPEG1Packet)
++            && !IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_MPEG1Payload)
++            && !IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_MPEG1AudioPayload)
++            && !IsEqualGUID(&mt->subtype, &GUID_NULL))
++        return S_FALSE;
++
++    if (!IsEqualGUID(&mt->formattype, &FORMAT_WaveFormatEx)
++            || mt->cbFormat < sizeof(MPEG1WAVEFORMAT))
++        return S_FALSE;
++
++    format = (const MPEG1WAVEFORMAT *)mt->pbFormat;
++    if (format->wfx.wFormatTag != WAVE_FORMAT_MPEG
++            || format->fwHeadLayer == ACM_MPEG_LAYER3)
++        return S_FALSE;
++
++    return S_OK;
++}
++
++static HRESULT mpeg_audio_source_query_accept(struct decoder_filter *filter, const AM_MEDIA_TYPE *mt)
++{
++    const MPEG1WAVEFORMAT *input_format;
++    const WAVEFORMATEX *output_format;
++    DWORD expected_avg_bytes_per_sec;
++    WORD expected_block_align;
++
++    if (!filter->sink.pin.peer)
++        return S_FALSE;
++
++    if (!IsEqualGUID(&mt->majortype, &MEDIATYPE_Audio)
++            || !IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_PCM)
++            || !IsEqualGUID(&mt->formattype, &FORMAT_WaveFormatEx)
++            || mt->cbFormat < sizeof(WAVEFORMATEX))
++        return S_FALSE;
++
++    input_format = (const MPEG1WAVEFORMAT *)filter->sink.pin.mt.pbFormat;
++    output_format = (const WAVEFORMATEX *)mt->pbFormat;
++
++    if (output_format->wFormatTag != WAVE_FORMAT_PCM
++            || input_format->wfx.nSamplesPerSec != output_format->nSamplesPerSec
++            || input_format->wfx.nChannels != output_format->nChannels
++            || (output_format->wBitsPerSample != 8 && output_format->wBitsPerSample != 16))
++        return S_FALSE;
++
++    expected_block_align = output_format->nChannels * output_format->wBitsPerSample / 8;
++    expected_avg_bytes_per_sec = expected_block_align * output_format->nSamplesPerSec;
++
++    if (output_format->nBlockAlign != expected_block_align
++            || output_format->nAvgBytesPerSec != expected_avg_bytes_per_sec)
++        return S_FALSE;
++
++    return S_OK;
++}
++
++static HRESULT mpeg_audio_source_get_media_type(struct decoder_filter *filter, unsigned int index, AM_MEDIA_TYPE *mt)
++{
++    const MPEG1WAVEFORMAT *input_format;
++    WAVEFORMATEX *output_format;
++
++    if (!filter->sink.pin.peer || index > 1)
++        return VFW_S_NO_MORE_ITEMS;
++
++    input_format = (const MPEG1WAVEFORMAT *)filter->sink.pin.mt.pbFormat;
++
++    if (!(output_format = CoTaskMemAlloc(sizeof(*output_format))))
++        return E_OUTOFMEMORY;
++
++    memset(output_format, 0, sizeof(*output_format));
++    output_format->wFormatTag = WAVE_FORMAT_PCM;
++    output_format->nSamplesPerSec = input_format->wfx.nSamplesPerSec;
++    output_format->nChannels = input_format->wfx.nChannels;
++    output_format->wBitsPerSample = index ? 8 : 16;
++    output_format->nBlockAlign = output_format->nChannels * output_format->wBitsPerSample / 8;
++    output_format->nAvgBytesPerSec = output_format->nBlockAlign * output_format->nSamplesPerSec;
++
++    memset(mt, 0, sizeof(*mt));
++    mt->majortype = MEDIATYPE_Audio;
++    mt->subtype = MEDIASUBTYPE_PCM;
++    mt->bFixedSizeSamples = TRUE;
++    mt->lSampleSize = output_format->nBlockAlign;
++    mt->formattype = FORMAT_WaveFormatEx;
++    mt->cbFormat = sizeof(*output_format);
++    mt->pbFormat = (BYTE *)output_format;
++
++    return S_OK;
++}
++
++static HRESULT mpeg_audio_source_decide_buffer_size(struct decoder_filter *filter,
++        IMemAllocator *allocator, ALLOCATOR_PROPERTIES *props)
++{
++    const MPEG1WAVEFORMAT *input_format = (const MPEG1WAVEFORMAT *)filter->sink.pin.mt.pbFormat;
++    const WAVEFORMATEX *output_format = (const WAVEFORMATEX *)filter->source.pin.mt.pbFormat;
++    LONG frame_samples = (input_format->fwHeadLayer & ACM_MPEG_LAYER2) ? 1152 : 384;
++    LONG frame_size = frame_samples * output_format->nBlockAlign;
++    ALLOCATOR_PROPERTIES ret_props;
++
++    props->cBuffers = max(props->cBuffers, 8);
++    props->cbBuffer = max(props->cbBuffer, frame_size * 4);
++    props->cbAlign = max(props->cbAlign, 1);
++
++    return IMemAllocator_SetProperties(allocator, props, &ret_props);
++}
++
++static HRESULT mpeg_audio_init_decoder(struct decoder_filter *filter)
++{
++    const WAVEFORMATEX *in_fmt = (const WAVEFORMATEX *)filter->sink.pin.mt.pbFormat;
++    const WAVEFORMATEX *out_fmt = (const WAVEFORMATEX *)filter->source_mt.pbFormat;
++    struct winedmo_audio_decoder_config cfg = {0};
++    NTSTATUS status;
++
++    cfg.subtype = MFAudioFormat_MPEG;
++    cfg.channels = in_fmt->nChannels;
++    cfg.sample_rate = in_fmt->nSamplesPerSec;
++    cfg.bits_per_sample = in_fmt->wBitsPerSample;
++    cfg.block_align = in_fmt->nBlockAlign;
++    cfg.avg_bytes_per_sec = in_fmt->nAvgBytesPerSec;
++
++    cfg.output.format_tag = WAVE_FORMAT_PCM;
++    cfg.output.channels = out_fmt->nChannels;
++    cfg.output.sample_rate = out_fmt->nSamplesPerSec;
++    cfg.output.bits_per_sample = out_fmt->wBitsPerSample ? out_fmt->wBitsPerSample : 16;
++
++    if ((status = winedmo_audio_decoder_create(&cfg, NULL, 0, &filter->decoder)))
++    {
++        ERR("winedmo_audio_decoder_create failed, status %#lx.\n", status);
++        return E_FAIL;
++    }
++
++    return S_OK;
++}
++
++static void mpeg_audio_destroy_decoder(struct decoder_filter *filter)
++{
++    winedmo_audio_decoder_destroy(&filter->decoder);
++}
++
++static HRESULT mpeg_audio_deliver_output(struct decoder_filter *filter)
++{
++    const WAVEFORMATEX *out_fmt = (const WAVEFORMATEX *)filter->source_mt.pbFormat;
++    struct winedmo_decoder_output_info info;
++    IMediaSample *output_sample;
++    BYTE *dst_ptr;
++    LONG dst_cap;
++    NTSTATUS status;
++    HRESULT hr;
++
++    for (;;)
++    {
++        if (FAILED(hr = IMemAllocator_GetBuffer(filter->source.pAllocator, &output_sample, NULL, NULL, 0)))
++            return hr;
++
++        if (FAILED(hr = IMediaSample_GetPointer(output_sample, &dst_ptr)))
++        {
++            IMediaSample_Release(output_sample);
++            return hr;
++        }
++        dst_cap = IMediaSample_GetSize(output_sample);
++
++        memset(&info, 0, sizeof(info));
++        status = winedmo_audio_decoder_process_output(filter->decoder, dst_ptr, dst_cap, &info);
++        if (status == STATUS_NO_MORE_ENTRIES)
++        {
++            IMediaSample_Release(output_sample);
++            return S_OK;
++        }
++        if (status != STATUS_SUCCESS)
++        {
++            ERR("winedmo_audio_decoder_process_output failed, status %#lx.\n", status);
++            IMediaSample_Release(output_sample);
++            return E_FAIL;
++        }
++
++        IMediaSample_SetActualDataLength(output_sample, info.size);
++        IMediaSample_SetSyncPoint(output_sample, TRUE);
++        IMediaSample_SetPreroll(output_sample, FALSE);
++        IMediaSample_SetDiscontinuity(output_sample, filter->discontinuity);
++        filter->discontinuity = false;
++
++        if (info.flags & WINEDMO_DECODER_OUT_FLAG_HAS_PTS)
++        {
++            REFERENCE_TIME start = info.pts;
++            REFERENCE_TIME dur = info.duration;
++            REFERENCE_TIME end;
++            if (!dur && out_fmt->nAvgBytesPerSec)
++                dur = MulDiv(info.size, 10000000, out_fmt->nAvgBytesPerSec);
++            end = start + dur;
++            IMediaSample_SetTime(output_sample, &start, &end);
++        }
++        else
++        {
++            IMediaSample_SetTime(output_sample, NULL, NULL);
++        }
++
++        hr = IMemInputPin_Receive(filter->source.pMemInputPin, output_sample);
++        IMediaSample_Release(output_sample);
++        if (FAILED(hr) || hr == S_FALSE)
++            return hr;
++    }
++}
++
++static HRESULT mpeg_audio_process_input(struct decoder_filter *filter, const struct winedmo_decoder_packet *pkt)
++{
++    NTSTATUS status = winedmo_audio_decoder_process_input(filter->decoder, pkt);
++    if (status == STATUS_DEVICE_BUSY)
++    {
++        HRESULT hr = mpeg_audio_deliver_output(filter);
++        if (FAILED(hr))
++            return hr;
++        status = winedmo_audio_decoder_process_input(filter->decoder, pkt);
++    }
++    return status ? E_FAIL : S_OK;
++}
++
++static void mpeg_audio_drain_decoder(struct decoder_filter *filter)
++{
++    winedmo_audio_decoder_drain(filter->decoder);
++}
++
++static void mpeg_audio_flush_decoder(struct decoder_filter *filter)
++{
++    winedmo_audio_decoder_flush(filter->decoder);
++}
++
++static const struct decoder_ops mpeg_audio_ops =
++{
++    .sink_query_accept = mpeg_audio_sink_query_accept,
++    .source_query_accept = mpeg_audio_source_query_accept,
++    .source_get_media_type = mpeg_audio_source_get_media_type,
++    .source_decide_buffer_size = mpeg_audio_source_decide_buffer_size,
++    .init_decoder = mpeg_audio_init_decoder,
++    .destroy_decoder = mpeg_audio_destroy_decoder,
++    .process_input = mpeg_audio_process_input,
++    .deliver_output = mpeg_audio_deliver_output,
++    .drain_decoder = mpeg_audio_drain_decoder,
++    .flush_decoder = mpeg_audio_flush_decoder,
++};
++
++HRESULT mpeg_audio_codec_create(IUnknown *outer, IUnknown **out)
++{
++    struct decoder_filter *object;
++    HRESULT hr;
++
++    if (winedmo_audio_decoder_check(&MFAudioFormat_MPEG))
++    {
++        ERR("FFmpeg MPEG audio decoder is not available.\n");
++        return E_FAIL;
++    }
++
++    if (FAILED(hr = decoder_filter_create(outer, &CLSID_CMpegAudioCodec, &mpeg_audio_ops, &object)))
++        return hr;
++
++    wcscpy(object->sink.pin.name, L"XForm In");
++    wcscpy(object->source.pin.name, L"XForm Out");
++    object->IMpegAudioDecoder_iface.lpVtbl = &mpeg_audio_decoder_vtbl;
++
++    TRACE("Created MPEG audio decoder %p.\n", object);
++    *out = &object->filter.IUnknown_inner;
++    return S_OK;
++}
++
++/* ======================== MPEG-1 Video Decoder ======================== */
++
++struct video_subtype_info
++{
++    const GUID *subtype;
++    WORD bit_count;
++    DWORD compression;
++    bool bitfields_565;
++};
++
++static const struct video_subtype_info mpeg_video_outputs[] =
++{
++    { &MEDIASUBTYPE_YV12,   12, mmioFOURCC('Y','V','1','2'), false },
++    { &MEDIASUBTYPE_YUY2,   16, mmioFOURCC('Y','U','Y','2'), false },
++    { &MEDIASUBTYPE_UYVY,   16, mmioFOURCC('U','Y','V','Y'), false },
++    { &MEDIASUBTYPE_RGB24,  24, BI_RGB,                      false },
++    { &MEDIASUBTYPE_RGB32,  32, BI_RGB,                      false },
++    { &MEDIASUBTYPE_RGB565, 16, BI_BITFIELDS,                true  },
++    { &MEDIASUBTYPE_RGB555, 16, BI_RGB,                      false },
++};
++
++static DWORD video_image_size(const GUID *subtype, UINT32 width, UINT32 height)
++{
++    if (IsEqualGUID(subtype, &MEDIASUBTYPE_YV12))
++        return ALIGN(width, 4) * ALIGN(height, 2) + 2 * ALIGN((width + 1) / 2, 4) * ((height + 1) / 2);
++    if (IsEqualGUID(subtype, &MEDIASUBTYPE_YUY2) || IsEqualGUID(subtype, &MEDIASUBTYPE_UYVY)
++            || IsEqualGUID(subtype, &MEDIASUBTYPE_RGB565) || IsEqualGUID(subtype, &MEDIASUBTYPE_RGB555))
++        return ALIGN(width * 2, 4) * height;
++    if (IsEqualGUID(subtype, &MEDIASUBTYPE_RGB24))
++        return ALIGN(width * 3, 4) * height;
++    if (IsEqualGUID(subtype, &MEDIASUBTYPE_RGB32) || IsEqualGUID(subtype, &MEDIASUBTYPE_ARGB32))
++        return width * height * 4;
++    return width * height * 4;
+ }
+ 
++static HRESULT mpeg_video_sink_query_accept(struct decoder_filter *filter, const AM_MEDIA_TYPE *mt)
++{
++    if (!IsEqualGUID(&mt->majortype, &MEDIATYPE_Video)
++            || !IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_MPEG1Payload)
++            || !IsEqualGUID(&mt->formattype, &FORMAT_MPEGVideo)
++            || mt->cbFormat < sizeof(MPEG1VIDEOINFO))
++        return S_FALSE;
++
++    return S_OK;
++}
++
++static HRESULT mpeg_video_source_query_accept(struct decoder_filter *filter, const AM_MEDIA_TYPE *mt)
++{
++    unsigned int i;
++
++    if (!filter->sink.pin.peer)
++        return S_FALSE;
++
++    if (!IsEqualGUID(&mt->majortype, &MEDIATYPE_Video)
++            || !IsEqualGUID(&mt->formattype, &FORMAT_VideoInfo)
++            || mt->cbFormat < sizeof(VIDEOINFOHEADER))
++        return S_FALSE;
++
++    for (i = 0; i < ARRAY_SIZE(mpeg_video_outputs); ++i)
++    {
++        if (IsEqualGUID(&mt->subtype, mpeg_video_outputs[i].subtype))
++            return S_OK;
++    }
++
++    return S_FALSE;
++}
++
++static HRESULT mpeg_video_source_get_media_type(struct decoder_filter *filter, unsigned int index, AM_MEDIA_TYPE *mt)
++{
++    const MPEG1VIDEOINFO *input_format;
++    const struct video_subtype_info *info;
++    VIDEOINFO *video_format;
++    UINT32 width, height;
++
++    if (!filter->sink.pin.peer || index >= ARRAY_SIZE(mpeg_video_outputs))
++        return VFW_S_NO_MORE_ITEMS;
++
++    input_format = (const MPEG1VIDEOINFO *)filter->sink.pin.mt.pbFormat;
++    info = &mpeg_video_outputs[index];
++    width = input_format->hdr.bmiHeader.biWidth;
++    height = abs(input_format->hdr.bmiHeader.biHeight);
++
++    if (!(video_format = CoTaskMemAlloc(sizeof(*video_format))))
++        return E_OUTOFMEMORY;
++
++    memset(video_format, 0, sizeof(*video_format));
++    SetRect(&video_format->rcSource, 0, 0, width, height);
++    video_format->AvgTimePerFrame = input_format->hdr.AvgTimePerFrame;
++    video_format->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++    video_format->bmiHeader.biWidth = width;
++    video_format->bmiHeader.biHeight = height;
++    video_format->bmiHeader.biPlanes = 1;
++    video_format->bmiHeader.biBitCount = info->bit_count;
++    video_format->bmiHeader.biCompression = info->compression;
++    video_format->bmiHeader.biSizeImage = video_image_size(info->subtype, width, height);
++    video_format->bmiHeader.biXPelsPerMeter = 2000;
++    video_format->bmiHeader.biYPelsPerMeter = 2000;
++    if (video_format->AvgTimePerFrame)
++        video_format->dwBitRate = MulDiv(video_format->bmiHeader.biSizeImage * 8, 10000000, video_format->AvgTimePerFrame);
++
++    memset(mt, 0, sizeof(*mt));
++    mt->majortype = MEDIATYPE_Video;
++    mt->subtype = *info->subtype;
++    mt->bFixedSizeSamples = TRUE;
++    mt->bTemporalCompression = FALSE;
++    mt->lSampleSize = video_format->bmiHeader.biSizeImage;
++    mt->formattype = FORMAT_VideoInfo;
++    mt->cbFormat = sizeof(VIDEOINFOHEADER);
++    mt->pbFormat = (BYTE *)video_format;
++
++    if (info->bitfields_565)
++    {
++        mt->cbFormat = offsetof(VIDEOINFO, dwBitMasks[3]);
++        video_format->dwBitMasks[iRED]   = 0xf800;
++        video_format->dwBitMasks[iGREEN] = 0x07e0;
++        video_format->dwBitMasks[iBLUE]  = 0x001f;
++    }
++
++    return S_OK;
++}
++
++static HRESULT mpeg_video_source_decide_buffer_size(struct decoder_filter *filter,
++        IMemAllocator *allocator, ALLOCATOR_PROPERTIES *props)
++{
++    const VIDEOINFOHEADER *output_format = (const VIDEOINFOHEADER *)filter->source.pin.mt.pbFormat;
++    ALLOCATOR_PROPERTIES ret_props;
++
++    props->cBuffers = max(props->cBuffers, 1);
++    props->cbBuffer = max(props->cbBuffer, output_format->bmiHeader.biSizeImage);
++    props->cbAlign = max(props->cbAlign, 1);
++
++    return IMemAllocator_SetProperties(allocator, props, &ret_props);
++}
++
++static HRESULT mpeg_video_init_decoder(struct decoder_filter *filter)
++{
++    const MPEG1VIDEOINFO *in_fmt = (const MPEG1VIDEOINFO *)filter->sink.pin.mt.pbFormat;
++    struct winedmo_video_decoder_config cfg = {0};
++    const void *extradata = NULL;
++    UINT32 extradata_size = 0;
++    NTSTATUS status;
++
++    cfg.subtype = MEDIASUBTYPE_MPEG1Payload;
++    cfg.width = in_fmt->hdr.bmiHeader.biWidth;
++    cfg.height = abs(in_fmt->hdr.bmiHeader.biHeight);
++    video_format_from_mt(&filter->source_mt, &cfg.output);
++
++    filter->avg_frame_time = in_fmt->hdr.AvgTimePerFrame;
++
++    if (in_fmt->cbSequenceHeader
++            && filter->sink.pin.mt.cbFormat >= offsetof(MPEG1VIDEOINFO, bSequenceHeader[in_fmt->cbSequenceHeader]))
++    {
++        extradata = in_fmt->bSequenceHeader;
++        extradata_size = in_fmt->cbSequenceHeader;
++    }
++
++    if ((status = winedmo_video_decoder_create(&cfg, extradata, extradata_size, &filter->decoder)))
++    {
++        ERR("winedmo_video_decoder_create failed, status %#lx.\n", status);
++        return E_FAIL;
++    }
++
++    return S_OK;
++}
++
++static void mpeg_video_destroy_decoder(struct decoder_filter *filter)
++{
++    winedmo_video_decoder_destroy(&filter->decoder);
++}
++
++static HRESULT mpeg_video_deliver_output(struct decoder_filter *filter)
++{
++    struct winedmo_decoder_output_info info;
++    IMediaSample *output_sample;
++    AM_MEDIA_TYPE *mt;
++    BYTE *dst_ptr;
++    LONG dst_cap;
++    NTSTATUS status;
++    HRESULT hr;
++
++    for (;;)
++    {
++        if (FAILED(hr = IMemAllocator_GetBuffer(filter->source.pAllocator, &output_sample, NULL, NULL, 0)))
++            return hr;
++
++        if ((hr = IMediaSample_GetMediaType(output_sample, &mt)) == S_OK)
++        {
++            if (compare_media_types(mt, &filter->source_mt))
++            {
++                DeleteMediaType(mt);
++            }
++            else
++            {
++                struct winedmo_video_format out_fmt;
++                FreeMediaType(&filter->source_mt);
++                filter->source_mt = *mt;
++                CoTaskMemFree(mt);
++
++                video_format_from_mt(&filter->source_mt, &out_fmt);
++                winedmo_video_decoder_set_output_format(filter->decoder, &out_fmt);
++            }
++        }
++
++        if (FAILED(hr = IMediaSample_GetPointer(output_sample, &dst_ptr)))
++        {
++            IMediaSample_Release(output_sample);
++            return hr;
++        }
++        dst_cap = IMediaSample_GetSize(output_sample);
++
++        memset(&info, 0, sizeof(info));
++        status = winedmo_video_decoder_process_output(filter->decoder, dst_ptr, dst_cap, 0, &info);
++        if (status == STATUS_MEDIA_CHANGED)
++            status = winedmo_video_decoder_process_output(filter->decoder, dst_ptr, dst_cap, 0, &info);
++
++        if (status == STATUS_NO_MORE_ENTRIES)
++        {
++            IMediaSample_Release(output_sample);
++            return S_OK;
++        }
++        if (status != STATUS_SUCCESS)
++        {
++            ERR("winedmo_video_decoder_process_output failed, status %#lx.\n", status);
++            IMediaSample_Release(output_sample);
++            return E_FAIL;
++        }
++
++        IMediaSample_SetActualDataLength(output_sample, info.size);
++        IMediaSample_SetSyncPoint(output_sample, (info.flags & WINEDMO_DECODER_OUT_FLAG_KEYFRAME) ? TRUE : FALSE);
++        IMediaSample_SetPreroll(output_sample, FALSE);
++        IMediaSample_SetDiscontinuity(output_sample, filter->discontinuity);
++        filter->discontinuity = false;
++
++        if (info.flags & WINEDMO_DECODER_OUT_FLAG_HAS_PTS)
++        {
++            REFERENCE_TIME start = info.pts;
++            REFERENCE_TIME dur = info.duration ? info.duration : filter->avg_frame_time;
++            REFERENCE_TIME end = start + dur;
++            filter->last_pts = end;
++            filter->has_last_pts = true;
++            IMediaSample_SetTime(output_sample, &start, &end);
++        }
++        else if (filter->has_last_pts && filter->avg_frame_time)
++        {
++            REFERENCE_TIME start = filter->last_pts;
++            REFERENCE_TIME end = start + filter->avg_frame_time;
++            filter->last_pts = end;
++            IMediaSample_SetTime(output_sample, &start, &end);
++        }
++        else
++        {
++            IMediaSample_SetTime(output_sample, NULL, NULL);
++        }
++
++        hr = IMemInputPin_Receive(filter->source.pMemInputPin, output_sample);
++        IMediaSample_Release(output_sample);
++        if (FAILED(hr) || hr == S_FALSE)
++            return hr;
++    }
++}
++
++static HRESULT mpeg_video_process_input(struct decoder_filter *filter, const struct winedmo_decoder_packet *pkt)
++{
++    NTSTATUS status = winedmo_video_decoder_process_input(filter->decoder, pkt);
++    if (status == STATUS_DEVICE_BUSY)
++    {
++        HRESULT hr = mpeg_video_deliver_output(filter);
++        if (FAILED(hr))
++            return hr;
++        status = winedmo_video_decoder_process_input(filter->decoder, pkt);
++    }
++    return status ? E_FAIL : S_OK;
++}
++
++static void mpeg_video_drain_decoder(struct decoder_filter *filter)
++{
++    winedmo_video_decoder_drain(filter->decoder);
++}
++
++static void mpeg_video_flush_decoder(struct decoder_filter *filter)
++{
++    winedmo_video_decoder_flush(filter->decoder);
++}
++
++static const struct decoder_ops mpeg_video_ops =
++{
++    .sink_query_accept = mpeg_video_sink_query_accept,
++    .source_query_accept = mpeg_video_source_query_accept,
++    .source_get_media_type = mpeg_video_source_get_media_type,
++    .source_decide_buffer_size = mpeg_video_source_decide_buffer_size,
++    .init_decoder = mpeg_video_init_decoder,
++    .destroy_decoder = mpeg_video_destroy_decoder,
++    .process_input = mpeg_video_process_input,
++    .deliver_output = mpeg_video_deliver_output,
++    .drain_decoder = mpeg_video_drain_decoder,
++    .flush_decoder = mpeg_video_flush_decoder,
++};
++
+ HRESULT mpeg_video_codec_create(IUnknown *outer, IUnknown **out)
+ {
+-    static const GUID CLSID_wg_mpeg_video_decoder = {0x5ed2e5f6,0xbf3e,0x4180,{0x83,0xa4,0x48,0x47,0xcc,0x5b,0x4e,0xa3}};
+-    return CoCreateInstance(&CLSID_wg_mpeg_video_decoder, outer, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)out);
++    struct decoder_filter *object;
++    HRESULT hr;
++
++    if (winedmo_video_decoder_check(&MEDIASUBTYPE_MPEG1Payload))
++    {
++        ERR("FFmpeg MPEG-1 video decoder is not available.\n");
++        return E_FAIL;
++    }
++
++    if (FAILED(hr = decoder_filter_create(outer, &CLSID_CMpegVideoCodec, &mpeg_video_ops, &object)))
++        return hr;
++
++    object->is_video = true;
++    wcscpy(object->sink.pin.name, L"Input");
++    wcscpy(object->source.pin.name, L"Output");
++
++    TRACE("Created MPEG video decoder %p.\n", object);
++    *out = &object->filter.IUnknown_inner;
++    return S_OK;
+ }
+--- a/dlls/quartz/parser.c
++++ b/dlls/quartz/parser.c
+@@ -1,4 +1,9 @@
+ /*
++ * DirectShow parser / splitter filters (AVI, MPEG-1, WAVE) via winedmo (FFmpeg)
++ *
++ * Copyright 2010 Maarten Lankhorst for CodeWeavers
++ * Copyright 2010 Aric Stewart for CodeWeavers
++ * Copyright 2019-2020 Zebediah Figura
+  * Copyright 2024 Rémi Bernon for CodeWeavers
+  *
+  * This library is free software; you can redistribute it and/or
+@@ -16,22 +21,1467 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++
++#include <limits.h>
++#include <stdlib.h>
++
+ #include "quartz_private.h"
++#include "amvideo.h"
++#include "mmreg.h"
++#include "mpegtype.h"
++#include "ks.h"
++#include "ksmedia.h"
++#include "wine/winedmo.h"
+ 
+-HRESULT avi_splitter_create(IUnknown *outer, IUnknown **out)
++WINE_DEFAULT_DEBUG_CHANNEL(quartz);
++
++#define ALIGN(n, alignment) (((n) + (alignment) - 1) & ~((alignment) - 1))
++
++static const GUID MEDIASUBTYPE_MP3 = {WAVE_FORMAT_MPEGLAYER3, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
++
++enum parser_kind
+ {
+-    static const GUID CLSID_wg_avi_splitter = {0x272bfbfb,0x50d0,0x4078,{0xb6,0x00,0x1e,0x95,0x9c,0x30,0x13,0x37}};
+-    return CoCreateInstance(&CLSID_wg_avi_splitter, outer, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)out);
++    PARSER_WAVE,
++    PARSER_AVI,
++    PARSER_MPEG1,
++};
++
++struct async_reader_stream
++{
++    struct winedmo_stream stream;
++    IAsyncReader *reader;
++    UINT64 pos;
++    UINT64 size;
++};
++
++struct demux_buffer
++{
++    IMediaBuffer IMediaBuffer_iface;
++    BYTE *data;
++    DWORD capacity;
++    DWORD length;
++};
++
++struct parser_source
++{
++    struct strmbase_source pin;
++    IQualityControl IQualityControl_iface;
++    SourceSeeking seek;
++
++    unsigned int stream_index;
++    AM_MEDIA_TYPE mt;
++    bool need_segment;
++    bool discontinuity;
++};
++
++struct parser
++{
++    struct strmbase_filter filter;
++    IAMStreamSelect IAMStreamSelect_iface;
++
++    struct strmbase_sink sink;
++    IAsyncReader *reader;
++    struct async_reader_stream reader_stream;
++
++    struct winedmo_demuxer demuxer;
++    INT64 duration;
++    UINT stream_count;
++
++    struct parser_source **sources;
++    unsigned int source_count;
++    enum parser_kind kind;
++    bool enum_sink_first;
++
++    CRITICAL_SECTION streaming_cs;
++    CRITICAL_SECTION demux_cs;
++    CONDITION_VARIABLE flushing_cv;
++    HANDLE stream_thread;
++    bool streaming;
++    bool flushing;
++    bool eos;
++    bool sink_connected;
++};
++
++static inline struct parser *impl_from_strmbase_filter(struct strmbase_filter *iface)
++{
++    return CONTAINING_RECORD(iface, struct parser, filter);
+ }
+ 
+-HRESULT mpeg1_splitter_create(IUnknown *outer, IUnknown **out)
++static inline struct parser *impl_from_strmbase_sink(struct strmbase_sink *iface)
+ {
+-    static const GUID CLSID_wg_mpeg1_splitter = {0xa8edbf98,0x2442,0x42c5,{0x85,0xa1,0xab,0x05,0xa5,0x80,0xdf,0x53}};
+-    return CoCreateInstance(&CLSID_wg_mpeg1_splitter, outer, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)out);
++    return CONTAINING_RECORD(iface, struct parser, sink);
++}
++
++static inline struct parser *impl_from_IAMStreamSelect(IAMStreamSelect *iface)
++{
++    return CONTAINING_RECORD(iface, struct parser, IAMStreamSelect_iface);
++}
++
++static inline struct parser_source *impl_source_from_IPin(IPin *iface)
++{
++    return CONTAINING_RECORD(iface, struct parser_source, pin.pin.IPin_iface);
++}
++
++static inline struct parser_source *impl_source_from_IMediaSeeking(IMediaSeeking *iface)
++{
++    return CONTAINING_RECORD(iface, struct parser_source, seek.IMediaSeeking_iface);
++}
++
++static inline struct parser_source *impl_source_from_IQualityControl(IQualityControl *iface)
++{
++    return CONTAINING_RECORD(iface, struct parser_source, IQualityControl_iface);
++}
++
++/* ======================== winedmo_stream over IAsyncReader ======================== */
++
++static NTSTATUS CDECL async_stream_seek(struct winedmo_stream *iface, UINT64 *pos)
++{
++    struct async_reader_stream *s = CONTAINING_RECORD(iface, struct async_reader_stream, stream);
++
++    if (*pos > s->size)
++        *pos = s->size;
++    s->pos = *pos;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS CDECL async_stream_read(struct winedmo_stream *iface, BYTE *buffer, ULONG *size)
++{
++    struct async_reader_stream *s = CONTAINING_RECORD(iface, struct async_reader_stream, stream);
++    UINT64 avail;
++    ULONG to_read;
++    HRESULT hr;
++
++    if (!s->reader)
++    {
++        *size = 0;
++        return STATUS_UNSUCCESSFUL;
++    }
++
++    if (s->pos >= s->size)
++    {
++        *size = 0;
++        return STATUS_SUCCESS;
++    }
++
++    avail = s->size - s->pos;
++    to_read = (*size < avail) ? *size : (ULONG)avail;
++    if (!to_read)
++    {
++        *size = 0;
++        return STATUS_SUCCESS;
++    }
++
++    hr = IAsyncReader_SyncRead(s->reader, s->pos, to_read, buffer);
++    if (FAILED(hr))
++    {
++        WARN("IAsyncReader::SyncRead(%I64u, %lu) failed, hr %#lx.\n", s->pos, to_read, hr);
++        *size = 0;
++        return STATUS_UNSUCCESSFUL;
++    }
++
++    s->pos += to_read;
++    *size = to_read;
++    return STATUS_SUCCESS;
++}
++
++/* ======================== IMediaBuffer for winedmo_demuxer_read ======================== */
++
++static inline struct demux_buffer *demux_buffer_from_iface(IMediaBuffer *iface)
++{
++    return CONTAINING_RECORD(iface, struct demux_buffer, IMediaBuffer_iface);
++}
++
++static HRESULT WINAPI demux_buffer_QueryInterface(IMediaBuffer *iface, REFIID iid, void **out)
++{
++    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IMediaBuffer))
++    {
++        *out = iface;
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI demux_buffer_AddRef(IMediaBuffer *iface)
++{
++    return 2;
++}
++
++static ULONG WINAPI demux_buffer_Release(IMediaBuffer *iface)
++{
++    return 1;
++}
++
++static HRESULT WINAPI demux_buffer_SetLength(IMediaBuffer *iface, DWORD length)
++{
++    struct demux_buffer *buf = demux_buffer_from_iface(iface);
++    if (length > buf->capacity)
++        return E_INVALIDARG;
++    buf->length = length;
++    return S_OK;
++}
++
++static HRESULT WINAPI demux_buffer_GetMaxLength(IMediaBuffer *iface, DWORD *max_length)
++{
++    struct demux_buffer *buf = demux_buffer_from_iface(iface);
++    *max_length = buf->capacity;
++    return S_OK;
++}
++
++static HRESULT WINAPI demux_buffer_GetBufferAndLength(IMediaBuffer *iface, BYTE **data, DWORD *length)
++{
++    struct demux_buffer *buf = demux_buffer_from_iface(iface);
++    if (data)
++        *data = buf->data;
++    if (length)
++        *length = buf->length;
++    return S_OK;
++}
++
++static const IMediaBufferVtbl demux_buffer_vtbl =
++{
++    demux_buffer_QueryInterface,
++    demux_buffer_AddRef,
++    demux_buffer_Release,
++    demux_buffer_SetLength,
++    demux_buffer_GetMaxLength,
++    demux_buffer_GetBufferAndLength,
++};
++
++/* ======================== Format conversion: winedmo -> AM_MEDIA_TYPE ======================== */
++
++static bool compare_media_types(const AM_MEDIA_TYPE *a, const AM_MEDIA_TYPE *b)
++{
++    return IsEqualGUID(&a->majortype, &b->majortype)
++            && IsEqualGUID(&a->subtype, &b->subtype)
++            && IsEqualGUID(&a->formattype, &b->formattype)
++            && a->cbFormat == b->cbFormat
++            && (!a->cbFormat || !memcmp(a->pbFormat, b->pbFormat, a->cbFormat));
++}
++
++static bool amt_from_winedmo_audio(AM_MEDIA_TYPE *mt, const WAVEFORMATEX *wfx)
++{
++    DWORD src_size = sizeof(WAVEFORMATEX) + wfx->cbSize;
++
++    memset(mt, 0, sizeof(*mt));
++    mt->majortype = MEDIATYPE_Audio;
++    mt->formattype = FORMAT_WaveFormatEx;
++
++    if (wfx->wFormatTag == WAVE_FORMAT_MPEGLAYER3)
++    {
++        DWORD dst_size = max(src_size, (DWORD)sizeof(MPEGLAYER3WAVEFORMAT));
++        MPEGLAYER3WAVEFORMAT *mp3 = CoTaskMemAlloc(dst_size);
++        if (!mp3)
++            return false;
++        memset(mp3, 0, dst_size);
++        memcpy(mp3, wfx, src_size);
++        if (wfx->cbSize < sizeof(MPEGLAYER3WAVEFORMAT) - sizeof(WAVEFORMATEX))
++        {
++            mp3->wfx.cbSize = sizeof(MPEGLAYER3WAVEFORMAT) - sizeof(WAVEFORMATEX);
++            mp3->wID = MPEGLAYER3_ID_MPEG;
++            mp3->fdwFlags = MPEGLAYER3_FLAG_PADDING_ON;
++            mp3->nFramesPerBlock = 1;
++            mp3->nCodecDelay = 1393;
++        }
++        mt->subtype = MEDIASUBTYPE_MP3;
++        mt->cbFormat = dst_size;
++        mt->pbFormat = (BYTE *)mp3;
++        mt->lSampleSize = 1;
++        return true;
++    }
++
++    if (wfx->wFormatTag == WAVE_FORMAT_MPEG)
++    {
++        DWORD dst_size = max(src_size, (DWORD)sizeof(MPEG1WAVEFORMAT));
++        MPEG1WAVEFORMAT *mpeg = CoTaskMemAlloc(dst_size);
++        if (!mpeg)
++            return false;
++        memset(mpeg, 0, dst_size);
++        memcpy(mpeg, wfx, src_size);
++        if (wfx->cbSize < sizeof(MPEG1WAVEFORMAT) - sizeof(WAVEFORMATEX))
++        {
++            mpeg->wfx.cbSize = sizeof(MPEG1WAVEFORMAT) - sizeof(WAVEFORMATEX);
++            mpeg->fwHeadLayer = ACM_MPEG_LAYER2;
++        }
++        mt->subtype = MEDIASUBTYPE_MPEG1AudioPayload;
++        mt->cbFormat = dst_size;
++        mt->pbFormat = (BYTE *)mpeg;
++        mt->lSampleSize = 1;
++        return true;
++    }
++
++    {
++        WAVEFORMATEX *dst = CoTaskMemAlloc(src_size);
++        if (!dst)
++            return false;
++        memcpy(dst, wfx, src_size);
++
++        if (wfx->wFormatTag == WAVE_FORMAT_PCM)
++        {
++            mt->subtype = MEDIASUBTYPE_PCM;
++            mt->bFixedSizeSamples = TRUE;
++            mt->lSampleSize = dst->nBlockAlign ? dst->nBlockAlign : 1;
++        }
++        else if (wfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT)
++        {
++            mt->subtype = MEDIASUBTYPE_IEEE_FLOAT;
++            mt->bFixedSizeSamples = TRUE;
++            mt->lSampleSize = dst->nBlockAlign ? dst->nBlockAlign : 1;
++        }
++        else if (wfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE && src_size >= sizeof(WAVEFORMATEXTENSIBLE))
++        {
++            const WAVEFORMATEXTENSIBLE *wfxe = (const WAVEFORMATEXTENSIBLE *)dst;
++            mt->subtype = wfxe->SubFormat;
++            mt->bFixedSizeSamples = TRUE;
++            mt->lSampleSize = dst->nBlockAlign ? dst->nBlockAlign : 1;
++        }
++        else
++        {
++            mt->subtype = MEDIASUBTYPE_PCM;
++            mt->subtype.Data1 = wfx->wFormatTag;
++            mt->bFixedSizeSamples = TRUE;
++            mt->lSampleSize = dst->nBlockAlign ? dst->nBlockAlign : 1;
++        }
++
++        mt->cbFormat = src_size;
++        mt->pbFormat = (BYTE *)dst;
++        return true;
++    }
++}
++
++static bool amt_from_winedmo_video(AM_MEDIA_TYPE *mt, const MFVIDEOFORMAT *mfv)
++{
++    UINT32 width = mfv->videoInfo.dwWidth;
++    UINT32 height = mfv->videoInfo.dwHeight;
++    UINT32 extra = mfv->dwSize > sizeof(*mfv) ? mfv->dwSize - sizeof(*mfv) : 0;
++    REFERENCE_TIME avg_time = 0;
++
++    if (mfv->videoInfo.FramesPerSecond.Numerator && mfv->videoInfo.FramesPerSecond.Denominator)
++        avg_time = MulDiv(10000000, mfv->videoInfo.FramesPerSecond.Denominator, mfv->videoInfo.FramesPerSecond.Numerator);
++
++    memset(mt, 0, sizeof(*mt));
++    mt->majortype = MEDIATYPE_Video;
++
++    if (IsEqualGUID(&mfv->guidFormat, &MEDIASUBTYPE_MPEG1Payload))
++    {
++        DWORD fmt_size = offsetof(MPEG1VIDEOINFO, bSequenceHeader[extra]);
++        MPEG1VIDEOINFO *mv;
++        if (fmt_size < sizeof(MPEG1VIDEOINFO))
++            fmt_size = sizeof(MPEG1VIDEOINFO);
++        if (!(mv = CoTaskMemAlloc(fmt_size)))
++            return false;
++        memset(mv, 0, fmt_size);
++
++        mv->hdr.AvgTimePerFrame = avg_time;
++        mv->hdr.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++        mv->hdr.bmiHeader.biWidth = width;
++        mv->hdr.bmiHeader.biHeight = height;
++        mv->hdr.bmiHeader.biPlanes = 1;
++        mv->hdr.bmiHeader.biBitCount = 12;
++        mv->hdr.bmiHeader.biCompression = MEDIASUBTYPE_MPEG1Payload.Data1;
++        mv->hdr.bmiHeader.biSizeImage = ALIGN(width, 4) * ALIGN(height, 2) * 3 / 2;
++        if (extra)
++        {
++            mv->cbSequenceHeader = extra;
++            memcpy(mv->bSequenceHeader, mfv + 1, extra);
++        }
++
++        mt->subtype = MEDIASUBTYPE_MPEG1Payload;
++        mt->bTemporalCompression = TRUE;
++        mt->lSampleSize = 1;
++        mt->formattype = FORMAT_MPEGVideo;
++        mt->cbFormat = fmt_size;
++        mt->pbFormat = (BYTE *)mv;
++        return true;
++    }
++
++    {
++        bool is_565 = IsEqualGUID(&mfv->guidFormat, &MFVideoFormat_RGB565)
++                || IsEqualGUID(&mfv->guidFormat, &MEDIASUBTYPE_RGB565);
++        DWORD base_size = is_565 ? offsetof(VIDEOINFO, dwBitMasks[3]) : sizeof(VIDEOINFOHEADER);
++        DWORD fmt_size = base_size + (is_565 ? 0 : extra);
++        VIDEOINFO *vi;
++
++        if (!(vi = CoTaskMemAlloc(fmt_size)))
++            return false;
++        memset(vi, 0, fmt_size);
++
++        vi->AvgTimePerFrame = avg_time;
++        vi->bmiHeader.biSize = sizeof(BITMAPINFOHEADER) + (is_565 ? 0 : extra);
++        vi->bmiHeader.biWidth = width;
++        vi->bmiHeader.biHeight = height;
++        vi->bmiHeader.biPlanes = 1;
++
++        if (IsEqualGUID(&mfv->guidFormat, &MFVideoFormat_RGB32) || IsEqualGUID(&mfv->guidFormat, &MEDIASUBTYPE_RGB32))
++        {
++            mt->subtype = MEDIASUBTYPE_RGB32;
++            vi->bmiHeader.biBitCount = 32;
++            vi->bmiHeader.biCompression = BI_RGB;
++            vi->bmiHeader.biSizeImage = width * height * 4;
++        }
++        else if (IsEqualGUID(&mfv->guidFormat, &MFVideoFormat_ARGB32) || IsEqualGUID(&mfv->guidFormat, &MEDIASUBTYPE_ARGB32))
++        {
++            mt->subtype = MEDIASUBTYPE_ARGB32;
++            vi->bmiHeader.biBitCount = 32;
++            vi->bmiHeader.biCompression = BI_RGB;
++            vi->bmiHeader.biSizeImage = width * height * 4;
++        }
++        else if (IsEqualGUID(&mfv->guidFormat, &MFVideoFormat_RGB24) || IsEqualGUID(&mfv->guidFormat, &MEDIASUBTYPE_RGB24))
++        {
++            mt->subtype = MEDIASUBTYPE_RGB24;
++            vi->bmiHeader.biBitCount = 24;
++            vi->bmiHeader.biCompression = BI_RGB;
++            vi->bmiHeader.biSizeImage = ALIGN(width * 3, 4) * height;
++        }
++        else if (is_565)
++        {
++            mt->subtype = MEDIASUBTYPE_RGB565;
++            vi->bmiHeader.biBitCount = 16;
++            vi->bmiHeader.biCompression = BI_BITFIELDS;
++            vi->bmiHeader.biSizeImage = ALIGN(width * 2, 4) * height;
++            vi->dwBitMasks[iRED]   = 0xf800;
++            vi->dwBitMasks[iGREEN] = 0x07e0;
++            vi->dwBitMasks[iBLUE]  = 0x001f;
++        }
++        else if (IsEqualGUID(&mfv->guidFormat, &MFVideoFormat_RGB555) || IsEqualGUID(&mfv->guidFormat, &MEDIASUBTYPE_RGB555))
++        {
++            mt->subtype = MEDIASUBTYPE_RGB555;
++            vi->bmiHeader.biBitCount = 16;
++            vi->bmiHeader.biCompression = BI_RGB;
++            vi->bmiHeader.biSizeImage = ALIGN(width * 2, 4) * height;
++        }
++        else if (IsEqualGUID(&mfv->guidFormat, &MFVideoFormat_I420) || IsEqualGUID(&mfv->guidFormat, &MFVideoFormat_YV12))
++        {
++            mt->subtype = mfv->guidFormat;
++            vi->bmiHeader.biBitCount = 12;
++            vi->bmiHeader.biCompression = mfv->guidFormat.Data1;
++            vi->bmiHeader.biSizeImage = ALIGN(width, 4) * ALIGN(height, 2) * 3 / 2;
++        }
++        else if (IsEqualGUID(&mfv->guidFormat, &MFVideoFormat_YUY2) || IsEqualGUID(&mfv->guidFormat, &MFVideoFormat_UYVY))
++        {
++            mt->subtype = mfv->guidFormat;
++            vi->bmiHeader.biBitCount = 16;
++            vi->bmiHeader.biCompression = mfv->guidFormat.Data1;
++            vi->bmiHeader.biSizeImage = ALIGN(width * 2, 4) * height;
++        }
++        else
++        {
++            mt->subtype = mfv->guidFormat;
++            vi->bmiHeader.biBitCount = 24;
++            vi->bmiHeader.biCompression = mfv->guidFormat.Data1;
++            vi->bmiHeader.biSizeImage = width * height * 3;
++        }
++
++        if (extra && !is_565)
++            memcpy((BYTE *)vi + sizeof(VIDEOINFOHEADER), mfv + 1, extra);
++
++        mt->bTemporalCompression = TRUE;
++        mt->lSampleSize = 1;
++        mt->formattype = FORMAT_VideoInfo;
++        mt->cbFormat = fmt_size;
++        mt->pbFormat = (BYTE *)vi;
++        return true;
++    }
++}
++
++/* ======================== Source Pin: IMediaSeeking & IQualityControl ======================== */
++
++static HRESULT WINAPI parser_seeking_QueryInterface(IMediaSeeking *iface, REFIID iid, void **out)
++{
++    struct parser_source *pin = impl_source_from_IMediaSeeking(iface);
++    return IPin_QueryInterface(&pin->pin.pin.IPin_iface, iid, out);
++}
++
++static ULONG WINAPI parser_seeking_AddRef(IMediaSeeking *iface)
++{
++    struct parser_source *pin = impl_source_from_IMediaSeeking(iface);
++    return IPin_AddRef(&pin->pin.pin.IPin_iface);
++}
++
++static ULONG WINAPI parser_seeking_Release(IMediaSeeking *iface)
++{
++    struct parser_source *pin = impl_source_from_IMediaSeeking(iface);
++    return IPin_Release(&pin->pin.pin.IPin_iface);
++}
++
++static HRESULT WINAPI parser_change_current(IMediaSeeking *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI parser_change_stop(IMediaSeeking *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI parser_change_rate(IMediaSeeking *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI parser_seeking_SetPositions(IMediaSeeking *iface,
++        LONGLONG *current, DWORD current_flags, LONGLONG *stop, DWORD stop_flags)
++{
++    struct parser_source *pin = impl_source_from_IMediaSeeking(iface);
++    struct parser *filter = impl_from_strmbase_filter(pin->pin.pin.filter);
++    unsigned int i;
++
++    TRACE("pin %p, current %p (%#lx), stop %p (%#lx).\n", pin, current, current_flags, stop, stop_flags);
++
++    if (!filter->streaming)
++    {
++        SourceSeekingImpl_SetPositions(iface, current, current_flags, stop, stop_flags);
++        return S_OK;
++    }
++
++    if (!(current_flags & AM_SEEKING_NoFlush))
++    {
++        for (i = 0; i < filter->source_count; ++i)
++        {
++            if (filter->sources[i]->pin.pin.peer)
++                IPin_BeginFlush(filter->sources[i]->pin.pin.peer);
++        }
++        if (filter->reader)
++            IAsyncReader_BeginFlush(filter->reader);
++    }
++
++    EnterCriticalSection(&filter->streaming_cs);
++    filter->flushing = true;
++    WakeAllConditionVariable(&filter->flushing_cv);
++    LeaveCriticalSection(&filter->streaming_cs);
++
++    EnterCriticalSection(&filter->demux_cs);
++
++    SourceSeekingImpl_SetPositions(iface, current, current_flags, stop, stop_flags);
++    for (i = 0; i < filter->source_count; ++i)
++    {
++        filter->sources[i]->seek.llCurrent = pin->seek.llCurrent;
++        filter->sources[i]->seek.llStop = pin->seek.llStop;
++        filter->sources[i]->need_segment = true;
++        filter->sources[i]->discontinuity = true;
++    }
++
++    if (filter->demuxer.handle)
++        winedmo_demuxer_seek(filter->demuxer, pin->seek.llCurrent);
++
++    if (!(current_flags & AM_SEEKING_NoFlush))
++    {
++        for (i = 0; i < filter->source_count; ++i)
++        {
++            if (filter->sources[i]->pin.pin.peer)
++                IPin_EndFlush(filter->sources[i]->pin.pin.peer);
++        }
++        if (filter->reader)
++            IAsyncReader_EndFlush(filter->reader);
++    }
++
++    LeaveCriticalSection(&filter->demux_cs);
++
++    EnterCriticalSection(&filter->streaming_cs);
++    filter->eos = false;
++    filter->flushing = false;
++    WakeAllConditionVariable(&filter->flushing_cv);
++    LeaveCriticalSection(&filter->streaming_cs);
++
++    return S_OK;
++}
++
++static const IMediaSeekingVtbl parser_seeking_vtbl =
++{
++    parser_seeking_QueryInterface,
++    parser_seeking_AddRef,
++    parser_seeking_Release,
++    SourceSeekingImpl_GetCapabilities,
++    SourceSeekingImpl_CheckCapabilities,
++    SourceSeekingImpl_IsFormatSupported,
++    SourceSeekingImpl_QueryPreferredFormat,
++    SourceSeekingImpl_GetTimeFormat,
++    SourceSeekingImpl_IsUsingTimeFormat,
++    SourceSeekingImpl_SetTimeFormat,
++    SourceSeekingImpl_GetDuration,
++    SourceSeekingImpl_GetStopPosition,
++    SourceSeekingImpl_GetCurrentPosition,
++    SourceSeekingImpl_ConvertTimeFormat,
++    parser_seeking_SetPositions,
++    SourceSeekingImpl_GetPositions,
++    SourceSeekingImpl_GetAvailable,
++    SourceSeekingImpl_SetRate,
++    SourceSeekingImpl_GetRate,
++    SourceSeekingImpl_GetPreroll,
++};
++
++static HRESULT WINAPI parser_qc_QueryInterface(IQualityControl *iface, REFIID iid, void **out)
++{
++    struct parser_source *pin = impl_source_from_IQualityControl(iface);
++    return IPin_QueryInterface(&pin->pin.pin.IPin_iface, iid, out);
++}
++
++static ULONG WINAPI parser_qc_AddRef(IQualityControl *iface)
++{
++    struct parser_source *pin = impl_source_from_IQualityControl(iface);
++    return IPin_AddRef(&pin->pin.pin.IPin_iface);
++}
++
++static ULONG WINAPI parser_qc_Release(IQualityControl *iface)
++{
++    struct parser_source *pin = impl_source_from_IQualityControl(iface);
++    return IPin_Release(&pin->pin.pin.IPin_iface);
++}
++
++static HRESULT WINAPI parser_qc_Notify(IQualityControl *iface, IBaseFilter *sender, Quality q)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI parser_qc_SetSink(IQualityControl *iface, IQualityControl *sink)
++{
++    return S_OK;
++}
++
++static const IQualityControlVtbl parser_qc_vtbl =
++{
++    parser_qc_QueryInterface,
++    parser_qc_AddRef,
++    parser_qc_Release,
++    parser_qc_Notify,
++    parser_qc_SetSink,
++};
++
++/* ======================== Source Pin Ops ======================== */
++
++static HRESULT parser_source_query_interface(struct strmbase_pin *iface, REFIID iid, void **out)
++{
++    struct parser_source *pin = impl_source_from_IPin(&iface->IPin_iface);
++
++    if (IsEqualGUID(iid, &IID_IMediaSeeking))
++        *out = &pin->seek.IMediaSeeking_iface;
++    else if (IsEqualGUID(iid, &IID_IQualityControl))
++        *out = &pin->IQualityControl_iface;
++    else
++        return E_NOINTERFACE;
++
++    IUnknown_AddRef((IUnknown *)*out);
++    return S_OK;
++}
++
++static HRESULT parser_source_query_accept(struct strmbase_pin *iface, const AM_MEDIA_TYPE *mt)
++{
++    struct parser_source *pin = impl_source_from_IPin(&iface->IPin_iface);
++    return compare_media_types(mt, &pin->mt) ? S_OK : S_FALSE;
++}
++
++static HRESULT parser_source_get_media_type(struct strmbase_pin *iface, unsigned int index, AM_MEDIA_TYPE *mt)
++{
++    struct parser_source *pin = impl_source_from_IPin(&iface->IPin_iface);
++    if (index > 0)
++        return VFW_S_NO_MORE_ITEMS;
++    return CopyMediaType(mt, &pin->mt);
++}
++
++static HRESULT WINAPI parser_source_decide_buffer_size(struct strmbase_source *iface,
++        IMemAllocator *allocator, ALLOCATOR_PROPERTIES *props)
++{
++    struct parser_source *pin = impl_source_from_IPin(&iface->pin.IPin_iface);
++    unsigned int buffer_count = 4;
++    unsigned int buffer_size = 65536;
++    ALLOCATOR_PROPERTIES ret_props;
++
++    if (IsEqualGUID(&pin->pin.pin.mt.formattype, &FORMAT_VideoInfo) && pin->pin.pin.mt.cbFormat >= sizeof(VIDEOINFOHEADER))
++    {
++        const VIDEOINFOHEADER *format = (const VIDEOINFOHEADER *)pin->pin.pin.mt.pbFormat;
++        if (format->bmiHeader.biSizeImage > buffer_size)
++            buffer_size = format->bmiHeader.biSizeImage;
++    }
++    else if (IsEqualGUID(&pin->pin.pin.mt.formattype, &FORMAT_MPEGVideo) && pin->pin.pin.mt.cbFormat >= sizeof(MPEG1VIDEOINFO))
++    {
++        const MPEG1VIDEOINFO *format = (const MPEG1VIDEOINFO *)pin->pin.pin.mt.pbFormat;
++        if (format->hdr.bmiHeader.biSizeImage > buffer_size)
++            buffer_size = format->hdr.bmiHeader.biSizeImage;
++        buffer_count = 8;
++    }
++    else if (IsEqualGUID(&pin->pin.pin.mt.formattype, &FORMAT_WaveFormatEx) && pin->pin.pin.mt.cbFormat >= sizeof(WAVEFORMATEX)
++            && (IsEqualGUID(&pin->pin.pin.mt.subtype, &MEDIASUBTYPE_PCM)
++            || IsEqualGUID(&pin->pin.pin.mt.subtype, &MEDIASUBTYPE_IEEE_FLOAT)))
++    {
++        const WAVEFORMATEX *format = (const WAVEFORMATEX *)pin->pin.pin.mt.pbFormat;
++        if (format->nAvgBytesPerSec > buffer_size)
++            buffer_size = format->nAvgBytesPerSec;
++    }
++
++    props->cBuffers = max(props->cBuffers, (LONG)buffer_count);
++    props->cbBuffer = max(props->cbBuffer, (LONG)buffer_size);
++    props->cbAlign = max(props->cbAlign, 1);
++    return IMemAllocator_SetProperties(allocator, props, &ret_props);
++}
++
++static const struct strmbase_source_ops source_ops =
++{
++    .base.pin_query_interface = parser_source_query_interface,
++    .base.pin_query_accept = parser_source_query_accept,
++    .base.pin_get_media_type = parser_source_get_media_type,
++    .pfnAttemptConnection = BaseOutputPinImpl_AttemptConnection,
++    .pfnDecideAllocator = BaseOutputPinImpl_DecideAllocator,
++    .pfnDecideBufferSize = parser_source_decide_buffer_size,
++};
++
++static struct parser_source *parser_create_pin(struct parser *filter, unsigned int stream_index,
++        const AM_MEDIA_TYPE *mt, const WCHAR *name)
++{
++    struct parser_source *pin, **new_array;
++
++    if (!(new_array = realloc(filter->sources, (filter->source_count + 1) * sizeof(*filter->sources))))
++        return NULL;
++    filter->sources = new_array;
++
++    if (!(pin = calloc(1, sizeof(*pin))))
++        return NULL;
++
++    if (FAILED(CopyMediaType(&pin->mt, mt)))
++    {
++        free(pin);
++        return NULL;
++    }
++
++    pin->stream_index = stream_index;
++    strmbase_source_init(&pin->pin, &filter->filter, name, &source_ops);
++    pin->IQualityControl_iface.lpVtbl = &parser_qc_vtbl;
++    strmbase_seeking_init(&pin->seek, &parser_seeking_vtbl, parser_change_stop,
++            parser_change_current, parser_change_rate);
++    if (filter->duration > 0)
++    {
++        pin->seek.llDuration = filter->duration;
++        pin->seek.llStop = filter->duration;
++    }
++    BaseFilterImpl_IncrementPinVersion(&filter->filter);
++
++    filter->sources[filter->source_count++] = pin;
++    return pin;
++}
++
++static void parser_remove_output_pins(struct parser *filter)
++{
++    unsigned int i;
++
++    for (i = 0; i < filter->source_count; ++i)
++    {
++        struct parser_source *pin = filter->sources[i];
++        if (!pin)
++            continue;
++        if (pin->pin.pin.peer)
++        {
++            if (pin->pin.pAllocator)
++                IMemAllocator_Decommit(pin->pin.pAllocator);
++            IPin_Disconnect(pin->pin.pin.peer);
++            IPin_Disconnect(&pin->pin.pin.IPin_iface);
++        }
++        FreeMediaType(&pin->mt);
++        strmbase_seeking_cleanup(&pin->seek);
++        strmbase_source_cleanup(&pin->pin);
++        free(pin);
++    }
++
++    free(filter->sources);
++    filter->sources = NULL;
++    filter->source_count = 0;
++    BaseFilterImpl_IncrementPinVersion(&filter->filter);
++}
++
++/* ======================== Streaming Thread ======================== */
++
++static HRESULT parser_deliver_packet(struct parser_source *pin, const BYTE *data, DWORD len,
++        const DMO_OUTPUT_DATA_BUFFER *dmo_buf)
++{
++    DWORD offset = 0;
++    HRESULT hr = S_OK;
++
++    if (pin->need_segment)
++    {
++        IPin_NewSegment(pin->pin.pin.peer, pin->seek.llCurrent, pin->seek.llStop, pin->seek.dRate);
++        pin->need_segment = false;
++        pin->discontinuity = true;
++    }
++
++    while (offset < len)
++    {
++        IMediaSample *sample;
++        BYTE *dst;
++        LONG cap, chunk;
++
++        if (FAILED(hr = IMemAllocator_GetBuffer(pin->pin.pAllocator, &sample, NULL, NULL, 0)))
++            return hr;
++
++        if (FAILED(hr = IMediaSample_GetPointer(sample, &dst)))
++        {
++            IMediaSample_Release(sample);
++            return hr;
++        }
++        cap = IMediaSample_GetSize(sample);
++        chunk = (LONG)min((DWORD)cap, len - offset);
++        memcpy(dst, data + offset, chunk);
++
++        IMediaSample_SetActualDataLength(sample, chunk);
++        IMediaSample_SetSyncPoint(sample, (!offset && (dmo_buf->dwStatus & DMO_OUTPUT_DATA_BUFFERF_SYNCPOINT)) ? TRUE : FALSE);
++        IMediaSample_SetPreroll(sample, FALSE);
++        IMediaSample_SetDiscontinuity(sample, pin->discontinuity ? TRUE : FALSE);
++        pin->discontinuity = false;
++
++        if (!offset && (dmo_buf->dwStatus & DMO_OUTPUT_DATA_BUFFERF_TIME))
++        {
++            REFERENCE_TIME start = dmo_buf->rtTimestamp >= 0 ? dmo_buf->rtTimestamp : 0;
++            REFERENCE_TIME end = start;
++            if (dmo_buf->dwStatus & DMO_OUTPUT_DATA_BUFFERF_TIMELENGTH && dmo_buf->rtTimelength > 0)
++                end = start + dmo_buf->rtTimelength;
++            IMediaSample_SetTime(sample, &start, &end);
++        }
++        else
++        {
++            IMediaSample_SetTime(sample, NULL, NULL);
++        }
++
++        hr = IMemInputPin_Receive(pin->pin.pMemInputPin, sample);
++        IMediaSample_Release(sample);
++        if (FAILED(hr) || hr == S_FALSE)
++            return hr;
++
++        offset += (DWORD)chunk;
++    }
++
++    return S_OK;
++}
++
++static DWORD WINAPI parser_stream_thread(void *arg)
++{
++    struct parser *filter = arg;
++    struct demux_buffer buf = {0};
++    DMO_OUTPUT_DATA_BUFFER dmo_buf;
++    unsigned int i;
++
++    buf.IMediaBuffer_iface.lpVtbl = &demux_buffer_vtbl;
++    buf.capacity = 65536;
++    buf.data = malloc(buf.capacity);
++    if (!buf.data)
++        return 0;
++
++    for (;;)
++    {
++        UINT stream_idx = 0, needed = 0;
++        NTSTATUS status;
++        struct parser_source *target = NULL;
++
++        EnterCriticalSection(&filter->streaming_cs);
++        while (filter->streaming && (filter->flushing || filter->eos))
++            SleepConditionVariableCS(&filter->flushing_cv, &filter->streaming_cs, INFINITE);
++        if (!filter->streaming)
++        {
++            LeaveCriticalSection(&filter->streaming_cs);
++            break;
++        }
++        LeaveCriticalSection(&filter->streaming_cs);
++
++        EnterCriticalSection(&filter->demux_cs);
++        if (!filter->demuxer.handle)
++        {
++            LeaveCriticalSection(&filter->demux_cs);
++            break;
++        }
++
++        memset(&dmo_buf, 0, sizeof(dmo_buf));
++        dmo_buf.pBuffer = &buf.IMediaBuffer_iface;
++        buf.length = 0;
++
++        status = winedmo_demuxer_read(filter->demuxer, &stream_idx, &dmo_buf, &needed);
++        if (status == STATUS_BUFFER_TOO_SMALL && needed > buf.capacity)
++        {
++            BYTE *new_data = realloc(buf.data, needed);
++            if (!new_data)
++            {
++                LeaveCriticalSection(&filter->demux_cs);
++                break;
++            }
++            buf.data = new_data;
++            buf.capacity = needed;
++            memset(&dmo_buf, 0, sizeof(dmo_buf));
++            dmo_buf.pBuffer = &buf.IMediaBuffer_iface;
++            buf.length = 0;
++            status = winedmo_demuxer_read(filter->demuxer, &stream_idx, &dmo_buf, &needed);
++        }
++
++        if (status == STATUS_END_OF_FILE)
++        {
++            for (i = 0; i < filter->source_count; ++i)
++            {
++                if (filter->sources[i]->pin.pin.peer)
++                    IPin_EndOfStream(filter->sources[i]->pin.pin.peer);
++            }
++            LeaveCriticalSection(&filter->demux_cs);
++
++            EnterCriticalSection(&filter->streaming_cs);
++            filter->eos = true;
++            LeaveCriticalSection(&filter->streaming_cs);
++            continue;
++        }
++
++        if (status != STATUS_SUCCESS)
++        {
++            WARN("winedmo_demuxer_read failed, status %#lx.\n", status);
++            LeaveCriticalSection(&filter->demux_cs);
++            break;
++        }
++
++        for (i = 0; i < filter->source_count; ++i)
++        {
++            if (filter->sources[i]->stream_index == stream_idx)
++            {
++                target = filter->sources[i];
++                break;
++            }
++        }
++
++        if (target && target->pin.pin.peer && target->pin.pMemInputPin && buf.length > 0)
++            parser_deliver_packet(target, buf.data, buf.length, &dmo_buf);
++
++        LeaveCriticalSection(&filter->demux_cs);
++    }
++
++    free(buf.data);
++    return 0;
++}
++
++/* ======================== Sink Pin Connection & Demuxer Init ======================== */
++
++static HRESULT parser_sink_connect(struct strmbase_sink *iface, IPin *peer, const AM_MEDIA_TYPE *pmt)
++{
++    struct parser *filter = impl_from_strmbase_sink(iface);
++    LONGLONG total = 0, avail = 0;
++    WCHAR mime_type[256] = {0};
++    NTSTATUS status;
++    UINT i;
++    HRESULT hr;
++
++    TRACE("filter %p, peer %p, pmt %p.\n", filter, peer, pmt);
++
++    if (FAILED(hr = IPin_QueryInterface(peer, &IID_IAsyncReader, (void **)&filter->reader)))
++    {
++        WARN("Peer does not support IAsyncReader, hr %#lx.\n", hr);
++        return hr;
++    }
++
++    if (FAILED(hr = IAsyncReader_Length(filter->reader, &total, &avail)))
++    {
++        IAsyncReader_Release(filter->reader);
++        filter->reader = NULL;
++        return hr;
++    }
++
++    filter->reader_stream.stream.p_seek = async_stream_seek;
++    filter->reader_stream.stream.p_read = async_stream_read;
++    filter->reader_stream.reader = filter->reader;
++    filter->reader_stream.pos = 0;
++    filter->reader_stream.size = (UINT64)total;
++
++    status = winedmo_demuxer_create(NULL, &filter->reader_stream.stream, (UINT64)total,
++            &filter->duration, &filter->stream_count, mime_type, &filter->demuxer);
++    if (status != STATUS_SUCCESS)
++    {
++        WARN("winedmo_demuxer_create failed, status %#lx.\n", status);
++        IAsyncReader_Release(filter->reader);
++        filter->reader = NULL;
++        return VFW_E_CANNOT_CONNECT;
++    }
++
++    for (i = 0; i < filter->stream_count; ++i)
++    {
++        GUID major = {0};
++        union winedmo_format *fmt = NULL;
++        AM_MEDIA_TYPE mt;
++        WCHAR pin_name[32];
++        bool ok = false;
++
++        status = winedmo_demuxer_stream_type(filter->demuxer, i, &major, &fmt);
++        if (status != STATUS_SUCCESS || !fmt)
++            continue;
++
++        if (IsEqualGUID(&major, &MFMediaType_Audio))
++            ok = amt_from_winedmo_audio(&mt, &fmt->audio);
++        else if (IsEqualGUID(&major, &MFMediaType_Video))
++            ok = amt_from_winedmo_video(&mt, &fmt->video);
++
++        free(fmt);
++        if (!ok)
++            continue;
++
++        if (filter->kind == PARSER_WAVE)
++        {
++            wcscpy(pin_name, L"output");
++        }
++        else if (filter->kind == PARSER_MPEG1)
++        {
++            wcscpy(pin_name, IsEqualGUID(&major, &MFMediaType_Video) ? L"Video" : L"Audio");
++        }
++        else
++        {
++            swprintf(pin_name, ARRAY_SIZE(pin_name), L"Stream %02u", i);
++        }
++
++        if (!parser_create_pin(filter, i, &mt, pin_name))
++        {
++            FreeMediaType(&mt);
++            goto failed;
++        }
++        FreeMediaType(&mt);
++
++        if (filter->kind == PARSER_WAVE)
++            break;
++    }
++
++    if (!filter->source_count)
++        goto failed;
++
++    filter->sink_connected = true;
++    return S_OK;
++
++failed:
++    parser_remove_output_pins(filter);
++    winedmo_demuxer_destroy(&filter->demuxer);
++    IAsyncReader_Release(filter->reader);
++    filter->reader = NULL;
++    return VFW_E_CANNOT_CONNECT;
++}
++
++static void parser_sink_disconnect(struct strmbase_sink *iface)
++{
++    struct parser *filter = impl_from_strmbase_sink(iface);
++
++    parser_remove_output_pins(filter);
++    winedmo_demuxer_destroy(&filter->demuxer);
++    if (filter->reader)
++    {
++        IAsyncReader_Release(filter->reader);
++        filter->reader = NULL;
++    }
++    filter->reader_stream.reader = NULL;
++    filter->sink_connected = false;
++}
++
++/* ======================== Filter Ops ======================== */
++
++static struct strmbase_pin *parser_get_pin(struct strmbase_filter *iface, unsigned int index)
++{
++    struct parser *filter = impl_from_strmbase_filter(iface);
++
++    if (filter->enum_sink_first)
++    {
++        if (index == 0)
++            return &filter->sink.pin;
++        if (index <= filter->source_count)
++            return &filter->sources[index - 1]->pin.pin;
++    }
++    else
++    {
++        if (index < filter->source_count)
++            return &filter->sources[index]->pin.pin;
++        if (index == filter->source_count)
++            return &filter->sink.pin;
++    }
++    return NULL;
++}
++
++static void parser_destroy(struct strmbase_filter *iface)
++{
++    struct parser *filter = impl_from_strmbase_filter(iface);
++
++    if (filter->sink.pin.peer)
++    {
++        IPin_Disconnect(filter->sink.pin.peer);
++        IPin_Disconnect(&filter->sink.pin.IPin_iface);
++    }
++
++    parser_remove_output_pins(filter);
++    winedmo_demuxer_destroy(&filter->demuxer);
++    if (filter->reader)
++    {
++        IAsyncReader_Release(filter->reader);
++        filter->reader = NULL;
++    }
++
++    filter->streaming_cs.DebugInfo->Spare[0] = 0;
++    DeleteCriticalSection(&filter->streaming_cs);
++    filter->demux_cs.DebugInfo->Spare[0] = 0;
++    DeleteCriticalSection(&filter->demux_cs);
++
++    strmbase_sink_cleanup(&filter->sink);
++    strmbase_filter_cleanup(&filter->filter);
++    free(filter);
++}
++
++static HRESULT parser_init_stream(struct strmbase_filter *iface)
++{
++    struct parser *filter = impl_from_strmbase_filter(iface);
++    unsigned int i;
++    HRESULT hr;
++
++    if (!filter->sink_connected || !filter->demuxer.handle)
++        return S_OK;
++
++    for (i = 0; i < filter->source_count; ++i)
++    {
++        struct parser_source *pin = filter->sources[i];
++        pin->need_segment = true;
++        pin->discontinuity = true;
++        if (pin->pin.pin.peer && pin->pin.pAllocator)
++        {
++            if (FAILED(hr = IMemAllocator_Commit(pin->pin.pAllocator)))
++                ERR("Failed to commit allocator for pin %u, hr %#lx.\n", i, hr);
++        }
++    }
++
++    EnterCriticalSection(&filter->demux_cs);
++    if (filter->source_count)
++        winedmo_demuxer_seek(filter->demuxer, filter->sources[0]->seek.llCurrent);
++    LeaveCriticalSection(&filter->demux_cs);
++
++    EnterCriticalSection(&filter->streaming_cs);
++    filter->streaming = true;
++    filter->flushing = false;
++    filter->eos = false;
++    LeaveCriticalSection(&filter->streaming_cs);
++
++    filter->stream_thread = CreateThread(NULL, 0, parser_stream_thread, filter, 0, NULL);
++    if (!filter->stream_thread)
++    {
++        filter->streaming = false;
++        return E_FAIL;
++    }
++
++    return S_OK;
+ }
+ 
++static HRESULT parser_cleanup_stream(struct strmbase_filter *iface)
++{
++    struct parser *filter = impl_from_strmbase_filter(iface);
++    unsigned int i;
++
++    if (!filter->streaming)
++        return S_OK;
++
++    for (i = 0; i < filter->source_count; ++i)
++    {
++        if (filter->sources[i]->pin.pin.peer)
++            IPin_BeginFlush(filter->sources[i]->pin.pin.peer);
++    }
++    if (filter->reader)
++        IAsyncReader_BeginFlush(filter->reader);
++
++    EnterCriticalSection(&filter->streaming_cs);
++    filter->streaming = false;
++    filter->flushing = false;
++    WakeAllConditionVariable(&filter->flushing_cv);
++    LeaveCriticalSection(&filter->streaming_cs);
++
++    if (filter->stream_thread)
++    {
++        WaitForSingleObject(filter->stream_thread, INFINITE);
++        CloseHandle(filter->stream_thread);
++        filter->stream_thread = NULL;
++    }
++
++    for (i = 0; i < filter->source_count; ++i)
++    {
++        if (filter->sources[i]->pin.pin.peer)
++        {
++            IPin_EndFlush(filter->sources[i]->pin.pin.peer);
++            if (filter->sources[i]->pin.pAllocator)
++                IMemAllocator_Decommit(filter->sources[i]->pin.pAllocator);
++        }
++    }
++    if (filter->reader)
++        IAsyncReader_EndFlush(filter->reader);
++
++    return S_OK;
++}
++
++static const struct strmbase_filter_ops parser_filter_ops =
++{
++    .filter_get_pin = parser_get_pin,
++    .filter_destroy = parser_destroy,
++    .filter_init_stream = parser_init_stream,
++    .filter_cleanup_stream = parser_cleanup_stream,
++};
++
++/* ======================== IAMStreamSelect (MPEG-1 Splitter) ======================== */
++
++static HRESULT WINAPI stream_select_QueryInterface(IAMStreamSelect *iface, REFIID iid, void **out)
++{
++    struct parser *filter = impl_from_IAMStreamSelect(iface);
++    return IUnknown_QueryInterface(filter->filter.outer_unk, iid, out);
++}
++
++static ULONG WINAPI stream_select_AddRef(IAMStreamSelect *iface)
++{
++    struct parser *filter = impl_from_IAMStreamSelect(iface);
++    return IUnknown_AddRef(filter->filter.outer_unk);
++}
++
++static ULONG WINAPI stream_select_Release(IAMStreamSelect *iface)
++{
++    struct parser *filter = impl_from_IAMStreamSelect(iface);
++    return IUnknown_Release(filter->filter.outer_unk);
++}
++
++static HRESULT WINAPI stream_select_Count(IAMStreamSelect *iface, DWORD *count)
++{
++    struct parser *filter = impl_from_IAMStreamSelect(iface);
++    if (!count)
++        return E_POINTER;
++    *count = filter->source_count;
++    return S_OK;
++}
++
++static HRESULT WINAPI stream_select_Info(IAMStreamSelect *iface, LONG index, AM_MEDIA_TYPE **mt,
++        DWORD *flags, LCID *lcid, DWORD *group, WCHAR **name, IUnknown **object, IUnknown **unk)
++{
++    struct parser *filter = impl_from_IAMStreamSelect(iface);
++    struct parser_source *pin;
++
++    if (index < 0 || (unsigned int)index >= filter->source_count)
++        return S_FALSE;
++
++    pin = filter->sources[index];
++
++    if (mt)
++        *mt = CreateMediaType(&pin->mt);
++    if (flags)
++        *flags = AMSTREAMSELECTINFO_ENABLED;
++    if (lcid)
++        *lcid = 0;
++    if (group)
++        *group = IsEqualGUID(&pin->mt.majortype, &MEDIATYPE_Video) ? 0 : 1;
++    if (name)
++    {
++        size_t len = (wcslen(pin->pin.pin.name) + 1) * sizeof(WCHAR);
++        if ((*name = CoTaskMemAlloc(len)))
++            memcpy(*name, pin->pin.pin.name, len);
++    }
++    if (object)
++    {
++        *object = (IUnknown *)&pin->pin.pin.IPin_iface;
++        IUnknown_AddRef(*object);
++    }
++    if (unk)
++        *unk = NULL;
++
++    return S_OK;
++}
++
++static HRESULT WINAPI stream_select_Enable(IAMStreamSelect *iface, LONG index, DWORD flags)
++{
++    struct parser *filter = impl_from_IAMStreamSelect(iface);
++    if (index < 0 || (unsigned int)index >= filter->source_count)
++        return E_INVALIDARG;
++    return S_OK;
++}
++
++static const IAMStreamSelectVtbl stream_select_vtbl =
++{
++    stream_select_QueryInterface,
++    stream_select_AddRef,
++    stream_select_Release,
++    stream_select_Count,
++    stream_select_Info,
++    stream_select_Enable,
++};
++
++/* ======================== Parser Allocator ======================== */
++
++static HRESULT parser_alloc(enum parser_kind kind, struct parser **out)
++{
++    struct parser *object;
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++
++    object->kind = kind;
++    InitializeCriticalSectionEx(&object->streaming_cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO);
++    object->streaming_cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": parser.streaming_cs");
++    InitializeCriticalSectionEx(&object->demux_cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO);
++    object->demux_cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": parser.demux_cs");
++    InitializeConditionVariable(&object->flushing_cv);
++
++    *out = object;
++    return S_OK;
++}
++
++/* ======================== WAVE Parser ======================== */
++
++static HRESULT wave_parser_sink_query_accept(struct strmbase_pin *iface, const AM_MEDIA_TYPE *mt)
++{
++    if (!IsEqualGUID(&mt->majortype, &MEDIATYPE_Stream))
++        return S_FALSE;
++    if (IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_WAVE))
++        return S_OK;
++    if (IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_AU) || IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_AIFF))
++        FIXME("AU and AIFF files are not yet supported.\n");
++    return S_FALSE;
++}
++
++static const struct strmbase_sink_ops wave_parser_sink_ops =
++{
++    .base.pin_query_accept = wave_parser_sink_query_accept,
++    .sink_connect = parser_sink_connect,
++    .sink_disconnect = parser_sink_disconnect,
++};
++
+ HRESULT wave_parser_create(IUnknown *outer, IUnknown **out)
+ {
+-    static const GUID CLSID_wg_wave_parser = {0x3f839ec7,0x5ea6,0x49e1,{0x80,0xc2,0x1e,0xa3,0x00,0xf8,0xb0,0xe0}};
+-    return CoCreateInstance(&CLSID_wg_wave_parser, outer, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)out);
++    struct parser *object;
++    HRESULT hr;
++
++    if (FAILED(hr = parser_alloc(PARSER_WAVE, &object)))
++        return hr;
++
++    strmbase_filter_init(&object->filter, outer, &CLSID_WAVEParser, &parser_filter_ops);
++    strmbase_sink_init(&object->sink, &object->filter, L"input pin", &wave_parser_sink_ops, NULL);
++
++    TRACE("Created WAVE parser %p.\n", object);
++    *out = &object->filter.IUnknown_inner;
++    return S_OK;
+ }
++
++/* ======================== AVI Splitter ======================== */
++
++static HRESULT avi_splitter_sink_query_accept(struct strmbase_pin *iface, const AM_MEDIA_TYPE *mt)
++{
++    if (IsEqualGUID(&mt->majortype, &MEDIATYPE_Stream)
++            && IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_Avi))
++        return S_OK;
++    return S_FALSE;
++}
++
++static const struct strmbase_sink_ops avi_splitter_sink_ops =
++{
++    .base.pin_query_accept = avi_splitter_sink_query_accept,
++    .sink_connect = parser_sink_connect,
++    .sink_disconnect = parser_sink_disconnect,
++};
++
++HRESULT avi_splitter_create(IUnknown *outer, IUnknown **out)
++{
++    struct parser *object;
++    HRESULT hr;
++
++    if (FAILED(hr = parser_alloc(PARSER_AVI, &object)))
++        return hr;
++
++    strmbase_filter_init(&object->filter, outer, &CLSID_AviSplitter, &parser_filter_ops);
++    strmbase_sink_init(&object->sink, &object->filter, L"input pin", &avi_splitter_sink_ops, NULL);
++
++    TRACE("Created AVI splitter %p.\n", object);
++    *out = &object->filter.IUnknown_inner;
++    return S_OK;
++}
++
++/* ======================== MPEG-1 Splitter ======================== */
++
++static HRESULT mpeg_splitter_sink_query_accept(struct strmbase_pin *iface, const AM_MEDIA_TYPE *mt)
++{
++    if (!IsEqualGUID(&mt->majortype, &MEDIATYPE_Stream))
++        return S_FALSE;
++    if (IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_MPEG1Audio)
++            || IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_MPEG1System)
++            || IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_MPEG1Video)
++            || IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_MPEG1VideoCD))
++        return S_OK;
++    return S_FALSE;
++}
++
++static HRESULT mpeg_splitter_sink_get_media_type(struct strmbase_pin *pin,
++        unsigned int index, AM_MEDIA_TYPE *mt)
++{
++    static const GUID *const subtypes[] =
++    {
++        &MEDIASUBTYPE_MPEG1System,
++        &MEDIASUBTYPE_MPEG1VideoCD,
++        &MEDIASUBTYPE_MPEG1Video,
++        &MEDIASUBTYPE_MPEG1Audio,
++    };
++
++    if (index >= ARRAY_SIZE(subtypes))
++        return S_FALSE;
++
++    memset(mt, 0, sizeof(*mt));
++    mt->majortype = MEDIATYPE_Stream;
++    mt->subtype = *subtypes[index];
++    mt->bFixedSizeSamples = TRUE;
++    mt->bTemporalCompression = TRUE;
++    mt->lSampleSize = 1;
++    return S_OK;
++}
++
++static HRESULT mpeg_splitter_sink_connect(struct strmbase_sink *iface, IPin *peer, const AM_MEDIA_TYPE *pmt)
++{
++    struct parser *filter = impl_from_strmbase_sink(iface);
++    HRESULT hr = parser_sink_connect(iface, peer, pmt);
++
++    /* Seek the reader to the end. RE:D Cherish! depends on this. */
++    if (SUCCEEDED(hr)
++            && IsEqualGUID(&pmt->subtype, &MEDIASUBTYPE_MPEG1System)
++            && IsEqualGUID(&pmt->majortype, &MEDIATYPE_Stream))
++    {
++        LONGLONG file_size = 0, unused = 0;
++        IAsyncReader_Length(filter->reader, &file_size, &unused);
++        IAsyncReader_SyncRead(filter->reader, file_size, 0, NULL);
++    }
++
++    return hr;
++}
++
++static const struct strmbase_sink_ops mpeg_splitter_sink_ops =
++{
++    .base.pin_query_accept = mpeg_splitter_sink_query_accept,
++    .base.pin_get_media_type = mpeg_splitter_sink_get_media_type,
++    .sink_connect = mpeg_splitter_sink_connect,
++    .sink_disconnect = parser_sink_disconnect,
++};
++
++static HRESULT mpeg_splitter_query_interface(struct strmbase_filter *iface, REFIID iid, void **out)
++{
++    struct parser *filter = impl_from_strmbase_filter(iface);
++
++    if (IsEqualGUID(iid, &IID_IAMStreamSelect))
++    {
++        *out = &filter->IAMStreamSelect_iface;
++        IUnknown_AddRef((IUnknown *)*out);
++        return S_OK;
++    }
++
++    return E_NOINTERFACE;
++}
++
++static const struct strmbase_filter_ops mpeg_splitter_filter_ops =
++{
++    .filter_query_interface = mpeg_splitter_query_interface,
++    .filter_get_pin = parser_get_pin,
++    .filter_destroy = parser_destroy,
++    .filter_init_stream = parser_init_stream,
++    .filter_cleanup_stream = parser_cleanup_stream,
++};
++
++HRESULT mpeg1_splitter_create(IUnknown *outer, IUnknown **out)
++{
++    struct parser *object;
++    HRESULT hr;
++
++    if (FAILED(hr = parser_alloc(PARSER_MPEG1, &object)))
++        return hr;
++
++    strmbase_filter_init(&object->filter, outer, &CLSID_MPEG1Splitter, &mpeg_splitter_filter_ops);
++    strmbase_sink_init(&object->sink, &object->filter, L"Input", &mpeg_splitter_sink_ops, NULL);
++    object->IAMStreamSelect_iface.lpVtbl = &stream_select_vtbl;
++    object->enum_sink_first = true;
++
++    TRACE("Created MPEG-1 splitter %p.\n", object);
++    *out = &object->filter.IUnknown_inner;
++    return S_OK;
++}
