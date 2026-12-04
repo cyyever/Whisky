@@ -52,6 +52,7 @@ echo "=== Configuring FFmpeg (x86_64, minimal) ==="
     `# >= 7.16.100 with no wrap fallback, so a build without it stops at` \
     `# configure. See build-gstreamer-x86.sh.` \
     --enable-avfilter \
+    --disable-filters \
     --disable-encoders \
     --disable-muxers \
     --disable-hwaccels \

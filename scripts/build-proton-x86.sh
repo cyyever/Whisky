@@ -18,6 +18,25 @@ echo "=== Building Proton (proton-wine) x86_64 from $WINE_SRC ==="
 # Commit the extracted source before applying patches. Reset mode discards local source edits and keeps build/.
 apply_patches "$WINE_SRC" "$PROJECT_DIR/patches/proton-wine" Wine reset
 
+# Keep only Wine locale resources matching Steam's supported languages (27 of 49 .po files).
+# Steam and games bundle their own UI localizations; Wine's .po files only populate Wine's
+# built-in Win32 dialog resources duplicated into both x86_64-windows and i386-windows DLLs.
+STEAM_WINE_PO=(
+    bg.po cs.po da.po de.po el.po en.po en_US.po es.po fi.po fr.po
+    hu.po it.po ja.po ko.po nb_NO.po nl.po pl.po pt_BR.po pt_PT.po
+    ro.po ru.po sv.po th.po tr.po uk.po zh_CN.po zh_TW.po
+)
+{
+    echo 'SOURCES = \'
+    for ((i = 0; i < ${#STEAM_WINE_PO[@]}; i++)); do
+        if [ "$i" -lt $((${#STEAM_WINE_PO[@]} - 1)) ]; then
+            printf '\t%s \\\n' "${STEAM_WINE_PO[$i]}"
+        else
+            printf '\t%s\n' "${STEAM_WINE_PO[$i]}"
+        fi
+    done
+} > "$WINE_SRC/po/Makefile.in"
+
 for t in autoreconf python3 perl; do
     command -v "$t" >/dev/null 2>&1 || {
         echo "ERROR: $t not found (brew install autoconf; python3/perl ship with macOS/brew)" >&2
@@ -49,7 +68,11 @@ echo "=== Configuring Wine (x86_64) ==="
 # Drop Wine's generic USB passthrough and camera-capture backends. Xbox and
 # other SDL controllers stay enabled through winebus.sys; they do not use
 # libusb/wineusb.sys.
-wine_configure "$BUILD_DIR" --disable-tests --without-usb --without-v4l2 --without-gphoto
+PROTON_EXTRA_FLAGS=(--disable-tests --without-usb --without-v4l2 --without-gphoto)
+if [ "$WINE_BUILD" = "release" ]; then
+    PROTON_EXTRA_FLAGS+=(--disable-winedbg)
+fi
+wine_configure "$BUILD_DIR" "${PROTON_EXTRA_FLAGS[@]}"
 
 NCPU=$(whisky_ncpu)
 echo "=== Building Wine (x86_64) with $NCPU cores ==="

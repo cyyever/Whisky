@@ -477,6 +477,22 @@ wine_configure() {
             --disable-winver \
             --disable-write \
             --disable-wusa \
+            --disable-light.msstyles \
+            --disable-wordpad \
+            --disable-notepad \
+            --disable-winhlp32 \
+            --disable-hh \
+            --disable-iexplore \
+            --disable-taskmgr \
+            --disable-twain_32 \
+            --disable-twaindsm \
+            --disable-wiaservc \
+            --disable-printui \
+            --disable-spoolsv \
+            --disable-odbc32 \
+            --disable-odbcbcp \
+            --disable-odbccp32 \
+            --disable-odbccu32 \
             --without-x \
             --without-wayland \
             --without-opencl \
