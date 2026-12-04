@@ -86,8 +86,15 @@ public final class Program: ObservableObject, Equatable, Hashable, Identifiable,
         if settings.locale != .auto {
             environment["LC_ALL"] = settings.locale.rawValue
         }
-        if settings.frameRateLimit != .auto, environment["DXVK_FRAME_RATE"] == nil {
-            environment["DXVK_FRAME_RATE"] = String(settings.frameRateLimit.rawValue)
+        if settings.frameRateLimit != .auto {
+            let fps = settings.frameRateLimit.rawValue
+            if environment["DXVK_CONFIG"] == nil {
+                environment["DXVK_CONFIG"] = "d3d9.maxFrameRate = \(fps)"
+            }
+            if environment["MULLION_CONFIG"] == nil {
+                environment["MULLION_CONFIG"] =
+                    "d3d11.preferredMaxFrameRate = \(fps); d3d12.preferredMaxFrameRate = \(fps)"
+            }
         }
         return environment
     }

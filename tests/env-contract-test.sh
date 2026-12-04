@@ -41,9 +41,7 @@ vars=$(grep -oE '"(WINE|PROTON|ROSETTA|SDL|DXVK|VKD3D|GST|MVK|MTL)[A-Z0-9_]*"[[:
 # than an associative array: macOS ships bash 3.2, which has none.)
 external_reason() {
     case "$1" in
-        SDL_JOYSTICK_MFI)            echo "SDL2, bundled by games — not Wine" ;;
         DYLD_FALLBACK_LIBRARY_PATH)  echo "dyld itself" ;;
-        GST_DEBUG)                   echo "GStreamer" ;;
         ROSETTA_ADVERTISE_AVX)       echo "Rosetta 2, read before the Wine executable starts" ;;
         *)                           echo "" ;;
     esac

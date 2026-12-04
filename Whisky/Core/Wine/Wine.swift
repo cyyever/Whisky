@@ -285,13 +285,6 @@ public class Wine {
             // versions translate AVX/AVX2; advertise it so games can detect
             // those instructions without a per-bottle preference.
             "ROSETTA_ADVERTISE_AVX": "1",
-            // No GST_PLUGIN_PATH / GST_PLUGIN_SCANNER: GStreamer locates both
-            // relative to libgstreamer-1.0.dylib's own load address (dladdr, see
-            // priv_gst_get_relocated_libgstreamer), which lands in Wine/lib once
-            // build-proton-x86.sh has fixed the install names and rpaths. Setting
-            // them made no measurable difference, and a constant here has to be
-            // mirrored by hand in every harness that stands in for a GUI launch.
-            "GST_DEBUG": "1",
         ]
         if let dxvkConfigWinPath = ensureManagedDXVKConfig() {
             result["DXVK_CONFIG_FILE"] = dxvkConfigWinPath
@@ -307,33 +300,17 @@ public class Wine {
     private static func ensureManagedDXVKConfig() -> String? {
         let configURL = WhiskyWineInstaller.libraryFolder.appending(path: "dxvk.conf")
         let content = """
-            # Managed by Flagon — per-game 60 fps cap for 60Hz-locked titles on high-refresh displays.
+            # Managed by Flagon — per-game 60 fps cap for 60Hz-locked D3D9 classics on high-refresh displays.
             # Modern games are unaffected and run at native display refresh rate.
 
             [SSFIV.exe]
             d3d9.maxFrameRate = 60
-
-            [StreetFighterV.exe]
-            dxgi.maxFrameRate = 60
-
-            [TekkenGame-Win64-Shipping.exe]
-            dxgi.maxFrameRate = 60
 
             [DARKSOULS.exe]
             d3d9.maxFrameRate = 60
 
             [DarkSoulsII.exe]
             d3d9.maxFrameRate = 60
-            dxgi.maxFrameRate = 60
-
-            [DarkSoulsIII.exe]
-            dxgi.maxFrameRate = 60
-
-            [sekiro.exe]
-            dxgi.maxFrameRate = 60
-
-            [eldenring.exe]
-            dxgi.maxFrameRate = 60
 
             [Bayonetta.exe]
             d3d9.maxFrameRate = 60
@@ -355,22 +332,14 @@ public class Wine {
         }
     }
 
-    /// Construct an environment merging the bottle values with the given values
+    /// Minimal environment for native arm64 `wineserver` (no Rosetta, x86_64 dylibs, or proxy injection).
     private static func constructWineServerEnvironment(
         for bottle: Bottle, environment: [String: String] = [:]
     ) -> [String: String] {
-        let wineLibPath = WhiskyWineInstaller.libraryFolder
-            .appending(path: "Wine").appending(path: "lib").path
         var result: [String: String] = [
             "WINEPREFIX": bottle.url.path,
             "WINEDEBUG": "-all",
-            "DYLD_FALLBACK_LIBRARY_PATH": wineLibPath,
-            "ROSETTA_ADVERTISE_AVX": "1",
-            "GST_DEBUG": "1",
         ]
-        // Inherit the same bottle settings as clients so wineserver and any
-        // processes it spawns stay consistent.
-        bottle.settings.environmentVariables(wineEnv: &result)
         result.merge(environment, uniquingKeysWith: { $1 })
         return result
     }
