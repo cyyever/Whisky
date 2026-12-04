@@ -27,7 +27,7 @@ enum ViewWidth {
     static let large: Double = 600
 }
 
-/// Warm Craft design tokens inspired by Flagon's antiqued gilded-bronze zun icon.
+/// Refined native macOS palette accented with Flagon's antique gilded-bronze tone.
 enum FlagonTheme {
     /// Primary antique gilded-bronze accent.
     static let goldAccent = Color(red: 0.79, green: 0.63, blue: 0.34)
@@ -49,34 +49,22 @@ enum FlagonTheme {
 
     static func gold(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.82, green: 0.66, blue: 0.36)
-            : Color(red: 0.62, green: 0.46, blue: 0.19)
-    }
-
-    static func canvasBase(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.09, green: 0.082, blue: 0.072)
-            : Color(red: 0.957, green: 0.937, blue: 0.898)
-    }
-
-    static func canvasGlow(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.22, green: 0.175, blue: 0.115).opacity(0.42)
-            : Color(red: 0.995, green: 0.984, blue: 0.955).opacity(0.85)
+            ? Color(red: 0.83, green: 0.67, blue: 0.37)
+            : Color(red: 0.60, green: 0.45, blue: 0.20)
     }
 
     static func cardFill(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.142, green: 0.128, blue: 0.112).opacity(0.86)
-            : Color(red: 0.992, green: 0.980, blue: 0.955).opacity(0.92)
+            ? Color.white.opacity(0.06)
+            : Color.white.opacity(0.78)
     }
 
     static func cardBorder(for scheme: ColorScheme) -> LinearGradient {
         if scheme == .dark {
             return LinearGradient(
                 colors: [
-                    Color(red: 0.92, green: 0.84, blue: 0.68).opacity(0.18),
-                    Color(red: 0.92, green: 0.84, blue: 0.68).opacity(0.05),
+                    Color.white.opacity(0.14),
+                    Color.white.opacity(0.05),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -84,8 +72,8 @@ enum FlagonTheme {
         } else {
             return LinearGradient(
                 colors: [
-                    Color(red: 0.68, green: 0.60, blue: 0.48).opacity(0.28),
-                    Color(red: 0.68, green: 0.60, blue: 0.48).opacity(0.16),
+                    Color.black.opacity(0.08),
+                    Color.black.opacity(0.05),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -95,70 +83,41 @@ enum FlagonTheme {
 
     static func trayFill(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.115, green: 0.104, blue: 0.090).opacity(0.68)
-            : Color(red: 0.920, green: 0.890, blue: 0.835).opacity(0.55)
+            ? Color.white.opacity(0.03)
+            : Color.black.opacity(0.03)
     }
 
     static func trayBorder(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.85, green: 0.74, blue: 0.54).opacity(0.14)
-            : Color(red: 0.62, green: 0.53, blue: 0.39).opacity(0.24)
+            ? Color.white.opacity(0.09)
+            : Color.black.opacity(0.08)
     }
 
     static func statusFill(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.16, green: 0.14, blue: 0.115).opacity(0.9)
-            : Color(red: 0.985, green: 0.970, blue: 0.935).opacity(0.95)
+            ? Color.white.opacity(0.07)
+            : Color.white.opacity(0.85)
     }
 }
 
-/// Tactile warm-ink / antique-parchment window surface with a whisper-fine procedural grain.
+/// Clean native macOS translucent window background with an ultra-subtle top accent sheen.
 struct FlagonCanvasBackground: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
-            FlagonTheme.canvasBase(for: colorScheme)
+            Rectangle()
+                .fill(.regularMaterial)
 
             RadialGradient(
-                colors: [FlagonTheme.canvasGlow(for: colorScheme), .clear],
+                colors: [
+                    FlagonTheme.gold(for: colorScheme).opacity(colorScheme == .dark ? 0.05 : 0.04),
+                    .clear,
+                ],
                 center: .init(x: 0.5, y: 0.0),
-                startRadius: 20,
-                endRadius: 560
+                startRadius: 10,
+                endRadius: 420
             )
-
-            Canvas { context, size in
-                var seed: UInt64 = 0x5EED_CAFE_1234_5678
-                let step: CGFloat = 14
-                let cols = Int(ceil(size.width / step))
-                let rows = Int(ceil(size.height / step))
-                let grainColor =
-                    colorScheme == .dark
-                    ? Color(red: 0.95, green: 0.88, blue: 0.72)
-                    : Color(red: 0.36, green: 0.28, blue: 0.18)
-
-                for row in 0..<rows {
-                    for col in 0..<cols {
-                        seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-                        let v = Double((seed >> 33) & 0xFF) / 255.0
-                        guard v > 0.72 else { continue }
-                        let dx = CGFloat((seed >> 17) & 0xF) * 0.8
-                        let dy = CGFloat((seed >> 21) & 0xF) * 0.8
-                        let rect = CGRect(
-                            x: CGFloat(col) * step + dx,
-                            y: CGFloat(row) * step + dy,
-                            width: 1.0,
-                            height: 1.0
-                        )
-                        context.fill(
-                            Path(rect),
-                            with: .color(grainColor.opacity((v - 0.72) * 0.095))
-                        )
-                    }
-                }
-            }
-            .drawingGroup()
-            .allowsHitTesting(false)
         }
         .ignoresSafeArea()
     }
