@@ -18,6 +18,7 @@
 
 import AppKit
 import Foundation
+import Synchronization
 import os.log
 
 public class Wine {
@@ -135,13 +136,78 @@ public class Wine {
         )
     }
 
-    /// Execute a `wine start /unix {url}` command returning the output result.
+    private static let prewarmedBottlePaths = Mutex<Set<String>>([])
+
+    /// Silently pre-warm `wineserver` (60s idle persistence) and `wineboot --init`
+    /// for up to two active bottles when Flagon opens, hiding Wine's ~4.6s cold
+    /// prefix startup behind the time the user spends picking an app.
+    /// `wineboot --init` automatically skips prefix updates when `.update-timestamp`
+    /// is current, and runs them in the background only after a Proton upgrade.
+    public static func prewarmBottles(_ bottles: [Bottle]) {
+        guard WhiskyWineInstaller.isWhiskyWineInstalled() else { return }
+        let targets = bottles
+            .filter { $0.isAvailable && !$0.pinnedPrograms.isEmpty }
+            .prefix(2)
+
+        for bottle in targets {
+            let key = bottle.url.standardizedFileURL.path
+            let inserted = prewarmedBottlePaths.withLock { $0.insert(key).inserted }
+            guard inserted else { continue }
+
+            let ws = Process()
+            ws.executableURL = wineserverBinary(for: bottle)
+            ws.arguments = ["-p60"]
+            ws.environment = ProcessInfo.processInfo.environment
+                .filter { !$0.key.hasPrefix("DYLD_") }
+                .merging(constructWineServerEnvironment(for: bottle), uniquingKeysWith: { $1 })
+            ws.standardOutput = FileHandle.nullDevice
+            ws.standardError = FileHandle.nullDevice
+            ws.qualityOfService = .utility
+            do {
+                try ws.run()
+                ws.waitUntilExit()
+            } catch {
+                Logger.wineKit.warning("Prewarm wineserver failed for \(bottle.settings.name): \(error)")
+                continue
+            }
+
+            let boot = Process()
+            boot.executableURL = wineBinary(for: bottle)
+            boot.arguments = ["wineboot", "--init"]
+            boot.currentDirectoryURL = wineBinary(for: bottle).deletingLastPathComponent()
+            boot.environment = ProcessInfo.processInfo.environment
+                .filter { !$0.key.hasPrefix("DYLD_") }
+                .merging(constructWineEnvironment(for: bottle), uniquingKeysWith: { $1 })
+            boot.standardOutput = FileHandle.nullDevice
+            boot.standardError = FileHandle.nullDevice
+            boot.qualityOfService = .utility
+            do {
+                try boot.run()
+                Logger.wineKit.info("Prewarming bottle '\(bottle.settings.name)' in background")
+            } catch {
+                Logger.wineKit.warning("Prewarm wineboot failed for \(bottle.settings.name): \(error)")
+            }
+        }
+    }
+
+    /// Convert a file URL inside `<bottle>/drive_c/` to a native Windows `C:\...` path
+    /// so `.exe` launches can invoke Wine directly without a `start /unix` hop.
+    private static func windowsPath(for url: URL, in bottle: Bottle) -> String {
+        let driveC = bottle.url.appending(path: "drive_c").standardizedFileURL.path
+        let target = url.standardizedFileURL.path
+        let prefix = driveC.hasSuffix("/") ? driveC : driveC + "/"
+        if target.hasPrefix(prefix) {
+            let relative = target.dropFirst(prefix.count).replacingOccurrences(of: "/", with: "\\")
+            return "C:\\" + relative
+        }
+        return url.path(percentEncoded: false)
+    }
+
+    /// Execute a Windows program in `bottle`.
     ///
-    /// `start` is non-blocking by default: it launches the program and returns
-    /// immediately, so this call resolves while the program is still running
-    /// (correct for games). Pass `waitForExit: true` to insert `/wait` so the
-    /// call resolves only once the launched program exits — needed for
-    /// installers, where callers act on the *result* of the install.
+    /// Fire-and-forget `.exe` launches invoke Wine directly (skipping the extra
+    /// `start.exe` process hop); installers (`waitForExit: true`) and non-`.exe`
+    /// files use `start /unix` (with `/wait` when waiting for exit).
     public static func runProgram(
         at url: URL, args: [String] = [], bottle: Bottle,
         environment: [String: String] = [:], waitForExit: Bool = false, gameMode: Bool = false
@@ -155,40 +221,32 @@ public class Wine {
             }
         }
         try await enableRetinaMode(bottle: bottle)
-        let allArgs =
-            (waitForExit ? ["start", "/wait", "/unix"] : ["start", "/unix"])
-            + [url.path(percentEncoded: false)] + args
 
         // Installer path: stream + log the output. `start /wait` keeps the `wine`
         // process alive until the installer exits, so the stream completes cleanly
         // (no surviving child holds the pipe open).
         if waitForExit {
+            let allArgs = ["start", "/wait", "/unix", url.path(percentEncoded: false)] + args
             for await _ in try Self.runWineProcess(
                 name: url.lastPathComponent, args: allArgs, bottle: bottle, environment: environment
             ) {}
             return
         }
 
-        // Fire-and-forget launch (a game, Steam): `start` (no `/wait`) returns as soon
-        // as it has launched the program, but the launched program inherits our
-        // stdout/stderr — so *streaming* would keep the pipe's write end open (and, for
-        // a busy program, flood us with output at 100% CPU) until that program exits,
-        // never returning. A log **file** has neither problem: nobody reads it, so there
-        // is no backpressure and no reader to keep alive, and the launched program
-        // inheriting the fd is the point — that is how we get Steam's own stderr after
-        // `wine start` is long gone. Return once the launcher itself exits.
-        //
-        // This used to be /dev/null, which made WINEDEBUG useless on the GUI launch
-        // path — the only launch path whose results count for Steam (a bare CLI launch
-        // is not equivalent; Steam logs `no bootstrapper found`). Debugging anything
-        // that only reproduces under the GUI launch needs somewhere for the trace to
-        // land. Default WINEDEBUG is `-all`, so the file stays near-empty unless a
-        // bottle or per-program setting asks for channels.
+        // Fire-and-forget launch (a game, Steam): write output to a log file so
+        // there is no pipe backpressure and launched programs inherit the fd.
+        // Direct `.exe` launches skip `start.exe` to save a full Wine process spawn.
+        let directExe = url.pathExtension.lowercased() == "exe"
+        let launchArgs = directExe
+            ? [windowsPath(for: url, in: bottle)] + args
+            : ["start", "/unix", url.path(percentEncoded: false)] + args
         let launcher = gameMode ? gameWineBinary(for: bottle) : wineBinary(for: bottle)
         let process = Process()
         process.executableURL = launcher
-        process.arguments = allArgs
-        process.currentDirectoryURL = launcher.deletingLastPathComponent()
+        process.arguments = launchArgs
+        process.currentDirectoryURL = directExe
+            ? url.deletingLastPathComponent()
+            : launcher.deletingLastPathComponent()
         // As in `runProcess`, merge Whisky's environment with inherited values.
         let wineEnv = constructWineEnvironment(for: bottle, environment: environment)
         process.environment = ProcessInfo.processInfo.environment
@@ -206,16 +264,13 @@ public class Wine {
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
         }
-        Logger.wineKit.info("Launching: \(allArgs.joined(separator: " "))")
+        Logger.wineKit.info("Launching: \(launchArgs.joined(separator: " "))")
         try process.run()
 
-        // Bounded wait for the launcher to exit. `wine start` normally exits in well
-        // under a second once it has handed the program to wineserver — but assume any
-        // wine bug could hang it, and never let that hang the caller (the CLI process,
-        // or the GUI's launch task). Poll so we return promptly on the normal exit; if
-        // it is still running past the deadline, abandon it: terminate the stuck
-        // launcher (the program itself is owned by wineserver, not this process) and
-        // return anyway.
+        // Direct `.exe` launch: `process` is the app itself, so return immediately.
+        if directExe { return }
+
+        // Bounded wait for `wine start` to hand off and exit.
         for _ in 0..<300 {  // ~30s at 100ms
             if !process.isRunning { break }
             try? await Task.sleep(for: .milliseconds(100))

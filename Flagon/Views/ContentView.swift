@@ -131,6 +131,11 @@ struct ContentView: View {
             bottleVM.loadBottles()
             if !WhiskyWineInstaller.isWhiskyWineInstalled() {
                 showSetup = true
+            } else {
+                let bottles = bottleVM.bottles
+                Task.detached(priority: .utility) {
+                    Wine.prewarmBottles(bottles)
+                }
             }
             patchSkew = WhiskyWineInstaller.installedPatchSeriesSkew()
         }
