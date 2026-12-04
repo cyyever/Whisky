@@ -302,6 +302,10 @@ cat > "$GAME_APP/Contents/Info.plist" <<'GAMEPLISTEOF'
 	<string>public.app-category.games</string>
 	<key>LSSupportsGameMode</key>
 	<true/>
+	<key>LSUIElement</key>
+	<string>1</string>
+	<key>NSPrincipalClass</key>
+	<string>WineApplication</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>
