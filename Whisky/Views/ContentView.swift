@@ -75,7 +75,7 @@ struct ContentView: View {
                     Text(verbatim: "莫使金樽空对月")
                         .font(FlagonTheme.sealFont(size: 17))
                         .tracking(5)
-                        .foregroundStyle(gold.opacity(colorScheme == .dark ? 0.38 : 0.48))
+                        .foregroundStyle(gold.opacity(colorScheme == .dark ? 0.42 : 0.65))
                         .padding(.bottom, 12)
                         .padding(.top, 4)
                         .allowsHitTesting(false)

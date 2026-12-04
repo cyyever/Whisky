@@ -50,13 +50,13 @@ enum FlagonTheme {
     static func gold(for scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color(red: 0.83, green: 0.67, blue: 0.37)
-            : Color(red: 0.60, green: 0.45, blue: 0.20)
+            : Color(red: 0.49, green: 0.36, blue: 0.15)
     }
 
     static func cardFill(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color.white.opacity(0.06)
-            : Color.white.opacity(0.78)
+            ? Color.white.opacity(0.07)
+            : Color.white.opacity(0.96)
     }
 
     static func cardBorder(for scheme: ColorScheme) -> LinearGradient {
@@ -72,8 +72,8 @@ enum FlagonTheme {
         } else {
             return LinearGradient(
                 colors: [
-                    Color.black.opacity(0.08),
-                    Color.black.opacity(0.05),
+                    Color.black.opacity(0.12),
+                    Color.black.opacity(0.09),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -84,34 +84,39 @@ enum FlagonTheme {
     static func trayFill(for scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color.white.opacity(0.03)
-            : Color.black.opacity(0.03)
+            : Color.black.opacity(0.045)
     }
 
     static func trayBorder(for scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color.white.opacity(0.09)
-            : Color.black.opacity(0.08)
+            : Color.black.opacity(0.12)
     }
 
     static func statusFill(for scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color.white.opacity(0.07)
-            : Color.white.opacity(0.85)
+            : Color.white.opacity(0.95)
     }
 }
 
-/// Clean native macOS translucent window background with an ultra-subtle top accent sheen.
+/// Clean native macOS translucent window background with clear light-mode canvas separation.
 struct FlagonCanvasBackground: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
-            Rectangle()
-                .fill(.regularMaterial)
+            if colorScheme == .dark {
+                Rectangle()
+                    .fill(.regularMaterial)
+            } else {
+                Color(nsColor: .windowBackgroundColor)
+                    .overlay(Color.black.opacity(0.03))
+            }
 
             RadialGradient(
                 colors: [
-                    FlagonTheme.gold(for: colorScheme).opacity(colorScheme == .dark ? 0.05 : 0.04),
+                    FlagonTheme.gold(for: colorScheme).opacity(colorScheme == .dark ? 0.05 : 0.06),
                     .clear,
                 ],
                 center: .init(x: 0.5, y: 0.0),
