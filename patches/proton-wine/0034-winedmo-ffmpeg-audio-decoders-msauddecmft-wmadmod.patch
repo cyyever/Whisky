@@ -1,0 +1,3202 @@
+Subject: [PATCH] winedmo/msauddecmft/wmadmod: direct FFmpeg audio decoder MFTs/DMOs
+
+Expose winedmo_audio_decoder_* Unix-side FFmpeg libavcodec + libswresample
+APIs in dlls/winedmo (supporting AAC/RAW_AAC/ADTS, Vorbis, Opus, WMAv1/v2/Pro/
+Lossless, and XMA2), and migrate msauddecmft (CLSID_MSAACDecMFT and
+CLSID_WineAudioDecoder) and wmadmod (CLSID_WMADecMediaObject) directly onto
+winedmo without loading winegstreamer.
+
+---
+diff --git a/dlls/msauddecmft/Makefile.in b/dlls/msauddecmft/Makefile.in
+index e8590cbe..37041972 100644
+--- a/dlls/msauddecmft/Makefile.in
++++ b/dlls/msauddecmft/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = msauddecmft.dll
+-IMPORTS   = combase mfplat mfuuid dmoguids strmiids wmcodecdspuuid uuid
++IMPORTS   = combase mfplat mfuuid dmoguids strmiids wmcodecdspuuid uuid winedmo
+ 
+ SOURCES = \
+ 	msauddecmft.c \
+diff --git a/dlls/msauddecmft/msauddecmft.c b/dlls/msauddecmft/msauddecmft.c
+index 67238956..63f2d47e 100644
+--- a/dlls/msauddecmft/msauddecmft.c
++++ b/dlls/msauddecmft/msauddecmft.c
+@@ -1,5 +1,5 @@
+ /*
+- * Copyright 2024 Rémi Bernon for CodeWeavers
++ * Copyright 2022-2024 Rémi Bernon for CodeWeavers
+  *
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Lesser General Public
+@@ -18,36 +18,872 @@
+ 
+ #include <stddef.h>
+ #include <stdarg.h>
++#include <stdlib.h>
+ 
+ #define COBJMACROS
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winbase.h"
+ 
++#include "ks.h"
++#include "ksmedia.h"
+ #include "mfapi.h"
++#include "mferror.h"
+ #include "mfidl.h"
++#include "mfobjects.h"
++#include "mftransform.h"
+ #include "rpcproxy.h"
++#include "wmcodecdsp.h"
+ 
+ #include "wine/debug.h"
++#include "wine/winedmo.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dmo);
++WINE_DECLARE_DEBUG_CHANNEL(winediag);
+ 
+ #include "initguid.h"
+ 
+-DEFINE_MEDIATYPE_GUID(MFAudioFormat_RAW_AAC,WAVE_FORMAT_RAW_AAC1);
++DEFINE_MEDIATYPE_GUID(MFAudioFormat_RAW_AAC, WAVE_FORMAT_RAW_AAC1);
+ static const GUID CLSID_WineAudioDecoder = {0x480b1517,0xc8e9,0x4eaf,{0xb0,0x06,0xe6,0x30,0x07,0x18,0xd8,0x5d}};
+ 
++#define NEXT_WAVEFORMATEXTENSIBLE(format) (WAVEFORMATEXTENSIBLE *)((BYTE *)(&(format)->Format + 1) + (format)->Format.cbSize)
++
++static const WAVEFORMATEXTENSIBLE audio_decoder_output_types[] =
++{
++    {.Format = {.wFormatTag = WAVE_FORMAT_IEEE_FLOAT, .wBitsPerSample = 32, .nSamplesPerSec = 48000, .nChannels = 2,
++                .cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)}},
++    {.Format = {.wFormatTag = WAVE_FORMAT_PCM, .wBitsPerSample = 16, .nSamplesPerSec = 48000, .nChannels = 2,
++                .cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)}},
++};
++
++static const UINT32 default_channel_mask[] =
++{
++    0,
++    SPEAKER_FRONT_CENTER,
++    KSAUDIO_SPEAKER_STEREO,
++    SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_BACK_CENTER,
++    KSAUDIO_SPEAKER_QUAD,
++    KSAUDIO_SPEAKER_QUAD | SPEAKER_FRONT_CENTER,
++    KSAUDIO_SPEAKER_5POINT1,
++    KSAUDIO_SPEAKER_5POINT1 | SPEAKER_BACK_CENTER,
++    KSAUDIO_SPEAKER_7POINT1_SURROUND,
++};
++
++struct audio_decoder
++{
++    IMFTransform IMFTransform_iface;
++    LONG refcount;
++
++    UINT input_type_count;
++    const WAVEFORMATEXTENSIBLE *input_types;
++
++    IMFMediaType *input_type;
++    IMFMediaType *output_type;
++
++    struct winedmo_decoder decoder;
++};
++
++static struct audio_decoder *impl_from_IMFTransform(IMFTransform *iface)
++{
++    return CONTAINING_RECORD(iface, struct audio_decoder, IMFTransform_iface);
++}
++
++static BOOL matches_format(const WAVEFORMATEXTENSIBLE *a, const WAVEFORMATEXTENSIBLE *b)
++{
++    if (a->Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE && b->Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE)
++        return IsEqualGUID(&a->SubFormat, &b->SubFormat);
++    if (a->Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE)
++        return a->SubFormat.Data1 == b->Format.wFormatTag;
++    if (b->Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE)
++        return b->SubFormat.Data1 == a->Format.wFormatTag;
++    return a->Format.wFormatTag == b->Format.wFormatTag;
++}
++
++static HRESULT try_create_winedmo_decoder(struct audio_decoder *impl)
++{
++    struct winedmo_audio_decoder_config cfg = {0};
++    BYTE *user_data = NULL;
++    UINT32 user_data_size = 0;
++    const BYTE *extradata = NULL;
++    UINT32 extradata_size = 0;
++    GUID out_subtype;
++    NTSTATUS status;
++    HRESULT hr;
++
++    winedmo_audio_decoder_destroy(&impl->decoder);
++
++    if (FAILED(hr = IMFMediaType_GetGUID(impl->input_type, &MF_MT_SUBTYPE, &cfg.subtype)))
++        return hr;
++
++    IMFMediaType_GetUINT32(impl->input_type, &MF_MT_AUDIO_NUM_CHANNELS, &cfg.channels);
++    IMFMediaType_GetUINT32(impl->input_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &cfg.sample_rate);
++    IMFMediaType_GetUINT32(impl->input_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &cfg.bits_per_sample);
++    IMFMediaType_GetUINT32(impl->input_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &cfg.block_align);
++    IMFMediaType_GetUINT32(impl->input_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &cfg.avg_bytes_per_sec);
++    IMFMediaType_GetUINT32(impl->input_type, &MF_MT_AUDIO_CHANNEL_MASK, &cfg.channel_mask);
++
++    if (SUCCEEDED(IMFMediaType_GetBlobSize(impl->input_type, &MF_MT_USER_DATA, &user_data_size)) && user_data_size)
++    {
++        if (!(user_data = malloc(user_data_size)))
++            return E_OUTOFMEMORY;
++        if (FAILED(hr = IMFMediaType_GetBlob(impl->input_type, &MF_MT_USER_DATA, user_data, user_data_size, &user_data_size)))
++        {
++            free(user_data);
++            return hr;
++        }
++    }
++
++    if (FAILED(IMFMediaType_GetUINT32(impl->input_type, &MF_MT_AAC_PAYLOAD_TYPE, &cfg.payload_type)))
++    {
++        if (IsEqualGUID(&cfg.subtype, &MFAudioFormat_AAC) && user_data && user_data_size >= 2)
++            cfg.payload_type = *(const UINT16 *)user_data;
++        else
++            cfg.payload_type = 0;
++    }
++
++    if (IsEqualGUID(&cfg.subtype, &MFAudioFormat_AAC))
++    {
++        /* HEAACWAVEINFO prefixes MF_MT_USER_DATA with 12 bytes before AudioSpecificConfig. */
++        if (user_data && user_data_size > 12)
++        {
++            extradata = user_data + 12;
++            extradata_size = user_data_size - 12;
++        }
++    }
++    else if (user_data && user_data_size)
++    {
++        /* MFAudioFormat_RAW_AAC, MFAudioFormat_ADTS, Vorbis, Opus use 0-byte offset. */
++        extradata = user_data;
++        extradata_size = user_data_size;
++    }
++
++    if (FAILED(hr = IMFMediaType_GetGUID(impl->output_type, &MF_MT_SUBTYPE, &out_subtype)))
++    {
++        free(user_data);
++        return hr;
++    }
++
++    if (IsEqualGUID(&out_subtype, &MFAudioFormat_Float))
++        cfg.output.format_tag = WAVE_FORMAT_IEEE_FLOAT;
++    else if (IsEqualGUID(&out_subtype, &MFAudioFormat_PCM))
++        cfg.output.format_tag = WAVE_FORMAT_PCM;
++    else
++    {
++        free(user_data);
++        return MF_E_INVALIDMEDIATYPE;
++    }
++
++    IMFMediaType_GetUINT32(impl->output_type, &MF_MT_AUDIO_NUM_CHANNELS, &cfg.output.channels);
++    IMFMediaType_GetUINT32(impl->output_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &cfg.output.sample_rate);
++    IMFMediaType_GetUINT32(impl->output_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &cfg.output.bits_per_sample);
++    IMFMediaType_GetUINT32(impl->output_type, &MF_MT_AUDIO_CHANNEL_MASK, &cfg.output.channel_mask);
++
++    if (!cfg.output.bits_per_sample)
++        cfg.output.bits_per_sample = (cfg.output.format_tag == WAVE_FORMAT_IEEE_FLOAT) ? 32 : 16;
++
++    status = winedmo_audio_decoder_create(&cfg, extradata, extradata_size, &impl->decoder);
++    free(user_data);
++
++    if (status)
++    {
++        WARN("winedmo_audio_decoder_create failed, status %#lx.\n", status);
++        return MF_E_INVALIDMEDIATYPE;
++    }
++
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_QueryInterface(IMFTransform *iface, REFIID iid, void **out)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++
++    TRACE("iface %p, iid %s, out %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IMFTransform))
++        *out = &decoder->IMFTransform_iface;
++    else
++    {
++        *out = NULL;
++        WARN("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(iid));
++        return E_NOINTERFACE;
++    }
++
++    IUnknown_AddRef((IUnknown *)*out);
++    return S_OK;
++}
++
++static ULONG WINAPI transform_AddRef(IMFTransform *iface)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++    ULONG refcount = InterlockedIncrement(&decoder->refcount);
++    TRACE("iface %p increasing refcount to %lu.\n", decoder, refcount);
++    return refcount;
++}
++
++static ULONG WINAPI transform_Release(IMFTransform *iface)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++    ULONG refcount = InterlockedDecrement(&decoder->refcount);
++
++    TRACE("iface %p decreasing refcount to %lu.\n", decoder, refcount);
++
++    if (!refcount)
++    {
++        winedmo_audio_decoder_destroy(&decoder->decoder);
++        if (decoder->input_type)
++            IMFMediaType_Release(decoder->input_type);
++        if (decoder->output_type)
++            IMFMediaType_Release(decoder->output_type);
++        free(decoder);
++    }
++
++    return refcount;
++}
++
++static HRESULT WINAPI transform_GetStreamLimits(IMFTransform *iface, DWORD *input_minimum,
++        DWORD *input_maximum, DWORD *output_minimum, DWORD *output_maximum)
++{
++    TRACE("iface %p, input_minimum %p, input_maximum %p, output_minimum %p, output_maximum %p.\n",
++            iface, input_minimum, input_maximum, output_minimum, output_maximum);
++    *input_minimum = *input_maximum = *output_minimum = *output_maximum = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetStreamCount(IMFTransform *iface, DWORD *inputs, DWORD *outputs)
++{
++    TRACE("iface %p, inputs %p, outputs %p.\n", iface, inputs, outputs);
++    *inputs = *outputs = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetStreamIDs(IMFTransform *iface, DWORD input_size, DWORD *inputs,
++        DWORD output_size, DWORD *outputs)
++{
++    TRACE("iface %p, input_size %lu, inputs %p, output_size %lu, outputs %p.\n", iface,
++            input_size, inputs, output_size, outputs);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetInputStreamInfo(IMFTransform *iface, DWORD id, MFT_INPUT_STREAM_INFO *info)
++{
++    TRACE("iface %p, id %#lx, info %p.\n", iface, id, info);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++
++    memset(info, 0, sizeof(*info));
++    info->dwFlags = MFT_INPUT_STREAM_WHOLE_SAMPLES | MFT_INPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER
++            | MFT_INPUT_STREAM_FIXED_SAMPLE_SIZE | MFT_INPUT_STREAM_HOLDS_BUFFERS;
++
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetOutputStreamInfo(IMFTransform *iface, DWORD id, MFT_OUTPUT_STREAM_INFO *info)
++{
++    TRACE("iface %p, id %#lx, info %p.\n", iface, id, info);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++
++    memset(info, 0, sizeof(*info));
++    info->dwFlags = MFT_OUTPUT_STREAM_WHOLE_SAMPLES;
++    info->cbSize = 0xc000;
++
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetAttributes(IMFTransform *iface, IMFAttributes **attributes)
++{
++    TRACE("iface %p, attributes %p.\n", iface, attributes);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetInputStreamAttributes(IMFTransform *iface, DWORD id, IMFAttributes **attributes)
++{
++    TRACE("iface %p, id %#lx, attributes %p.\n", iface, id, attributes);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetOutputStreamAttributes(IMFTransform *iface, DWORD id, IMFAttributes **attributes)
++{
++    TRACE("iface %p, id %#lx, attributes %p.\n", iface, id, attributes);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_DeleteInputStream(IMFTransform *iface, DWORD id)
++{
++    TRACE("iface %p, id %#lx.\n", iface, id);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_AddInputStreams(IMFTransform *iface, DWORD streams, DWORD *ids)
++{
++    TRACE("iface %p, streams %lu, ids %p.\n", iface, streams, ids);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetInputAvailableType(IMFTransform *iface, DWORD id, DWORD index,
++        IMFMediaType **type)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++    const WAVEFORMATEXTENSIBLE *format = decoder->input_types;
++    UINT count = decoder->input_type_count;
++
++    TRACE("iface %p, id %#lx, index %#lx, type %p.\n", iface, id, index, type);
++
++    *type = NULL;
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++    for (format = decoder->input_types; index > 0 && count > 0; index--, count--)
++        format = NEXT_WAVEFORMATEXTENSIBLE(format);
++    return count ? MFCreateAudioMediaType(&format->Format, (IMFAudioMediaType **)type) : MF_E_NO_MORE_TYPES;
++}
++
++static HRESULT WINAPI transform_GetOutputAvailableType(IMFTransform *iface, DWORD id, DWORD index,
++        IMFMediaType **type)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++    UINT32 channel_count, sample_rate;
++    WAVEFORMATEXTENSIBLE wfx = {{0}};
++    IMFMediaType *media_type;
++    HRESULT hr;
++
++    TRACE("iface %p, id %#lx, index %#lx, type %p.\n", iface, id, index, type);
++
++    *type = NULL;
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++    if (!decoder->input_type)
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    wfx = audio_decoder_output_types[index % ARRAY_SIZE(audio_decoder_output_types)];
++
++    if (FAILED(IMFMediaType_GetUINT32(decoder->input_type, &MF_MT_AUDIO_NUM_CHANNELS, &channel_count))
++            || !channel_count)
++        channel_count = wfx.Format.nChannels;
++    if (FAILED(IMFMediaType_GetUINT32(decoder->input_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &sample_rate))
++            || !sample_rate)
++        sample_rate = wfx.Format.nSamplesPerSec;
++
++    if (channel_count >= ARRAY_SIZE(default_channel_mask))
++        return MF_E_INVALIDMEDIATYPE;
++
++    if (channel_count > 2 && index >= ARRAY_SIZE(audio_decoder_output_types))
++    {
++        /* If there are more than two channels in the input type, additionally list 2-channel downmix types. */
++        index -= ARRAY_SIZE(audio_decoder_output_types);
++        channel_count = 2;
++    }
++
++    if (index >= ARRAY_SIZE(audio_decoder_output_types))
++        return MF_E_NO_MORE_TYPES;
++
++    wfx.Format.nChannels = channel_count;
++    wfx.Format.nSamplesPerSec = sample_rate;
++    wfx.Format.nBlockAlign = wfx.Format.wBitsPerSample * wfx.Format.nChannels / 8;
++    wfx.Format.nAvgBytesPerSec = wfx.Format.nSamplesPerSec * wfx.Format.nBlockAlign;
++
++    if (wfx.Format.nChannels >= 3)
++    {
++        wfx.SubFormat = MFAudioFormat_Base;
++        wfx.SubFormat.Data1 = wfx.Format.wFormatTag;
++        wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
++        wfx.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
++        wfx.dwChannelMask = default_channel_mask[wfx.Format.nChannels];
++    }
++    else
++    {
++        wfx.Format.cbSize = 0;
++    }
++
++    if (FAILED(hr = MFCreateAudioMediaType(&wfx.Format, (IMFAudioMediaType **)&media_type)))
++        return hr;
++    if (FAILED(hr = IMFMediaType_SetUINT32(media_type, &MF_MT_FIXED_SIZE_SAMPLES, 1)))
++        goto done;
++
++done:
++    if (SUCCEEDED(hr))
++        IMFMediaType_AddRef((*type = media_type));
++
++    IMFMediaType_Release(media_type);
++    return hr;
++}
++
++static HRESULT WINAPI transform_SetInputType(IMFTransform *iface, DWORD id, IMFMediaType *type, DWORD flags)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++    UINT32 size, count = decoder->input_type_count;
++    const WAVEFORMATEXTENSIBLE *format;
++    WAVEFORMATEXTENSIBLE *wfx_alloc, wfx;
++    GUID subtype = {0};
++    UINT32 payload_type = 0, user_data_size = 0;
++    HRESULT hr;
++
++    TRACE("iface %p, id %#lx, type %p, flags %#lx.\n", iface, id, type, flags);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++
++    if (!type)
++    {
++        if (decoder->input_type)
++        {
++            IMFMediaType_Release(decoder->input_type);
++            decoder->input_type = NULL;
++        }
++        if (decoder->output_type)
++        {
++            IMFMediaType_Release(decoder->output_type);
++            decoder->output_type = NULL;
++        }
++        winedmo_audio_decoder_destroy(&decoder->decoder);
++        return S_OK;
++    }
++
++    if (FAILED(hr = MFCreateWaveFormatExFromMFMediaType(type, (WAVEFORMATEX **)&wfx_alloc, &size,
++            MFWaveFormatExConvertFlag_ForceExtensible)))
++        return hr;
++    wfx = *wfx_alloc;
++    CoTaskMemFree(wfx_alloc);
++
++    for (format = decoder->input_types; count > 0 && !matches_format(format, &wfx); count--)
++        format = NEXT_WAVEFORMATEXTENSIBLE(format);
++    if (!count)
++        return MF_E_INVALIDMEDIATYPE;
++
++    if (wfx.Format.nChannels >= ARRAY_SIZE(default_channel_mask) || !wfx.Format.nSamplesPerSec)
++        return MF_E_INVALIDMEDIATYPE;
++
++    IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &subtype);
++    IMFMediaType_GetBlobSize(type, &MF_MT_USER_DATA, &user_data_size);
++    if (FAILED(IMFMediaType_GetUINT32(type, &MF_MT_AAC_PAYLOAD_TYPE, &payload_type)))
++    {
++        BYTE hdr[2];
++        if (IsEqualGUID(&subtype, &MFAudioFormat_AAC) && user_data_size >= 2 &&
++                SUCCEEDED(IMFMediaType_GetBlob(type, &MF_MT_USER_DATA, hdr, sizeof(hdr), NULL)))
++            payload_type = hdr[0] | ((UINT32)hdr[1] << 8);
++    }
++
++    /* Raw AAC requires at least 2 bytes of AudioSpecificConfig; ADTS/LOAS are self-describing. */
++    if (IsEqualGUID(&subtype, &MFAudioFormat_AAC) && payload_type == 0 && user_data_size < 14)
++        return MF_E_INVALIDMEDIATYPE;
++    if (IsEqualGUID(&subtype, &MFAudioFormat_RAW_AAC) && user_data_size < 2)
++        return MF_E_INVALIDMEDIATYPE;
++
++    if (flags & MFT_SET_TYPE_TEST_ONLY)
++        return S_OK;
++
++    if (!decoder->input_type && FAILED(hr = MFCreateMediaType(&decoder->input_type)))
++        return hr;
++
++    if (decoder->output_type)
++    {
++        IMFMediaType_Release(decoder->output_type);
++        decoder->output_type = NULL;
++    }
++    winedmo_audio_decoder_destroy(&decoder->decoder);
++
++    return IMFMediaType_CopyAllItems(type, (IMFAttributes *)decoder->input_type);
++}
++
++static HRESULT WINAPI transform_SetOutputType(IMFTransform *iface, DWORD id, IMFMediaType *type, DWORD flags)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++    WAVEFORMATEXTENSIBLE *format, wfx;
++    UINT32 size;
++    HRESULT hr;
++    ULONG i;
++
++    TRACE("iface %p, id %#lx, type %p, flags %#lx.\n", iface, id, type, flags);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++
++    if (!type)
++    {
++        if (decoder->output_type)
++        {
++            IMFMediaType_Release(decoder->output_type);
++            decoder->output_type = NULL;
++        }
++        winedmo_audio_decoder_destroy(&decoder->decoder);
++        return S_OK;
++    }
++
++    if (!decoder->input_type)
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    if (FAILED(hr = MFCreateWaveFormatExFromMFMediaType(type, (WAVEFORMATEX **)&format, &size,
++            MFWaveFormatExConvertFlag_ForceExtensible)))
++        return hr;
++    wfx = *format;
++    CoTaskMemFree(format);
++
++    for (i = 0; i < ARRAY_SIZE(audio_decoder_output_types); ++i)
++        if (matches_format(&audio_decoder_output_types[i], &wfx))
++            break;
++    if (i == ARRAY_SIZE(audio_decoder_output_types))
++        return MF_E_INVALIDMEDIATYPE;
++
++    if (!wfx.Format.wBitsPerSample || !wfx.Format.nChannels || !wfx.Format.nSamplesPerSec)
++        return MF_E_INVALIDMEDIATYPE;
++    if (flags & MFT_SET_TYPE_TEST_ONLY)
++        return S_OK;
++
++    wfx.Format.nBlockAlign = wfx.Format.wBitsPerSample * wfx.Format.nChannels / 8;
++    wfx.Format.nAvgBytesPerSec = wfx.Format.nBlockAlign * wfx.Format.nSamplesPerSec;
++
++    if (decoder->output_type)
++    {
++        IMFMediaType_Release(decoder->output_type);
++        decoder->output_type = NULL;
++    }
++    if (FAILED(hr = MFCreateAudioMediaType(&wfx.Format, (IMFAudioMediaType **)&decoder->output_type)))
++        return hr;
++
++    if (FAILED(hr = try_create_winedmo_decoder(decoder)))
++        goto failed;
++
++    return S_OK;
++
++failed:
++    IMFMediaType_Release(decoder->output_type);
++    decoder->output_type = NULL;
++    return hr;
++}
++
++static HRESULT WINAPI transform_GetInputCurrentType(IMFTransform *iface, DWORD id, IMFMediaType **out)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++    IMFMediaType *type;
++    HRESULT hr;
++
++    TRACE("iface %p, id %#lx, out %p.\n", iface, id, out);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++    if (!decoder->input_type)
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    if (FAILED(hr = MFCreateMediaType(&type)))
++        return hr;
++    if (SUCCEEDED(hr = IMFMediaType_CopyAllItems(decoder->input_type, (IMFAttributes *)type)))
++        IMFMediaType_AddRef(*out = type);
++    IMFMediaType_Release(type);
++
++    return hr;
++}
++
++static HRESULT WINAPI transform_GetOutputCurrentType(IMFTransform *iface, DWORD id, IMFMediaType **out)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++    IMFMediaType *type;
++    HRESULT hr;
++
++    TRACE("iface %p, id %#lx, out %p.\n", iface, id, out);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++    if (!decoder->output_type)
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    if (FAILED(hr = MFCreateMediaType(&type)))
++        return hr;
++    if (SUCCEEDED(hr = IMFMediaType_CopyAllItems(decoder->output_type, (IMFAttributes *)type)))
++        IMFMediaType_AddRef(*out = type);
++    IMFMediaType_Release(type);
++
++    return hr;
++}
++
++static HRESULT WINAPI transform_GetInputStatus(IMFTransform *iface, DWORD id, DWORD *flags)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++
++    TRACE("iface %p, id %#lx, flags %p.\n", iface, id, flags);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++    if (!decoder->decoder.handle)
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    *flags = MFT_INPUT_STATUS_ACCEPT_DATA;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetOutputStatus(IMFTransform *iface, DWORD *flags)
++{
++    FIXME("iface %p, flags %p stub!\n", iface, flags);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_SetOutputBounds(IMFTransform *iface, LONGLONG lower, LONGLONG upper)
++{
++    TRACE("iface %p, lower %I64d, upper %I64d.\n", iface, lower, upper);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_ProcessEvent(IMFTransform *iface, DWORD id, IMFMediaEvent *event)
++{
++    FIXME("iface %p, id %#lx, event %p stub!\n", iface, id, event);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_ProcessMessage(IMFTransform *iface, MFT_MESSAGE_TYPE message, ULONG_PTR param)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++
++    TRACE("iface %p, message %#x, param %Ix.\n", iface, message, param);
++
++    switch (message)
++    {
++    case MFT_MESSAGE_COMMAND_DRAIN:
++        if (!decoder->decoder.handle) return S_OK;
++        return winedmo_audio_decoder_drain(decoder->decoder) ? E_FAIL : S_OK;
++
++    case MFT_MESSAGE_COMMAND_FLUSH:
++        if (!decoder->decoder.handle) return S_OK;
++        return winedmo_audio_decoder_flush(decoder->decoder) ? E_FAIL : S_OK;
++
++    case MFT_MESSAGE_NOTIFY_BEGIN_STREAMING:
++    case MFT_MESSAGE_NOTIFY_END_STREAMING:
++    case MFT_MESSAGE_NOTIFY_START_OF_STREAM:
++    case MFT_MESSAGE_NOTIFY_END_OF_STREAM:
++        return S_OK;
++
++    default:
++        FIXME("Ignoring message %#x.\n", message);
++        return S_OK;
++    }
++}
++
++static HRESULT WINAPI transform_ProcessInput(IMFTransform *iface, DWORD id, IMFSample *sample, DWORD flags)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++    struct winedmo_decoder_packet pkt = {0};
++    IMFMediaBuffer *buffer = NULL;
++    BYTE *data = NULL;
++    DWORD cur_len = 0;
++    LONGLONG sample_time = 0, sample_dur = 0;
++    UINT32 discontinuity = 0;
++    NTSTATUS status;
++    HRESULT hr;
++
++    TRACE("iface %p, id %#lx, sample %p, flags %#lx.\n", iface, id, sample, flags);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++    if (!decoder->decoder.handle)
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++    if (!sample)
++        return E_POINTER;
++
++    if (FAILED(hr = IMFSample_ConvertToContiguousBuffer(sample, &buffer)))
++        return hr;
++
++    if (FAILED(hr = IMFMediaBuffer_Lock(buffer, &data, NULL, &cur_len)))
++    {
++        IMFMediaBuffer_Release(buffer);
++        return hr;
++    }
++
++    pkt.data = data;
++    pkt.size = cur_len;
++    if (SUCCEEDED(IMFSample_GetSampleTime(sample, &sample_time)))
++    {
++        pkt.flags |= WINEDMO_DECODER_PKT_FLAG_HAS_PTS;
++        pkt.pts = sample_time;
++    }
++    if (SUCCEEDED(IMFSample_GetSampleDuration(sample, &sample_dur)))
++        pkt.duration = sample_dur;
++    if (SUCCEEDED(IMFSample_GetUINT32(sample, &MFSampleExtension_Discontinuity, &discontinuity)) && discontinuity)
++        pkt.flags |= WINEDMO_DECODER_PKT_FLAG_DISCONTINUITY;
++
++    status = winedmo_audio_decoder_process_input(decoder->decoder, &pkt);
++    IMFMediaBuffer_Unlock(buffer);
++    IMFMediaBuffer_Release(buffer);
++
++    return status ? E_FAIL : S_OK;
++}
++
++static HRESULT WINAPI transform_ProcessOutput(IMFTransform *iface, DWORD flags, DWORD count,
++        MFT_OUTPUT_DATA_BUFFER *samples, DWORD *status)
++{
++    struct audio_decoder *decoder = impl_from_IMFTransform(iface);
++    struct winedmo_decoder_output_info info = {0};
++    IMFMediaBuffer *buffer = NULL;
++    BYTE *data = NULL;
++    DWORD max_len = 0;
++    NTSTATUS ntstatus;
++    HRESULT hr;
++
++    TRACE("iface %p, flags %#lx, count %lu, samples %p, status %p.\n", iface, flags, count, samples, status);
++
++    if (count != 1)
++        return E_INVALIDARG;
++    if (!decoder->decoder.handle)
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    *status = samples->dwStatus = 0;
++    if (!samples->pSample)
++        return E_INVALIDARG;
++
++    if (FAILED(hr = IMFSample_GetBufferByIndex(samples->pSample, 0, &buffer)))
++        return hr;
++
++    if (FAILED(hr = IMFMediaBuffer_Lock(buffer, &data, &max_len, NULL)))
++    {
++        IMFMediaBuffer_Release(buffer);
++        return hr;
++    }
++
++    ntstatus = winedmo_audio_decoder_process_output(decoder->decoder, data, max_len, &info);
++    IMFMediaBuffer_Unlock(buffer);
++
++    if (ntstatus == STATUS_NO_MORE_ENTRIES)
++    {
++        IMFMediaBuffer_SetCurrentLength(buffer, 0);
++        IMFMediaBuffer_Release(buffer);
++        samples->dwStatus = MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE;
++        return MF_E_TRANSFORM_NEED_MORE_INPUT;
++    }
++    if (ntstatus == STATUS_BUFFER_TOO_SMALL)
++    {
++        IMFMediaBuffer_SetCurrentLength(buffer, 0);
++        IMFMediaBuffer_Release(buffer);
++        return MF_E_BUFFERTOOSMALL;
++    }
++    if (ntstatus)
++    {
++        IMFMediaBuffer_SetCurrentLength(buffer, 0);
++        IMFMediaBuffer_Release(buffer);
++        samples->dwStatus = MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE;
++        return E_FAIL;
++    }
++
++    IMFMediaBuffer_SetCurrentLength(buffer, info.size);
++    IMFMediaBuffer_Release(buffer);
++
++    if (info.flags & WINEDMO_DECODER_OUT_FLAG_HAS_PTS)
++        IMFSample_SetSampleTime(samples->pSample, info.pts);
++    IMFSample_SetSampleDuration(samples->pSample, info.duration);
++    IMFSample_SetUINT32(samples->pSample, &MFSampleExtension_CleanPoint, 1);
++
++    if (info.remaining)
++        samples->dwStatus |= MFT_OUTPUT_DATA_BUFFER_INCOMPLETE;
++
++    return S_OK;
++}
++
++static const IMFTransformVtbl transform_vtbl =
++{
++    transform_QueryInterface,
++    transform_AddRef,
++    transform_Release,
++    transform_GetStreamLimits,
++    transform_GetStreamCount,
++    transform_GetStreamIDs,
++    transform_GetInputStreamInfo,
++    transform_GetOutputStreamInfo,
++    transform_GetAttributes,
++    transform_GetInputStreamAttributes,
++    transform_GetOutputStreamAttributes,
++    transform_DeleteInputStream,
++    transform_AddInputStreams,
++    transform_GetInputAvailableType,
++    transform_GetOutputAvailableType,
++    transform_SetInputType,
++    transform_SetOutputType,
++    transform_GetInputCurrentType,
++    transform_GetOutputCurrentType,
++    transform_GetInputStatus,
++    transform_GetOutputStatus,
++    transform_SetOutputBounds,
++    transform_ProcessEvent,
++    transform_ProcessMessage,
++    transform_ProcessInput,
++    transform_ProcessOutput,
++};
++
++static const HEAACWAVEINFO aac_decoder_input_types[] =
++{
++#define MAKE_HEAACWAVEINFO(format, payload) \
++    {.wfx = {.wFormatTag = format, .nChannels = 6, .nSamplesPerSec = 48000, .nAvgBytesPerSec = 1152000, \
++             .nBlockAlign = 24, .wBitsPerSample = 32, .cbSize = sizeof(HEAACWAVEINFO) - sizeof(WAVEFORMATEX)}, \
++     .wPayloadType = payload}
++
++    MAKE_HEAACWAVEINFO(WAVE_FORMAT_MPEG_HEAAC, 0),
++    MAKE_HEAACWAVEINFO(WAVE_FORMAT_RAW_AAC1, 0),
++    MAKE_HEAACWAVEINFO(WAVE_FORMAT_MPEG_HEAAC, 1),
++    MAKE_HEAACWAVEINFO(WAVE_FORMAT_MPEG_HEAAC, 3),
++    MAKE_HEAACWAVEINFO(WAVE_FORMAT_MPEG_ADTS_AAC, 0),
++
++#undef MAKE_HEAACWAVEINFO
++};
++
++static const WAVEFORMATEXTENSIBLE audio_decoder_input_types[] =
++{
++    {.Format = {.wFormatTag = WAVE_FORMAT_EXTENSIBLE, .nChannels = 6, .nSamplesPerSec = 48000, .nAvgBytesPerSec = 1152000,
++                .nBlockAlign = 24, .wBitsPerSample = 32, .cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)},
++     .SubFormat = {0x8d2fd10b,0x5841,0x4a6b,{0x89,0x05,0x58,0x8f,0xec,0x1a,0xde,0xd9}}},
++    {.Format = {.wFormatTag = WAVE_FORMAT_OPUS, .nChannels = 6, .nSamplesPerSec = 48000, .nAvgBytesPerSec = 1152000,
++                .nBlockAlign = 24, .wBitsPerSample = 32, .cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)}},
++};
++
++static HRESULT create_audio_decoder(const WAVEFORMATEXTENSIBLE *input_types, UINT input_type_count,
++        IUnknown *outer, REFIID riid, void **out)
++{
++    struct audio_decoder *decoder;
++    HRESULT hr;
++
++    *out = NULL;
++    if (outer)
++        return CLASS_E_NOAGGREGATION;
++
++    if (!(decoder = calloc(1, sizeof(*decoder))))
++        return E_OUTOFMEMORY;
++
++    decoder->IMFTransform_iface.lpVtbl = &transform_vtbl;
++    decoder->refcount = 1;
++    decoder->input_types = input_types;
++    decoder->input_type_count = input_type_count;
++
++    hr = IMFTransform_QueryInterface(&decoder->IMFTransform_iface, riid, out);
++    IMFTransform_Release(&decoder->IMFTransform_iface);
++    return hr;
++}
++
+ static HRESULT WINAPI audio_decoder_factory_CreateInstance(IClassFactory *iface, IUnknown *outer,
+         REFIID riid, void **out)
+ {
+-    static const GUID CLSID_GStreamerAudioDecoder = {0x480b1517,0xc8e9,0x4eae,{0xb0,0x06,0xe6,0x30,0x07,0x18,0xd8,0x5d}};
+-    return CoCreateInstance(&CLSID_GStreamerAudioDecoder, outer, CLSCTX_INPROC_SERVER, riid, out);
++    TRACE("iface %p, outer %p, riid %s, out %p.\n", iface, outer, debugstr_guid(riid), out);
++
++    if (winedmo_audio_decoder_check(&MFAudioFormat_Vorbis) &&
++        winedmo_audio_decoder_check(&MFAudioFormat_Opus))
++    {
++        ERR_(winediag)("FFmpeg does not support Vorbis/Opus decoding.\n");
++        return E_FAIL;
++    }
++
++    return create_audio_decoder(audio_decoder_input_types, ARRAY_SIZE(audio_decoder_input_types),
++            outer, riid, out);
+ }
+ 
+ static HRESULT WINAPI aac_decoder_factory_CreateInstance(IClassFactory *iface, IUnknown *outer,
+         REFIID riid, void **out)
+ {
+-    static const GUID CLSID_wg_aac_decoder = {0xe7889a8a,0x2083,0x4844,{0x83,0x70,0x5e,0xe3,0x49,0xb1,0x45,0x03}};
+-    return CoCreateInstance(&CLSID_wg_aac_decoder, outer, CLSCTX_INPROC_SERVER, riid, out);
++    TRACE("iface %p, outer %p, riid %s, out %p.\n", iface, outer, debugstr_guid(riid), out);
++
++    if (winedmo_audio_decoder_check(&MFAudioFormat_AAC))
++    {
++        ERR_(winediag)("FFmpeg does not support AAC decoding.\n");
++        return E_FAIL;
++    }
++
++    return create_audio_decoder((const WAVEFORMATEXTENSIBLE *)aac_decoder_input_types,
++            ARRAY_SIZE(aac_decoder_input_types), outer, riid, out);
+ }
+ 
+ static HRESULT WINAPI class_factory_QueryInterface(IClassFactory *iface, REFIID riid, void **out)
+diff --git a/dlls/winedmo/Makefile.in b/dlls/winedmo/Makefile.in
+index 0e335b56..b7cac4a6 100644
+--- a/dlls/winedmo/Makefile.in
++++ b/dlls/winedmo/Makefile.in
+@@ -13,6 +13,7 @@ SOURCES = \
+ 	media-converter/murmur3.c \
+ 	media-converter/lib.c \
+ 	libavcodec/pcm_byte_order_reverse_bsf.c \
++	unix_decoder.c \
+ 	unix_demuxer.c \
+ 	unix_demuxer_mediaconv.c \
+ 	unix_media_type.c \
+diff --git a/dlls/winedmo/main.c b/dlls/winedmo/main.c
+index 5ca87f09..8396d7b5 100644
+--- a/dlls/winedmo/main.c
++++ b/dlls/winedmo/main.c
+@@ -459,3 +459,90 @@ NTSTATUS CDECL winedmo_audio_resampler_flush( struct winedmo_audio_resampler res
+     if (!resampler.handle) return STATUS_INVALID_PARAMETER;
+     return UNIX_CALL( audio_resampler_flush, &params );
+ }
++
++NTSTATUS CDECL winedmo_audio_decoder_check( const GUID *subtype )
++{
++    struct audio_decoder_check_params params = {0};
++
++    if (!subtype) return STATUS_INVALID_PARAMETER;
++    params.subtype = *subtype;
++    return UNIX_CALL( audio_decoder_check, &params );
++}
++
++NTSTATUS CDECL winedmo_audio_decoder_create( const struct winedmo_audio_decoder_config *cfg,
++                                             const void *extradata, UINT32 extradata_size,
++                                             struct winedmo_decoder *out )
++{
++    struct audio_decoder_create_params params = {0};
++    NTSTATUS status;
++
++    if (!cfg || !out || (!extradata && extradata_size)) return STATUS_INVALID_PARAMETER;
++    params.cfg = *cfg;
++    params.extradata = (UINT_PTR)extradata;
++    params.extradata_size = extradata_size;
++
++    if (!(status = UNIX_CALL( audio_decoder_create, &params )))
++        *out = params.decoder;
++    else
++        out->handle = 0;
++
++    return status;
++}
++
++NTSTATUS CDECL winedmo_audio_decoder_destroy( struct winedmo_decoder *dec )
++{
++    struct audio_decoder_destroy_params params;
++
++    if (!dec || !dec->handle) return STATUS_SUCCESS;
++    params.decoder = *dec;
++    dec->handle = 0;
++
++    return UNIX_CALL( audio_decoder_destroy, &params );
++}
++
++NTSTATUS CDECL winedmo_audio_decoder_process_input( struct winedmo_decoder dec,
++                                                    const struct winedmo_decoder_packet *pkt )
++{
++    struct audio_decoder_input_params params;
++
++    if (!dec.handle || !pkt || (!pkt->data && pkt->size)) return STATUS_INVALID_PARAMETER;
++    params.decoder = dec;
++    params.data = (UINT_PTR)pkt->data;
++    params.size = pkt->size;
++    params.flags = pkt->flags;
++    params.pts = pkt->pts;
++    params.duration = pkt->duration;
++
++    return UNIX_CALL( audio_decoder_process_input, &params );
++}
++
++NTSTATUS CDECL winedmo_audio_decoder_process_output( struct winedmo_decoder dec,
++                                                     void *dst, UINT32 dst_capacity,
++                                                     struct winedmo_decoder_output_info *info )
++{
++    struct audio_decoder_output_params params = {0};
++    NTSTATUS status;
++
++    if (!dec.handle || !dst || !info) return STATUS_INVALID_PARAMETER;
++    params.decoder = dec;
++    params.dst = (UINT_PTR)dst;
++    params.dst_capacity = dst_capacity;
++
++    status = UNIX_CALL( audio_decoder_process_output, &params );
++    *info = params.info;
++    return status;
++}
++
++NTSTATUS CDECL winedmo_audio_decoder_drain( struct winedmo_decoder dec )
++{
++    struct audio_decoder_op_params params = {.decoder = dec};
++    if (!dec.handle) return STATUS_INVALID_PARAMETER;
++    return UNIX_CALL( audio_decoder_drain, &params );
++}
++
++NTSTATUS CDECL winedmo_audio_decoder_flush( struct winedmo_decoder dec )
++{
++    struct audio_decoder_op_params params = {.decoder = dec};
++    if (!dec.handle) return STATUS_INVALID_PARAMETER;
++    return UNIX_CALL( audio_decoder_flush, &params );
++}
+diff --git a/dlls/winedmo/unix_decoder.c b/dlls/winedmo/unix_decoder.c
+new file mode 100644
+index 00000000..09bfc645
+--- /dev/null
++++ b/dlls/winedmo/unix_decoder.c
+@@ -0,0 +1,576 @@
++/*
++ * FFmpeg-backed audio decoder (libavcodec + libswresample) for msauddecmft and wmadmod.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#ifdef HAVE_FFMPEG
++
++#include <stdlib.h>
++#include <string.h>
++
++#include "unix_private.h"
++
++#include "mfapi.h"
++#include "uuids.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dmo);
++
++static const GUID guid_raw_aac = {0x000000ff, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
++static const GUID guid_msaudio1 = {0x00000160, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
++static const GUID guid_xmaudio2 = {0x00000166, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
++
++struct audio_decoder
++{
++    AVCodecContext *avctx;
++    AVPacket *pkt;
++    AVFrame *frame;
++
++    struct SwrContext *swr;
++    enum AVSampleFormat swr_in_fmt;
++    int swr_in_rate;
++    AVChannelLayout swr_in_layout;
++
++    enum AVSampleFormat out_swr_fmt;
++    AVChannelLayout out_layout;
++    UINT32 out_channels;
++    UINT32 out_rate;
++    UINT32 out_block_align;
++    BOOL out_is_24bit;
++
++    uint8_t *fifo;
++    size_t fifo_cap;
++    size_t fifo_head;
++    size_t fifo_len;
++
++    BOOL has_pts;
++    INT64 next_pts;
++    BOOL draining;
++};
++
++static enum AVCodecID codec_id_from_subtype( const GUID *subtype, UINT32 payload_type )
++{
++    if (IsEqualGUID( subtype, &MFAudioFormat_AAC ))
++        return payload_type == 3 ? AV_CODEC_ID_AAC_LATM : AV_CODEC_ID_AAC;
++    if (IsEqualGUID( subtype, &guid_raw_aac ) || IsEqualGUID( subtype, &MFAudioFormat_ADTS ))
++        return AV_CODEC_ID_AAC;
++    if (IsEqualGUID( subtype, &MFAudioFormat_Vorbis ))
++        return AV_CODEC_ID_VORBIS;
++    if (IsEqualGUID( subtype, &MFAudioFormat_Opus ))
++        return AV_CODEC_ID_OPUS;
++    if (IsEqualGUID( subtype, &guid_msaudio1 ))
++        return AV_CODEC_ID_WMAV1;
++    if (IsEqualGUID( subtype, &MFAudioFormat_WMAudioV8 ))
++        return AV_CODEC_ID_WMAV2;
++    if (IsEqualGUID( subtype, &MFAudioFormat_WMAudioV9 ))
++        return AV_CODEC_ID_WMAPRO;
++    if (IsEqualGUID( subtype, &MFAudioFormat_WMAudio_Lossless ))
++        return AV_CODEC_ID_WMALOSSLESS;
++    if (IsEqualGUID( subtype, &guid_xmaudio2 ))
++        return AV_CODEC_ID_XMA2;
++
++    return AV_CODEC_ID_NONE;
++}
++
++static enum AVSampleFormat sample_format_from_winedmo( const struct winedmo_audio_format *fmt, BOOL *is_24bit )
++{
++    *is_24bit = FALSE;
++    if (fmt->format_tag == WAVE_FORMAT_IEEE_FLOAT)
++    {
++        if (fmt->bits_per_sample == 32) return AV_SAMPLE_FMT_FLT;
++        if (fmt->bits_per_sample == 64) return AV_SAMPLE_FMT_DBL;
++        return AV_SAMPLE_FMT_NONE;
++    }
++    if (fmt->format_tag == WAVE_FORMAT_PCM)
++    {
++        switch (fmt->bits_per_sample)
++        {
++        case 8:  return AV_SAMPLE_FMT_U8;
++        case 16: return AV_SAMPLE_FMT_S16;
++        case 24: *is_24bit = TRUE; return AV_SAMPLE_FMT_S32;
++        case 32: return AV_SAMPLE_FMT_S32;
++        default: return AV_SAMPLE_FMT_NONE;
++        }
++    }
++    return AV_SAMPLE_FMT_NONE;
++}
++
++static void init_channel_layout( AVChannelLayout *layout, UINT32 channels, UINT32 mask )
++{
++    if (mask && av_channel_layout_from_mask( layout, mask ) == 0 && layout->nb_channels == (int)channels)
++        return;
++    av_channel_layout_default( layout, (int)channels );
++}
++
++static BOOL fifo_append( struct audio_decoder *dec, const uint8_t *data, size_t len )
++{
++    if (!len) return TRUE;
++
++    if (dec->fifo_head && dec->fifo_head + dec->fifo_len + len > dec->fifo_cap)
++    {
++        memmove( dec->fifo, dec->fifo + dec->fifo_head, dec->fifo_len );
++        dec->fifo_head = 0;
++    }
++    if (dec->fifo_head + dec->fifo_len + len > dec->fifo_cap)
++    {
++        size_t new_cap = dec->fifo_cap ? dec->fifo_cap * 2 : 32768;
++        uint8_t *new_buf;
++        while (new_cap < dec->fifo_len + len) new_cap *= 2;
++        if (!(new_buf = realloc( dec->fifo, new_cap ))) return FALSE;
++        dec->fifo = new_buf;
++        dec->fifo_cap = new_cap;
++    }
++    memcpy( dec->fifo + dec->fifo_head + dec->fifo_len, data, len );
++    dec->fifo_len += len;
++    return TRUE;
++}
++
++static NTSTATUS decoder_ensure_swr( struct audio_decoder *dec, const AVFrame *frame )
++{
++    AVChannelLayout in_layout = {0};
++    enum AVSampleFormat in_fmt = (enum AVSampleFormat)frame->format;
++    int in_rate = frame->sample_rate ? frame->sample_rate : (int)dec->out_rate;
++    int ret;
++
++    if (frame->ch_layout.nb_channels > 0)
++    {
++        if (av_channel_layout_copy( &in_layout, &frame->ch_layout ) < 0)
++            return STATUS_NO_MEMORY;
++    }
++    else
++    {
++        int ch = dec->avctx->ch_layout.nb_channels > 0 ? dec->avctx->ch_layout.nb_channels : (int)dec->out_channels;
++        av_channel_layout_default( &in_layout, ch );
++    }
++
++    if (dec->swr &&
++        dec->swr_in_fmt == in_fmt &&
++        dec->swr_in_rate == in_rate &&
++        av_channel_layout_compare( &dec->swr_in_layout, &in_layout ) == 0)
++    {
++        av_channel_layout_uninit( &in_layout );
++        return STATUS_SUCCESS;
++    }
++
++    swr_free( &dec->swr );
++    av_channel_layout_uninit( &dec->swr_in_layout );
++
++    ret = swr_alloc_set_opts2( &dec->swr,
++                               &dec->out_layout, dec->out_swr_fmt, (int)dec->out_rate,
++                               &in_layout, in_fmt, in_rate,
++                               0, NULL );
++    if (ret < 0 || !dec->swr || swr_init( dec->swr ) < 0)
++    {
++        ERR( "Failed to initialize SwrContext: in_fmt=%d in_rate=%d in_ch=%d -> out_fmt=%d out_rate=%u out_ch=%u\n",
++             in_fmt, in_rate, in_layout.nb_channels, dec->out_swr_fmt, dec->out_rate, dec->out_channels );
++        swr_free( &dec->swr );
++        av_channel_layout_uninit( &in_layout );
++        return STATUS_UNSUCCESSFUL;
++    }
++
++    dec->swr_in_fmt = in_fmt;
++    dec->swr_in_rate = in_rate;
++    dec->swr_in_layout = in_layout;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS decoder_append_swr_output( struct audio_decoder *dec, const uint8_t *const *in_data, int in_frames )
++{
++    uint8_t *tmp_out = NULL;
++    uint8_t *out_ptr[1];
++    int64_t delay;
++    int in_rate = dec->swr_in_rate ? dec->swr_in_rate : (int)dec->out_rate;
++    int max_out_frames, out_frames;
++    size_t swr_out_sample_bytes;
++    NTSTATUS status = STATUS_SUCCESS;
++
++    if (!dec->swr) return STATUS_SUCCESS;
++
++    delay = swr_get_delay( dec->swr, in_rate );
++    max_out_frames = (int)av_rescale_rnd( delay + in_frames, (int)dec->out_rate, in_rate, AV_ROUND_UP ) + 64;
++    if (max_out_frames < 64) max_out_frames = 64;
++
++    swr_out_sample_bytes = (size_t)av_get_bytes_per_sample( dec->out_swr_fmt ) * dec->out_channels;
++    if (!(tmp_out = malloc( (size_t)max_out_frames * swr_out_sample_bytes )))
++        return STATUS_NO_MEMORY;
++    out_ptr[0] = tmp_out;
++
++    out_frames = swr_convert( dec->swr, out_ptr, max_out_frames, in_data, in_frames );
++    if (out_frames < 0)
++    {
++        ERR( "swr_convert failed (%d)\n", out_frames );
++        status = STATUS_UNSUCCESSFUL;
++        goto done;
++    }
++
++    if (out_frames > 0)
++    {
++        if (dec->out_is_24bit)
++        {
++            size_t total_samples = (size_t)out_frames * dec->out_channels;
++            size_t packed_bytes = total_samples * 3;
++            uint8_t *packed = malloc( packed_bytes );
++            const int32_t *s32 = (const int32_t *)tmp_out;
++            size_t i;
++            if (!packed)
++            {
++                status = STATUS_NO_MEMORY;
++                goto done;
++            }
++            for (i = 0; i < total_samples; ++i)
++            {
++                uint32_t v = (uint32_t)s32[i] >> 8;
++                packed[i * 3 + 0] = (uint8_t)(v & 0xff);
++                packed[i * 3 + 1] = (uint8_t)((v >> 8) & 0xff);
++                packed[i * 3 + 2] = (uint8_t)((v >> 16) & 0xff);
++            }
++            if (!fifo_append( dec, packed, packed_bytes ))
++                status = STATUS_NO_MEMORY;
++            free( packed );
++        }
++        else
++        {
++            if (!fifo_append( dec, tmp_out, (size_t)out_frames * swr_out_sample_bytes ))
++                status = STATUS_NO_MEMORY;
++        }
++    }
++
++done:
++    free( tmp_out );
++    return status;
++}
++
++static NTSTATUS decoder_drain_frames( struct audio_decoder *dec )
++{
++    NTSTATUS status = STATUS_SUCCESS;
++    int ret;
++
++    for (;;)
++    {
++        ret = avcodec_receive_frame( dec->avctx, dec->frame );
++        if (ret == AVERROR( EAGAIN ) || ret == AVERROR_EOF)
++            break;
++        if (ret < 0)
++        {
++            WARN( "avcodec_receive_frame returned %d\n", ret );
++            break;
++        }
++
++        if (dec->fifo_len == 0 && dec->frame->pts != AV_NOPTS_VALUE)
++        {
++            dec->has_pts = TRUE;
++            dec->next_pts = dec->frame->pts;
++        }
++
++        if ((status = decoder_ensure_swr( dec, dec->frame )) ||
++            (status = decoder_append_swr_output( dec, (const uint8_t *const *)dec->frame->extended_data,
++                                                 dec->frame->nb_samples )))
++        {
++            av_frame_unref( dec->frame );
++            return status;
++        }
++
++        av_frame_unref( dec->frame );
++    }
++
++    return STATUS_SUCCESS;
++}
++
++NTSTATUS audio_decoder_check( void *arg )
++{
++    struct audio_decoder_check_params *params = arg;
++    enum AVCodecID codec_id = codec_id_from_subtype( &params->subtype, 0 );
++
++    if (codec_id == AV_CODEC_ID_NONE)
++        return STATUS_NOT_SUPPORTED;
++    if (!avcodec_find_decoder( codec_id ))
++        return STATUS_NOT_SUPPORTED;
++
++    return STATUS_SUCCESS;
++}
++
++NTSTATUS audio_decoder_create( void *arg )
++{
++    struct audio_decoder_create_params *params = arg;
++    const struct winedmo_audio_decoder_config *cfg = &params->cfg;
++    const AVCodec *codec;
++    enum AVCodecID codec_id;
++    enum AVSampleFormat out_swr_fmt;
++    BOOL out_is_24bit = FALSE;
++    struct audio_decoder *dec;
++    int ret;
++
++    codec_id = codec_id_from_subtype( &cfg->subtype, cfg->payload_type );
++    if (codec_id == AV_CODEC_ID_NONE)
++    {
++        WARN( "Unsupported audio decoder subtype %s\n", debugstr_guid( &cfg->subtype ) );
++        return STATUS_NOT_SUPPORTED;
++    }
++
++    if (!(codec = avcodec_find_decoder( codec_id )))
++    {
++        WARN( "FFmpeg decoder not found for codec_id %d\n", codec_id );
++        return STATUS_NOT_SUPPORTED;
++    }
++
++    out_swr_fmt = sample_format_from_winedmo( &cfg->output, &out_is_24bit );
++    if (out_swr_fmt == AV_SAMPLE_FMT_NONE || !cfg->output.channels || !cfg->output.sample_rate)
++    {
++        WARN( "Unsupported output format: tag=%u bits=%u ch=%u rate=%u\n",
++              cfg->output.format_tag, cfg->output.bits_per_sample,
++              cfg->output.channels, cfg->output.sample_rate );
++        return STATUS_INVALID_PARAMETER;
++    }
++
++    if (!(dec = calloc( 1, sizeof(*dec) )))
++        return STATUS_NO_MEMORY;
++
++    dec->out_swr_fmt = out_swr_fmt;
++    dec->out_is_24bit = out_is_24bit;
++    dec->out_channels = cfg->output.channels;
++    dec->out_rate = cfg->output.sample_rate;
++    dec->out_block_align = cfg->output.channels * (cfg->output.bits_per_sample / 8);
++    init_channel_layout( &dec->out_layout, cfg->output.channels, cfg->output.channel_mask );
++
++    if (!(dec->avctx = avcodec_alloc_context3( codec )) ||
++        !(dec->pkt = av_packet_alloc()) ||
++        !(dec->frame = av_frame_alloc()))
++    {
++        goto failed_nomem;
++    }
++
++    dec->avctx->sample_rate = (int)cfg->sample_rate;
++    if (cfg->channels)
++        init_channel_layout( &dec->avctx->ch_layout, cfg->channels, cfg->channel_mask );
++    dec->avctx->bits_per_coded_sample = (int)cfg->bits_per_sample;
++    dec->avctx->block_align = (int)cfg->block_align;
++    dec->avctx->bit_rate = (int64_t)cfg->avg_bytes_per_sec * 8;
++    dec->avctx->pkt_timebase = (AVRational){1, 10000000};
++
++    if (params->extradata && params->extradata_size)
++    {
++        dec->avctx->extradata = av_mallocz( params->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE );
++        if (!dec->avctx->extradata)
++            goto failed_nomem;
++        memcpy( dec->avctx->extradata, (const void *)(UINT_PTR)params->extradata, params->extradata_size );
++        dec->avctx->extradata_size = (int)params->extradata_size;
++    }
++
++    if ((ret = avcodec_open2( dec->avctx, codec, NULL )) < 0)
++    {
++        ERR( "avcodec_open2 failed for %s (ret %d)\n", codec->name, ret );
++        avcodec_free_context( &dec->avctx );
++        av_packet_free( &dec->pkt );
++        av_frame_free( &dec->frame );
++        av_channel_layout_uninit( &dec->out_layout );
++        free( dec );
++        return STATUS_UNSUCCESSFUL;
++    }
++
++    params->decoder.handle = (UINT_PTR)dec;
++    TRACE( "Created audio decoder %p (%s): in=%uch/%uHz block_align=%u extradata=%u -> out=%uch/%uHz/%ubits\n",
++           dec, codec->name, cfg->channels, cfg->sample_rate, cfg->block_align, params->extradata_size,
++           cfg->output.channels, cfg->output.sample_rate, cfg->output.bits_per_sample );
++    return STATUS_SUCCESS;
++
++failed_nomem:
++    avcodec_free_context( &dec->avctx );
++    av_packet_free( &dec->pkt );
++    av_frame_free( &dec->frame );
++    av_channel_layout_uninit( &dec->out_layout );
++    free( dec );
++    return STATUS_NO_MEMORY;
++}
++
++NTSTATUS audio_decoder_destroy( void *arg )
++{
++    struct audio_decoder_destroy_params *params = arg;
++    struct audio_decoder *dec = (struct audio_decoder *)(UINT_PTR)params->decoder.handle;
++
++    if (!dec) return STATUS_SUCCESS;
++    swr_free( &dec->swr );
++    av_channel_layout_uninit( &dec->swr_in_layout );
++    av_channel_layout_uninit( &dec->out_layout );
++    av_frame_free( &dec->frame );
++    av_packet_free( &dec->pkt );
++    avcodec_free_context( &dec->avctx );
++    free( dec->fifo );
++    free( dec );
++    return STATUS_SUCCESS;
++}
++
++NTSTATUS audio_decoder_process_input( void *arg )
++{
++    struct audio_decoder_input_params *params = arg;
++    struct audio_decoder *dec = (struct audio_decoder *)(UINT_PTR)params->decoder.handle;
++    NTSTATUS status;
++    int ret;
++
++    if (!dec) return STATUS_INVALID_PARAMETER;
++    if (!params->size) return STATUS_SUCCESS;
++
++    if (dec->draining)
++    {
++        avcodec_flush_buffers( dec->avctx );
++        dec->draining = FALSE;
++    }
++
++    av_packet_unref( dec->pkt );
++    if (av_new_packet( dec->pkt, (int)params->size ) < 0)
++        return STATUS_NO_MEMORY;
++
++    memcpy( dec->pkt->data, (const void *)(UINT_PTR)params->data, params->size );
++    if (params->flags & WINEDMO_DECODER_PKT_FLAG_HAS_PTS)
++    {
++        dec->pkt->pts = params->pts;
++        dec->pkt->dts = params->pts;
++    }
++    else
++    {
++        dec->pkt->pts = AV_NOPTS_VALUE;
++        dec->pkt->dts = AV_NOPTS_VALUE;
++    }
++    dec->pkt->duration = params->duration;
++
++    ret = avcodec_send_packet( dec->avctx, dec->pkt );
++    if (ret == AVERROR( EAGAIN ))
++    {
++        if ((status = decoder_drain_frames( dec )))
++        {
++            av_packet_unref( dec->pkt );
++            return status;
++        }
++        ret = avcodec_send_packet( dec->avctx, dec->pkt );
++    }
++    av_packet_unref( dec->pkt );
++
++    if (ret < 0)
++    {
++        WARN( "avcodec_send_packet returned %d (size=%u)\n", ret, params->size );
++        if (ret == AVERROR_INVALIDDATA)
++            return STATUS_SUCCESS;
++        return STATUS_UNSUCCESSFUL;
++    }
++
++    return decoder_drain_frames( dec );
++}
++
++NTSTATUS audio_decoder_process_output( void *arg )
++{
++    struct audio_decoder_output_params *params = arg;
++    struct audio_decoder *dec = (struct audio_decoder *)(UINT_PTR)params->decoder.handle;
++    size_t max_bytes, to_copy;
++    UINT64 out_frames;
++    INT64 duration;
++    NTSTATUS status;
++
++    memset( &params->info, 0, sizeof(params->info) );
++    if (!dec || !params->dst) return STATUS_INVALID_PARAMETER;
++
++    if ((status = decoder_drain_frames( dec )))
++        return status;
++
++    if (dec->fifo_len == 0)
++        return STATUS_NO_MORE_ENTRIES;
++
++    max_bytes = (params->dst_capacity / dec->out_block_align) * dec->out_block_align;
++    to_copy = dec->fifo_len < max_bytes ? dec->fifo_len : max_bytes;
++    to_copy = (to_copy / dec->out_block_align) * dec->out_block_align;
++    if (!to_copy)
++        return STATUS_BUFFER_TOO_SMALL;
++
++    memcpy( (void *)(UINT_PTR)params->dst, dec->fifo + dec->fifo_head, to_copy );
++    dec->fifo_head += to_copy;
++    dec->fifo_len -= to_copy;
++    if (!dec->fifo_len) dec->fifo_head = 0;
++
++    out_frames = to_copy / dec->out_block_align;
++    duration = av_rescale( (int64_t)out_frames, 10000000, (int64_t)dec->out_rate );
++
++    params->info.size = (UINT32)to_copy;
++    params->info.remaining = (UINT32)dec->fifo_len;
++    params->info.duration = duration;
++    if (dec->has_pts)
++    {
++        params->info.flags |= WINEDMO_DECODER_OUT_FLAG_HAS_PTS;
++        params->info.pts = dec->next_pts;
++        dec->next_pts += duration;
++    }
++
++    if (!dec->fifo_len)
++        dec->has_pts = FALSE;
++
++    return STATUS_SUCCESS;
++}
++
++NTSTATUS audio_decoder_drain( void *arg )
++{
++    struct audio_decoder_op_params *params = arg;
++    struct audio_decoder *dec = (struct audio_decoder *)(UINT_PTR)params->decoder.handle;
++    NTSTATUS status;
++
++    if (!dec) return STATUS_INVALID_PARAMETER;
++
++    if (!dec->draining)
++    {
++        avcodec_send_packet( dec->avctx, NULL );
++        dec->draining = TRUE;
++    }
++
++    if ((status = decoder_drain_frames( dec )))
++        return status;
++
++    return decoder_append_swr_output( dec, NULL, 0 );
++}
++
++NTSTATUS audio_decoder_flush( void *arg )
++{
++    struct audio_decoder_op_params *params = arg;
++    struct audio_decoder *dec = (struct audio_decoder *)(UINT_PTR)params->decoder.handle;
++
++    if (!dec) return STATUS_INVALID_PARAMETER;
++
++    avcodec_flush_buffers( dec->avctx );
++    swr_free( &dec->swr );
++    av_channel_layout_uninit( &dec->swr_in_layout );
++    dec->fifo_head = 0;
++    dec->fifo_len = 0;
++    dec->has_pts = FALSE;
++    dec->next_pts = 0;
++    dec->draining = FALSE;
++    return STATUS_SUCCESS;
++}
++
++#else
++
++#include "unix_private.h"
++
++NTSTATUS audio_decoder_check( void *arg ) { return STATUS_NOT_SUPPORTED; }
++NTSTATUS audio_decoder_create( void *arg ) { return STATUS_NOT_SUPPORTED; }
++NTSTATUS audio_decoder_destroy( void *arg ) { return STATUS_SUCCESS; }
++NTSTATUS audio_decoder_process_input( void *arg ) { return STATUS_NOT_SUPPORTED; }
++NTSTATUS audio_decoder_process_output( void *arg ) { return STATUS_NOT_SUPPORTED; }
++NTSTATUS audio_decoder_drain( void *arg ) { return STATUS_NOT_SUPPORTED; }
++NTSTATUS audio_decoder_flush( void *arg ) { return STATUS_NOT_SUPPORTED; }
++
++#endif /* HAVE_FFMPEG */
+diff --git a/dlls/winedmo/unix_private.h b/dlls/winedmo/unix_private.h
+index 577007e7..bcbc6eda 100644
+--- a/dlls/winedmo/unix_private.h
++++ b/dlls/winedmo/unix_private.h
+@@ -82,3 +82,12 @@ extern NTSTATUS audio_resampler_push( void * );
+ extern NTSTATUS audio_resampler_pull( void * );
+ extern NTSTATUS audio_resampler_drain( void * );
+ extern NTSTATUS audio_resampler_flush( void * );
++
++/* unix_decoder.c */
++extern NTSTATUS audio_decoder_check( void * );
++extern NTSTATUS audio_decoder_create( void * );
++extern NTSTATUS audio_decoder_destroy( void * );
++extern NTSTATUS audio_decoder_process_input( void * );
++extern NTSTATUS audio_decoder_process_output( void * );
++extern NTSTATUS audio_decoder_drain( void * );
++extern NTSTATUS audio_decoder_flush( void * );
+diff --git a/dlls/winedmo/unixlib.c b/dlls/winedmo/unixlib.c
+index 566c95d6..707fda8e 100644
+--- a/dlls/winedmo/unixlib.c
++++ b/dlls/winedmo/unixlib.c
+@@ -168,6 +168,14 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     X( audio_resampler_pull ),
+     X( audio_resampler_drain ),
+     X( audio_resampler_flush ),
++
++    X( audio_decoder_check ),
++    X( audio_decoder_create ),
++    X( audio_decoder_destroy ),
++    X( audio_decoder_process_input ),
++    X( audio_decoder_process_output ),
++    X( audio_decoder_drain ),
++    X( audio_decoder_flush ),
+ };
+ 
+ C_ASSERT(ARRAY_SIZE(__wine_unix_call_funcs) == unix_funcs_count);
+@@ -242,6 +250,14 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     X( audio_resampler_pull ),
+     X( audio_resampler_drain ),
+     X( audio_resampler_flush ),
++
++    X( audio_decoder_check ),
++    X( audio_decoder_create ),
++    X( audio_decoder_destroy ),
++    X( audio_decoder_process_input ),
++    X( audio_decoder_process_output ),
++    X( audio_decoder_drain ),
++    X( audio_decoder_flush ),
+ };
+ 
+ C_ASSERT(ARRAY_SIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count);
+diff --git a/dlls/winedmo/unixlib.h b/dlls/winedmo/unixlib.h
+index bd902f4a..edba779e 100644
+--- a/dlls/winedmo/unixlib.h
++++ b/dlls/winedmo/unixlib.h
+@@ -209,6 +209,49 @@ struct audio_resampler_op_params
+     struct winedmo_audio_resampler resampler;
+ };
+ 
++struct audio_decoder_check_params
++{
++    GUID subtype;
++};
++
++struct audio_decoder_create_params
++{
++    struct winedmo_audio_decoder_config cfg;
++    UINT64 extradata;
++    UINT32 extradata_size;
++    UINT32 pad;
++    struct winedmo_decoder decoder;
++};
++
++struct audio_decoder_destroy_params
++{
++    struct winedmo_decoder decoder;
++};
++
++struct audio_decoder_input_params
++{
++    struct winedmo_decoder decoder;
++    UINT64 data;
++    UINT32 size;
++    UINT32 flags;
++    INT64 pts;
++    INT64 duration;
++};
++
++struct audio_decoder_output_params
++{
++    struct winedmo_decoder decoder;
++    UINT64 dst;
++    UINT32 dst_capacity;
++    UINT32 pad;
++    struct winedmo_decoder_output_info info;
++};
++
++struct audio_decoder_op_params
++{
++    struct winedmo_decoder decoder;
++};
++
+ 
+ enum unix_funcs
+ {
+@@ -234,6 +277,14 @@ enum unix_funcs
+     unix_audio_resampler_drain,
+     unix_audio_resampler_flush,
+ 
++    unix_audio_decoder_check,
++    unix_audio_decoder_create,
++    unix_audio_decoder_destroy,
++    unix_audio_decoder_process_input,
++    unix_audio_decoder_process_output,
++    unix_audio_decoder_drain,
++    unix_audio_decoder_flush,
++
+     unix_funcs_count,
+ };
+ 
+diff --git a/dlls/winedmo/winedmo.spec b/dlls/winedmo/winedmo.spec
+index 3b54876b..3c51d238 100644
+--- a/dlls/winedmo/winedmo.spec
++++ b/dlls/winedmo/winedmo.spec
+@@ -15,3 +15,10 @@
+ @ cdecl winedmo_audio_resampler_pull(int64 ptr long ptr ptr)
+ @ cdecl winedmo_audio_resampler_drain(int64)
+ @ cdecl winedmo_audio_resampler_flush(int64)
++@ cdecl winedmo_audio_decoder_check(ptr)
++@ cdecl winedmo_audio_decoder_create(ptr ptr long ptr)
++@ cdecl winedmo_audio_decoder_destroy(ptr)
++@ cdecl winedmo_audio_decoder_process_input(int64 ptr)
++@ cdecl winedmo_audio_decoder_process_output(int64 ptr long ptr)
++@ cdecl winedmo_audio_decoder_drain(int64)
++@ cdecl winedmo_audio_decoder_flush(int64)
+diff --git a/dlls/wmadmod/Makefile.in b/dlls/wmadmod/Makefile.in
+index 5193a2cb..00ab64ca 100644
+--- a/dlls/wmadmod/Makefile.in
++++ b/dlls/wmadmod/Makefile.in
+@@ -1,6 +1,5 @@
+ MODULE    = wmadmod.dll
+-IMPORTS   = combase mfplat msdmo mfuuid dmoguids strmiids wmcodecdspuuid uuid
+-DELAYIMPORTS = winegstreamer
++IMPORTS   = combase mfplat msdmo mfuuid dmoguids strmiids wmcodecdspuuid uuid winedmo
+ 
+ SOURCES = \
+ 	wmadmod.c \
+diff --git a/dlls/wmadmod/wmadmod.c b/dlls/wmadmod/wmadmod.c
+index c3c6459c..3f52e04e 100644
+--- a/dlls/wmadmod/wmadmod.c
++++ b/dlls/wmadmod/wmadmod.c
+@@ -1,5 +1,7 @@
+ /*
+- * Copyright 2024 Rémi Bernon for CodeWeavers
++ * WMA Decoder DMO / MF Transform
++ *
++ * Copyright 2022-2024 Rémi Bernon for CodeWeavers
+  *
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Lesser General Public
+@@ -18,23 +20,1372 @@
+ 
+ #include <stddef.h>
+ #include <stdarg.h>
++#include <stdlib.h>
+ 
+ #define COBJMACROS
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winbase.h"
+ 
+ #include "dmoreg.h"
++#include "dmort.h"
+ #include "dshow.h"
++#include "ks.h"
++#include "ksmedia.h"
++#include "mediaerr.h"
+ #include "mfapi.h"
++#include "mferror.h"
+ #include "mfidl.h"
++#include "mfobjects.h"
++#include "mftransform.h"
+ #include "rpcproxy.h"
+ #include "wmcodecdsp.h"
+ 
+ #include "wine/debug.h"
++#include "wine/winedmo.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dmo);
+ 
+-extern HRESULT WINAPI winegstreamer_create_wma_decoder(IUnknown *outer, IUnknown **out);
++static const GUID MFAudioFormat_XMAudio2 = {0x00000166, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
++
++static const GUID *const wma_decoder_input_types[] =
++{
++    &MEDIASUBTYPE_MSAUDIO1,
++    &MFAudioFormat_WMAudioV8,
++    &MFAudioFormat_WMAudioV9,
++    &MFAudioFormat_WMAudio_Lossless,
++    &MFAudioFormat_XMAudio2,
++};
++
++static const GUID *const wma_decoder_output_types[] =
++{
++    &MFAudioFormat_Float,
++    &MFAudioFormat_PCM,
++};
++
++struct wma_decoder
++{
++    IUnknown IUnknown_inner;
++    IMFTransform IMFTransform_iface;
++    IMediaObject IMediaObject_iface;
++    IPropertyBag IPropertyBag_iface;
++    IUnknown *outer;
++    LONG refcount;
++
++    DMO_MEDIA_TYPE input_type;
++    DMO_MEDIA_TYPE output_type;
++
++    DWORD input_buf_size;
++    DWORD output_buf_size;
++
++    struct winedmo_decoder decoder;
++};
++
++static inline struct wma_decoder *impl_from_IUnknown(IUnknown *iface)
++{
++    return CONTAINING_RECORD(iface, struct wma_decoder, IUnknown_inner);
++}
++
++static HRESULT create_winedmo_decoder(const DMO_MEDIA_TYPE *input_type, const DMO_MEDIA_TYPE *output_type,
++        struct winedmo_decoder *out_dec)
++{
++    struct winedmo_audio_decoder_config cfg = {0};
++    const WAVEFORMATEX *in_wfx, *out_wfx;
++    const BYTE *extradata = NULL;
++    UINT32 extradata_size = 0;
++    NTSTATUS status;
++
++    out_dec->handle = 0;
++
++    if (!input_type->pbFormat || input_type->cbFormat < sizeof(WAVEFORMATEX) ||
++        !output_type->pbFormat || output_type->cbFormat < sizeof(WAVEFORMATEX))
++        return MF_E_INVALIDMEDIATYPE;
++
++    in_wfx = (const WAVEFORMATEX *)input_type->pbFormat;
++    out_wfx = (const WAVEFORMATEX *)output_type->pbFormat;
++
++    cfg.subtype = input_type->subtype;
++    cfg.channels = in_wfx->nChannels;
++    cfg.sample_rate = in_wfx->nSamplesPerSec;
++    cfg.bits_per_sample = in_wfx->wBitsPerSample;
++    cfg.block_align = in_wfx->nBlockAlign;
++    cfg.avg_bytes_per_sec = in_wfx->nAvgBytesPerSec;
++
++    if (in_wfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE && in_wfx->cbSize >= 22 &&
++            input_type->cbFormat >= sizeof(WAVEFORMATEXTENSIBLE))
++    {
++        cfg.channel_mask = ((const WAVEFORMATEXTENSIBLE *)in_wfx)->dwChannelMask;
++    }
++
++    if (in_wfx->cbSize && input_type->cbFormat > sizeof(WAVEFORMATEX))
++    {
++        UINT32 avail = input_type->cbFormat - sizeof(WAVEFORMATEX);
++        extradata = (const BYTE *)(in_wfx + 1);
++        extradata_size = in_wfx->cbSize < avail ? in_wfx->cbSize : avail;
++    }
++
++    if (IsEqualGUID(&output_type->subtype, &MFAudioFormat_Float))
++        cfg.output.format_tag = WAVE_FORMAT_IEEE_FLOAT;
++    else if (IsEqualGUID(&output_type->subtype, &MFAudioFormat_PCM))
++        cfg.output.format_tag = WAVE_FORMAT_PCM;
++    else
++        return MF_E_INVALIDMEDIATYPE;
++
++    cfg.output.channels = out_wfx->nChannels;
++    cfg.output.sample_rate = out_wfx->nSamplesPerSec;
++    cfg.output.bits_per_sample = out_wfx->wBitsPerSample
++            ? out_wfx->wBitsPerSample
++            : (cfg.output.format_tag == WAVE_FORMAT_IEEE_FLOAT ? 32 : 16);
++    if (out_wfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE && out_wfx->cbSize >= 22 &&
++            output_type->cbFormat >= sizeof(WAVEFORMATEXTENSIBLE))
++    {
++        cfg.output.channel_mask = ((const WAVEFORMATEXTENSIBLE *)out_wfx)->dwChannelMask;
++    }
++
++    status = winedmo_audio_decoder_create(&cfg, extradata, extradata_size, out_dec);
++    if (status)
++    {
++        WARN("winedmo_audio_decoder_create failed, status %#lx.\n", status);
++        return MF_E_INVALIDMEDIATYPE;
++    }
++
++    return S_OK;
++}
++
++static HRESULT try_create_decoder(struct wma_decoder *decoder)
++{
++    winedmo_audio_decoder_destroy(&decoder->decoder);
++    return create_winedmo_decoder(&decoder->input_type, &decoder->output_type, &decoder->decoder);
++}
++
++static HRESULT WINAPI unknown_QueryInterface(IUnknown *iface, REFIID iid, void **out)
++{
++    struct wma_decoder *decoder = impl_from_IUnknown(iface);
++
++    TRACE("iface %p, iid %s, out %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown))
++        *out = &decoder->IUnknown_inner;
++    else if (IsEqualGUID(iid, &IID_IMFTransform))
++        *out = &decoder->IMFTransform_iface;
++    else if (IsEqualGUID(iid, &IID_IMediaObject))
++        *out = &decoder->IMediaObject_iface;
++    else if (IsEqualIID(iid, &IID_IPropertyBag))
++        *out = &decoder->IPropertyBag_iface;
++    else
++    {
++        *out = NULL;
++        WARN("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(iid));
++        return E_NOINTERFACE;
++    }
++
++    IUnknown_AddRef((IUnknown *)*out);
++    return S_OK;
++}
++
++static ULONG WINAPI unknown_AddRef(IUnknown *iface)
++{
++    struct wma_decoder *decoder = impl_from_IUnknown(iface);
++    ULONG refcount = InterlockedIncrement(&decoder->refcount);
++
++    TRACE("iface %p increasing refcount to %lu.\n", decoder, refcount);
++
++    return refcount;
++}
++
++static ULONG WINAPI unknown_Release(IUnknown *iface)
++{
++    struct wma_decoder *decoder = impl_from_IUnknown(iface);
++    ULONG refcount = InterlockedDecrement(&decoder->refcount);
++
++    TRACE("iface %p decreasing refcount to %lu.\n", decoder, refcount);
++
++    if (!refcount)
++    {
++        winedmo_audio_decoder_destroy(&decoder->decoder);
++        MoFreeMediaType(&decoder->input_type);
++        MoFreeMediaType(&decoder->output_type);
++        free(decoder);
++    }
++
++    return refcount;
++}
++
++static const IUnknownVtbl unknown_vtbl =
++{
++    unknown_QueryInterface,
++    unknown_AddRef,
++    unknown_Release,
++};
++
++static struct wma_decoder *impl_from_IMFTransform(IMFTransform *iface)
++{
++    return CONTAINING_RECORD(iface, struct wma_decoder, IMFTransform_iface);
++}
++
++static HRESULT WINAPI transform_QueryInterface(IMFTransform *iface, REFIID iid, void **out)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++    return IUnknown_QueryInterface(decoder->outer, iid, out);
++}
++
++static ULONG WINAPI transform_AddRef(IMFTransform *iface)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++    return IUnknown_AddRef(decoder->outer);
++}
++
++static ULONG WINAPI transform_Release(IMFTransform *iface)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++    return IUnknown_Release(decoder->outer);
++}
++
++static HRESULT WINAPI transform_GetStreamLimits(IMFTransform *iface, DWORD *input_minimum,
++        DWORD *input_maximum, DWORD *output_minimum, DWORD *output_maximum)
++{
++    TRACE("iface %p, input_minimum %p, input_maximum %p, output_minimum %p, output_maximum %p.\n",
++            iface, input_minimum, input_maximum, output_minimum, output_maximum);
++    *input_minimum = *input_maximum = *output_minimum = *output_maximum = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetStreamCount(IMFTransform *iface, DWORD *inputs, DWORD *outputs)
++{
++    TRACE("iface %p, inputs %p, outputs %p.\n", iface, inputs, outputs);
++    *inputs = *outputs = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetStreamIDs(IMFTransform *iface, DWORD input_size, DWORD *inputs,
++        DWORD output_size, DWORD *outputs)
++{
++    TRACE("iface %p, input_size %lu, inputs %p, output_size %lu, outputs %p.\n", iface,
++            input_size, inputs, output_size, outputs);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetInputStreamInfo(IMFTransform *iface, DWORD id, MFT_INPUT_STREAM_INFO *info)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++
++    TRACE("iface %p, id %lu, info %p.\n", iface, id, info);
++
++    if (IsEqualGUID(&decoder->input_type.majortype, &GUID_NULL)
++            || IsEqualGUID(&decoder->output_type.majortype, &GUID_NULL))
++    {
++        memset(info, 0, sizeof(*info));
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++    }
++
++    info->hnsMaxLatency = 0;
++    info->dwFlags = 0;
++    info->cbSize = decoder->input_buf_size;
++    info->cbMaxLookahead = 0;
++    info->cbAlignment = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetOutputStreamInfo(IMFTransform *iface, DWORD id, MFT_OUTPUT_STREAM_INFO *info)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++
++    TRACE("iface %p, id %lu, info %p.\n", iface, id, info);
++
++    if (IsEqualGUID(&decoder->input_type.majortype, &GUID_NULL)
++            || IsEqualGUID(&decoder->output_type.majortype, &GUID_NULL))
++    {
++        memset(info, 0, sizeof(*info));
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++    }
++
++    info->dwFlags = 0;
++    info->cbSize = decoder->output_buf_size;
++    info->cbAlignment = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetAttributes(IMFTransform *iface, IMFAttributes **attributes)
++{
++    TRACE("iface %p, attributes %p.\n", iface, attributes);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetInputStreamAttributes(IMFTransform *iface, DWORD id, IMFAttributes **attributes)
++{
++    TRACE("iface %p, id %#lx, attributes %p.\n", iface, id, attributes);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetOutputStreamAttributes(IMFTransform *iface, DWORD id, IMFAttributes **attributes)
++{
++    TRACE("iface %p, id %#lx, attributes %p.\n", iface, id, attributes);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_DeleteInputStream(IMFTransform *iface, DWORD id)
++{
++    TRACE("iface %p, id %#lx.\n", iface, id);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_AddInputStreams(IMFTransform *iface, DWORD streams, DWORD *ids)
++{
++    TRACE("iface %p, streams %lu, ids %p.\n", iface, streams, ids);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetInputAvailableType(IMFTransform *iface, DWORD id, DWORD index,
++        IMFMediaType **type)
++{
++    FIXME("iface %p, id %lu, index %lu, type %p stub!\n", iface, id, index, type);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetOutputAvailableType(IMFTransform *iface, DWORD id, DWORD index,
++        IMFMediaType **type)
++{
++    UINT32 sample_size, block_alignment;
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++    IMFMediaType *media_type;
++    const GUID *output_type;
++    WAVEFORMATEX *wfx;
++    HRESULT hr;
++
++    TRACE("iface %p, id %lu, index %lu, type %p.\n", iface, id, index, type);
++
++    if (IsEqualGUID(&decoder->input_type.majortype, &GUID_NULL))
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    *type = NULL;
++
++    if (index >= ARRAY_SIZE(wma_decoder_output_types))
++        return MF_E_NO_MORE_TYPES;
++    output_type = wma_decoder_output_types[index];
++
++    if (FAILED(hr = MFCreateMediaType(&media_type)))
++        return hr;
++
++    if (FAILED(hr = IMFMediaType_SetGUID(media_type, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio)))
++        goto done;
++    if (FAILED(hr = IMFMediaType_SetGUID(media_type, &MF_MT_SUBTYPE, output_type)))
++        goto done;
++
++    if (IsEqualGUID(output_type, &MFAudioFormat_Float))
++        sample_size = 32;
++    else if (IsEqualGUID(output_type, &MFAudioFormat_PCM))
++        sample_size = 16;
++    else
++    {
++        FIXME("Subtype %s not implemented!\n", debugstr_guid(output_type));
++        hr = E_NOTIMPL;
++        goto done;
++    }
++
++    if (FAILED(hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, sample_size)))
++        goto done;
++
++    wfx = (WAVEFORMATEX *)decoder->input_type.pbFormat;
++    if (FAILED(hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_NUM_CHANNELS, wfx->nChannels)))
++        goto done;
++    if (FAILED(hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, wfx->nSamplesPerSec)))
++        goto done;
++
++    block_alignment = sample_size * wfx->nChannels / 8;
++    if (FAILED(hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, block_alignment)))
++        goto done;
++    if (FAILED(hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, wfx->nSamplesPerSec * block_alignment)))
++        goto done;
++
++    if (FAILED(hr = IMFMediaType_SetUINT32(media_type, &MF_MT_ALL_SAMPLES_INDEPENDENT, 1)))
++        goto done;
++    if (FAILED(hr = IMFMediaType_SetUINT32(media_type, &MF_MT_FIXED_SIZE_SAMPLES, 1)))
++        goto done;
++    if (FAILED(hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_PREFER_WAVEFORMATEX, 1)))
++        goto done;
++
++done:
++    if (SUCCEEDED(hr))
++        IMFMediaType_AddRef((*type = media_type));
++
++    IMFMediaType_Release(media_type);
++    return hr;
++}
++
++static HRESULT WINAPI transform_SetInputType(IMFTransform *iface, DWORD id, IMFMediaType *type, DWORD flags)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++    MF_ATTRIBUTE_TYPE item_type;
++    UINT32 block_alignment;
++    GUID major, subtype;
++    HRESULT hr;
++    ULONG i;
++
++    TRACE("iface %p, id %lu, type %p, flags %#lx.\n", iface, id, type, flags);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++
++    if (!type)
++    {
++        winedmo_audio_decoder_destroy(&decoder->decoder);
++        MoFreeMediaType(&decoder->output_type);
++        memset(&decoder->output_type, 0, sizeof(decoder->output_type));
++        MoFreeMediaType(&decoder->input_type);
++        memset(&decoder->input_type, 0, sizeof(decoder->input_type));
++        decoder->input_buf_size = 0;
++        decoder->output_buf_size = 0;
++        return S_OK;
++    }
++
++    if (FAILED(hr = IMFMediaType_GetGUID(type, &MF_MT_MAJOR_TYPE, &major)) ||
++        FAILED(hr = IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &subtype)))
++        return hr;
++
++    if (!IsEqualGUID(&major, &MFMediaType_Audio))
++        return MF_E_INVALIDMEDIATYPE;
++
++    for (i = 0; i < ARRAY_SIZE(wma_decoder_input_types); ++i)
++        if (IsEqualGUID(&subtype, wma_decoder_input_types[i]))
++            break;
++    if (i == ARRAY_SIZE(wma_decoder_input_types))
++        return MF_E_INVALIDMEDIATYPE;
++
++    if (FAILED(IMFMediaType_GetItemType(type, &MF_MT_USER_DATA, &item_type)) ||
++        item_type != MF_ATTRIBUTE_BLOB)
++        return MF_E_INVALIDMEDIATYPE;
++    if (FAILED(IMFMediaType_GetUINT32(type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &block_alignment)))
++        return MF_E_INVALIDMEDIATYPE;
++    if (FAILED(IMFMediaType_GetItemType(type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &item_type)) ||
++        item_type != MF_ATTRIBUTE_UINT32)
++        return MF_E_INVALIDMEDIATYPE;
++    if (FAILED(IMFMediaType_GetItemType(type, &MF_MT_AUDIO_NUM_CHANNELS, &item_type)) ||
++        item_type != MF_ATTRIBUTE_UINT32)
++        return MF_E_INVALIDMEDIATYPE;
++    if (flags & MFT_SET_TYPE_TEST_ONLY)
++        return S_OK;
++
++    winedmo_audio_decoder_destroy(&decoder->decoder);
++    MoFreeMediaType(&decoder->output_type);
++    memset(&decoder->output_type, 0, sizeof(decoder->output_type));
++    MoFreeMediaType(&decoder->input_type);
++    memset(&decoder->input_type, 0, sizeof(decoder->input_type));
++
++    if (SUCCEEDED(hr = MFInitAMMediaTypeFromMFMediaType(type, GUID_NULL, (AM_MEDIA_TYPE *)&decoder->input_type)))
++        decoder->input_buf_size = block_alignment;
++
++    return hr;
++}
++
++static HRESULT WINAPI transform_SetOutputType(IMFTransform *iface, DWORD id, IMFMediaType *type, DWORD flags)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++    UINT32 channel_count, block_alignment;
++    MF_ATTRIBUTE_TYPE item_type;
++    GUID major, subtype;
++    HRESULT hr;
++    ULONG i;
++
++    TRACE("iface %p, id %lu, type %p, flags %#lx.\n", iface, id, type, flags);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++
++    if (!type)
++    {
++        winedmo_audio_decoder_destroy(&decoder->decoder);
++        MoFreeMediaType(&decoder->output_type);
++        memset(&decoder->output_type, 0, sizeof(decoder->output_type));
++        decoder->output_buf_size = 0;
++        return S_OK;
++    }
++
++    if (IsEqualGUID(&decoder->input_type.majortype, &GUID_NULL))
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    if (FAILED(hr = IMFMediaType_GetGUID(type, &MF_MT_MAJOR_TYPE, &major)) ||
++        FAILED(hr = IMFMediaType_GetGUID(type, &MF_MT_SUBTYPE, &subtype)))
++        return hr;
++
++    if (!IsEqualGUID(&major, &MFMediaType_Audio))
++        return MF_E_INVALIDMEDIATYPE;
++
++    for (i = 0; i < ARRAY_SIZE(wma_decoder_output_types); ++i)
++        if (IsEqualGUID(&subtype, wma_decoder_output_types[i]))
++            break;
++    if (i == ARRAY_SIZE(wma_decoder_output_types))
++        return MF_E_INVALIDMEDIATYPE;
++
++    if (FAILED(IMFMediaType_GetItemType(type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &item_type)) ||
++        item_type != MF_ATTRIBUTE_UINT32)
++        return MF_E_INVALIDMEDIATYPE;
++    if (FAILED(IMFMediaType_GetItemType(type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &item_type)) ||
++        item_type != MF_ATTRIBUTE_UINT32)
++        return MF_E_INVALIDMEDIATYPE;
++    if (FAILED(IMFMediaType_GetUINT32(type, &MF_MT_AUDIO_NUM_CHANNELS, &channel_count)))
++        return MF_E_INVALIDMEDIATYPE;
++    if (FAILED(IMFMediaType_GetItemType(type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &item_type)) ||
++        item_type != MF_ATTRIBUTE_UINT32)
++        return MF_E_INVALIDMEDIATYPE;
++    if (FAILED(IMFMediaType_GetUINT32(type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &block_alignment)))
++        return MF_E_INVALIDMEDIATYPE;
++    if (flags & MFT_SET_TYPE_TEST_ONLY)
++        return S_OK;
++
++    MoFreeMediaType(&decoder->output_type);
++    memset(&decoder->output_type, 0, sizeof(decoder->output_type));
++
++    if (FAILED(hr = MFInitAMMediaTypeFromMFMediaType(type, GUID_NULL, (AM_MEDIA_TYPE *)&decoder->output_type)))
++        return hr;
++
++    decoder->output_buf_size = 1024 * block_alignment * channel_count;
++    if (decoder->output_buf_size < 0x10000)
++        decoder->output_buf_size = 0x10000;
++
++    if (FAILED(hr = try_create_decoder(decoder)))
++        goto failed;
++
++    return S_OK;
++
++failed:
++    MoFreeMediaType(&decoder->output_type);
++    memset(&decoder->output_type, 0, sizeof(decoder->output_type));
++    return hr;
++}
++
++static HRESULT WINAPI transform_GetInputCurrentType(IMFTransform *iface, DWORD id, IMFMediaType **type)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++
++    TRACE("iface %p, id %lu, type %p.\n", iface, id, type);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++    if (IsEqualGUID(&decoder->input_type.majortype, &GUID_NULL))
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    return MFCreateMediaTypeFromRepresentation(AM_MEDIA_TYPE_REPRESENTATION, &decoder->input_type, type);
++}
++
++static HRESULT WINAPI transform_GetOutputCurrentType(IMFTransform *iface, DWORD id, IMFMediaType **type)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++
++    TRACE("iface %p, id %lu, type %p.\n", iface, id, type);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++    if (IsEqualGUID(&decoder->output_type.majortype, &GUID_NULL))
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    return MFCreateMediaTypeFromRepresentation(AM_MEDIA_TYPE_REPRESENTATION, &decoder->output_type, type);
++}
++
++static HRESULT WINAPI transform_GetInputStatus(IMFTransform *iface, DWORD id, DWORD *flags)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++
++    TRACE("iface %p, id %lu, flags %p.\n", iface, id, flags);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++    if (!decoder->decoder.handle)
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    *flags = MFT_INPUT_STATUS_ACCEPT_DATA;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetOutputStatus(IMFTransform *iface, DWORD *flags)
++{
++    FIXME("iface %p, flags %p stub!\n", iface, flags);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_SetOutputBounds(IMFTransform *iface, LONGLONG lower, LONGLONG upper)
++{
++    TRACE("iface %p, lower %I64d, upper %I64d.\n", iface, lower, upper);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_ProcessEvent(IMFTransform *iface, DWORD id, IMFMediaEvent *event)
++{
++    FIXME("iface %p, id %lu, event %p stub!\n", iface, id, event);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_ProcessMessage(IMFTransform *iface, MFT_MESSAGE_TYPE message, ULONG_PTR param)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++
++    TRACE("iface %p, message %#x, param %p.\n", iface, message, (void *)param);
++
++    if (!decoder->decoder.handle)
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    switch (message)
++    {
++    case MFT_MESSAGE_COMMAND_DRAIN:
++        return winedmo_audio_decoder_drain(decoder->decoder) ? E_FAIL : S_OK;
++
++    case MFT_MESSAGE_COMMAND_FLUSH:
++        return winedmo_audio_decoder_flush(decoder->decoder) ? E_FAIL : S_OK;
++
++    case MFT_MESSAGE_NOTIFY_BEGIN_STREAMING:
++    case MFT_MESSAGE_NOTIFY_END_STREAMING:
++    case MFT_MESSAGE_NOTIFY_START_OF_STREAM:
++    case MFT_MESSAGE_NOTIFY_END_OF_STREAM:
++        return S_OK;
++
++    default:
++        FIXME("Ignoring message %#x.\n", message);
++        return S_OK;
++    }
++}
++
++static HRESULT WINAPI transform_ProcessInput(IMFTransform *iface, DWORD id, IMFSample *sample, DWORD flags)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++    struct winedmo_decoder_packet pkt = {0};
++    MFT_INPUT_STREAM_INFO info;
++    IMFMediaBuffer *buffer = NULL;
++    BYTE *data = NULL;
++    DWORD total_length = 0, cur_len = 0;
++    LONGLONG sample_time = 0, sample_dur = 0;
++    UINT32 discontinuity = 0;
++    NTSTATUS status;
++    HRESULT hr;
++
++    TRACE("iface %p, id %lu, sample %p, flags %#lx.\n", iface, id, sample, flags);
++
++    if (id)
++        return MF_E_INVALIDSTREAMNUMBER;
++    if (!decoder->decoder.handle)
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++    if (!sample)
++        return E_POINTER;
++
++    if (FAILED(hr = IMFTransform_GetInputStreamInfo(iface, 0, &info))
++            || FAILED(hr = IMFSample_GetTotalLength(sample, &total_length)))
++        return hr;
++
++    /* WMA transform uses fixed size input samples and ignores samples with invalid sizes */
++    if (info.cbSize && (total_length % info.cbSize))
++        return S_OK;
++
++    if (FAILED(hr = IMFSample_ConvertToContiguousBuffer(sample, &buffer)))
++        return hr;
++
++    if (FAILED(hr = IMFMediaBuffer_Lock(buffer, &data, NULL, &cur_len)))
++    {
++        IMFMediaBuffer_Release(buffer);
++        return hr;
++    }
++
++    pkt.data = data;
++    pkt.size = cur_len;
++    if (SUCCEEDED(IMFSample_GetSampleTime(sample, &sample_time)))
++    {
++        pkt.flags |= WINEDMO_DECODER_PKT_FLAG_HAS_PTS;
++        pkt.pts = sample_time;
++    }
++    if (SUCCEEDED(IMFSample_GetSampleDuration(sample, &sample_dur)))
++        pkt.duration = sample_dur;
++    if (SUCCEEDED(IMFSample_GetUINT32(sample, &MFSampleExtension_Discontinuity, &discontinuity)) && discontinuity)
++        pkt.flags |= WINEDMO_DECODER_PKT_FLAG_DISCONTINUITY;
++
++    status = winedmo_audio_decoder_process_input(decoder->decoder, &pkt);
++    IMFMediaBuffer_Unlock(buffer);
++    IMFMediaBuffer_Release(buffer);
++
++    return status ? E_FAIL : S_OK;
++}
++
++static HRESULT WINAPI transform_ProcessOutput(IMFTransform *iface, DWORD flags, DWORD count,
++        MFT_OUTPUT_DATA_BUFFER *samples, DWORD *status)
++{
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++    struct winedmo_decoder_output_info info = {0};
++    IMFMediaBuffer *buffer = NULL;
++    BYTE *data = NULL;
++    DWORD max_len = 0;
++    NTSTATUS ntstatus;
++    HRESULT hr;
++
++    TRACE("iface %p, flags %#lx, count %lu, samples %p, status %p.\n", iface, flags, count, samples, status);
++
++    if (count != 1)
++        return E_INVALIDARG;
++
++    if (!decoder->decoder.handle)
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++
++    *status = samples->dwStatus = 0;
++    if (!samples->pSample)
++    {
++        samples[0].dwStatus = MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE;
++        return MF_E_TRANSFORM_NEED_MORE_INPUT;
++    }
++
++    if (FAILED(hr = IMFSample_GetBufferByIndex(samples->pSample, 0, &buffer)))
++        return hr;
++
++    if (FAILED(hr = IMFMediaBuffer_Lock(buffer, &data, &max_len, NULL)))
++    {
++        IMFMediaBuffer_Release(buffer);
++        return hr;
++    }
++
++    ntstatus = winedmo_audio_decoder_process_output(decoder->decoder, data, max_len, &info);
++    IMFMediaBuffer_Unlock(buffer);
++
++    if (ntstatus == STATUS_NO_MORE_ENTRIES)
++    {
++        IMFMediaBuffer_SetCurrentLength(buffer, 0);
++        IMFMediaBuffer_Release(buffer);
++        samples->dwStatus = MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE;
++        return MF_E_TRANSFORM_NEED_MORE_INPUT;
++    }
++    if (ntstatus == STATUS_BUFFER_TOO_SMALL)
++    {
++        IMFMediaBuffer_SetCurrentLength(buffer, 0);
++        IMFMediaBuffer_Release(buffer);
++        return MF_E_BUFFERTOOSMALL;
++    }
++    if (ntstatus)
++    {
++        IMFMediaBuffer_SetCurrentLength(buffer, 0);
++        IMFMediaBuffer_Release(buffer);
++        samples->dwStatus = MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE;
++        return E_FAIL;
++    }
++
++    IMFMediaBuffer_SetCurrentLength(buffer, info.size);
++    IMFMediaBuffer_Release(buffer);
++
++    if (info.flags & WINEDMO_DECODER_OUT_FLAG_HAS_PTS)
++        IMFSample_SetSampleTime(samples->pSample, info.pts);
++    IMFSample_SetSampleDuration(samples->pSample, info.duration);
++    IMFSample_SetUINT32(samples->pSample, &MFSampleExtension_CleanPoint, 1);
++
++    if (info.remaining)
++        samples->dwStatus |= MFT_OUTPUT_DATA_BUFFER_INCOMPLETE;
++
++    return S_OK;
++}
++
++static const IMFTransformVtbl transform_vtbl =
++{
++    transform_QueryInterface,
++    transform_AddRef,
++    transform_Release,
++    transform_GetStreamLimits,
++    transform_GetStreamCount,
++    transform_GetStreamIDs,
++    transform_GetInputStreamInfo,
++    transform_GetOutputStreamInfo,
++    transform_GetAttributes,
++    transform_GetInputStreamAttributes,
++    transform_GetOutputStreamAttributes,
++    transform_DeleteInputStream,
++    transform_AddInputStreams,
++    transform_GetInputAvailableType,
++    transform_GetOutputAvailableType,
++    transform_SetInputType,
++    transform_SetOutputType,
++    transform_GetInputCurrentType,
++    transform_GetOutputCurrentType,
++    transform_GetInputStatus,
++    transform_GetOutputStatus,
++    transform_SetOutputBounds,
++    transform_ProcessEvent,
++    transform_ProcessMessage,
++    transform_ProcessInput,
++    transform_ProcessOutput,
++};
++
++static inline struct wma_decoder *impl_from_IMediaObject(IMediaObject *iface)
++{
++    return CONTAINING_RECORD(iface, struct wma_decoder, IMediaObject_iface);
++}
++
++static HRESULT WINAPI media_object_QueryInterface(IMediaObject *iface, REFIID iid, void **obj)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++    return IUnknown_QueryInterface(decoder->outer, iid, obj);
++}
++
++static ULONG WINAPI media_object_AddRef(IMediaObject *iface)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++    return IUnknown_AddRef(decoder->outer);
++}
++
++static ULONG WINAPI media_object_Release(IMediaObject *iface)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++    return IUnknown_Release(decoder->outer);
++}
++
++static HRESULT WINAPI media_object_GetStreamCount(IMediaObject *iface, DWORD *input, DWORD *output)
++{
++    TRACE("iface %p, input %p, output %p.\n", iface, input, output);
++    *input = *output = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_GetInputStreamInfo(IMediaObject *iface, DWORD index, DWORD *flags)
++{
++    TRACE("iface %p, index %lu, flags %p.\n", iface, index, flags);
++    if (index > 0)
++        return DMO_E_INVALIDSTREAMINDEX;
++    if (!flags)
++        return E_POINTER;
++    *flags = 0x1 | 0x2; /* DMO_INPUT_STREAMF_WHOLE_SAMPLES | DMO_INPUT_STREAMF_SINGLE_SAMPLE_PER_BUFFER */
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_GetOutputStreamInfo(IMediaObject *iface, DWORD index, DWORD *flags)
++{
++    TRACE("iface %p, index %lu, flags %p.\n", iface, index, flags);
++    if (index > 0)
++        return DMO_E_INVALIDSTREAMINDEX;
++    if (!flags)
++        return E_POINTER;
++    *flags = DMO_OUTPUT_STREAMF_WHOLE_SAMPLES;
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_GetInputType(IMediaObject *iface, DWORD index, DWORD type_index,
++        DMO_MEDIA_TYPE *type)
++{
++    TRACE("iface %p, index %lu, type_index %lu, type %p.\n", iface, index, type_index, type);
++
++    if (index > 0)
++        return DMO_E_INVALIDSTREAMINDEX;
++    if (type_index >= ARRAY_SIZE(wma_decoder_input_types))
++        return DMO_E_NO_MORE_ITEMS;
++    if (!type)
++        return S_OK;
++
++    memset(type, 0, sizeof(*type));
++    type->majortype = MFMediaType_Audio;
++    type->subtype = *wma_decoder_input_types[type_index];
++    type->bFixedSizeSamples = FALSE;
++    type->bTemporalCompression = TRUE;
++    type->lSampleSize = 0;
++
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_GetOutputType(IMediaObject *iface, DWORD index, DWORD type_index,
++        DMO_MEDIA_TYPE *type)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++    UINT32 depth = 16, channels, rate;
++    IMFMediaType *media_type;
++    HRESULT hr;
++
++    TRACE("iface %p, index %lu, type_index %lu, type %p.\n", iface, index, type_index, type);
++
++    if (index > 0)
++        return DMO_E_INVALIDSTREAMINDEX;
++    if (type_index >= 1)
++        return DMO_E_NO_MORE_ITEMS;
++    if (IsEqualGUID(&decoder->input_type.majortype, &GUID_NULL))
++        return DMO_E_TYPE_NOT_SET;
++    if (!type)
++        return S_OK;
++
++    if (FAILED(hr = MFCreateMediaTypeFromRepresentation(AM_MEDIA_TYPE_REPRESENTATION,
++            &decoder->input_type, &media_type)))
++        return hr;
++
++    if (SUCCEEDED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &depth))
++            && depth == 32)
++        hr = IMFMediaType_SetGUID(media_type, &MF_MT_SUBTYPE, &MFAudioFormat_Float);
++    else
++    {
++        depth = 16;
++        hr = IMFMediaType_SetGUID(media_type, &MF_MT_SUBTYPE, &MFAudioFormat_PCM);
++        if (SUCCEEDED(hr))
++            hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, depth);
++    }
++
++    if (SUCCEEDED(hr))
++        hr = IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_NUM_CHANNELS, &channels);
++    if (SUCCEEDED(hr))
++        hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, depth * channels / 8);
++
++    if (SUCCEEDED(hr))
++        hr = IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate);
++    if (SUCCEEDED(hr))
++        hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, depth * channels / 8 * rate);
++
++    if (SUCCEEDED(hr))
++        hr = IMFMediaType_DeleteItem(media_type, &MF_MT_USER_DATA);
++    if (SUCCEEDED(hr))
++        hr = MFInitAMMediaTypeFromMFMediaType(media_type, GUID_NULL, (AM_MEDIA_TYPE *)type);
++
++    IMFMediaType_Release(media_type);
++    return hr;
++}
++
++static HRESULT WINAPI media_object_SetInputType(IMediaObject *iface, DWORD index,
++        const DMO_MEDIA_TYPE *type, DWORD flags)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++
++    TRACE("iface %p, index %lu, type %p, flags %#lx.\n", iface, index, type, flags);
++
++    if (index > 0)
++        return DMO_E_INVALIDSTREAMINDEX;
++
++    if (flags & DMO_SET_TYPEF_CLEAR)
++    {
++        if (flags != DMO_SET_TYPEF_CLEAR)
++            return E_INVALIDARG;
++        MoFreeMediaType(&decoder->input_type);
++        memset(&decoder->input_type, 0, sizeof(decoder->input_type));
++        winedmo_audio_decoder_destroy(&decoder->decoder);
++        return S_OK;
++    }
++    if (!type)
++        return E_POINTER;
++    if (flags & ~DMO_SET_TYPEF_TEST_ONLY)
++        return E_INVALIDARG;
++
++    if (!IsEqualGUID(&type->majortype, &MEDIATYPE_Audio))
++        return DMO_E_TYPE_NOT_ACCEPTED;
++
++    if (flags & DMO_SET_TYPEF_TEST_ONLY)
++        return S_OK;
++
++    MoFreeMediaType(&decoder->input_type);
++    memset(&decoder->input_type, 0, sizeof(decoder->input_type));
++    MoCopyMediaType(&decoder->input_type, type);
++
++    winedmo_audio_decoder_destroy(&decoder->decoder);
++
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_SetOutputType(IMediaObject *iface, DWORD index,
++        const DMO_MEDIA_TYPE *type, DWORD flags)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++    struct winedmo_decoder new_decoder = {0};
++    unsigned int i;
++    HRESULT hr;
++
++    TRACE("iface %p, index %lu, type %p, flags %#lx.\n", iface, index, type, flags);
++
++    if (index > 0)
++        return DMO_E_INVALIDSTREAMINDEX;
++
++    if (flags & DMO_SET_TYPEF_CLEAR)
++    {
++        if (flags != DMO_SET_TYPEF_CLEAR)
++            return E_INVALIDARG;
++        MoFreeMediaType(&decoder->output_type);
++        memset(&decoder->output_type, 0, sizeof(decoder->output_type));
++        winedmo_audio_decoder_destroy(&decoder->decoder);
++        return S_OK;
++    }
++    if (!type)
++        return E_POINTER;
++    if (flags & ~DMO_SET_TYPEF_TEST_ONLY)
++        return E_INVALIDARG;
++
++    if (!IsEqualGUID(&type->majortype, &MEDIATYPE_Audio))
++        return DMO_E_TYPE_NOT_ACCEPTED;
++
++    for (i = 0; i < ARRAY_SIZE(wma_decoder_output_types); ++i)
++        if (IsEqualGUID(&type->subtype, wma_decoder_output_types[i]))
++            break;
++    if (i == ARRAY_SIZE(wma_decoder_output_types))
++        return DMO_E_TYPE_NOT_ACCEPTED;
++
++    if (IsEqualGUID(&decoder->input_type.majortype, &GUID_NULL))
++        return DMO_E_TYPE_NOT_SET;
++
++    if (!IsEqualGUID(&type->formattype, &FORMAT_WaveFormatEx))
++        return DMO_E_TYPE_NOT_ACCEPTED;
++
++    if (!decoder->input_type.pbFormat || !type->pbFormat ||
++        ((WAVEFORMATEX *)decoder->input_type.pbFormat)->nChannels !=
++            ((WAVEFORMATEX *)type->pbFormat)->nChannels)
++        return DMO_E_TYPE_NOT_ACCEPTED;
++
++    if (FAILED(hr = create_winedmo_decoder(&decoder->input_type, type, &new_decoder)))
++        return DMO_E_TYPE_NOT_ACCEPTED;
++
++    if (flags & DMO_SET_TYPEF_TEST_ONLY)
++    {
++        winedmo_audio_decoder_destroy(&new_decoder);
++        return S_OK;
++    }
++
++    MoFreeMediaType(&decoder->output_type);
++    memset(&decoder->output_type, 0, sizeof(decoder->output_type));
++    MoCopyMediaType(&decoder->output_type, type);
++
++    winedmo_audio_decoder_destroy(&decoder->decoder);
++    decoder->decoder = new_decoder;
++
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_GetInputCurrentType(IMediaObject *iface, DWORD index, DMO_MEDIA_TYPE *type)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++
++    TRACE("iface %p, index %lu, type %p.\n", iface, index, type);
++
++    if (index)
++        return DMO_E_INVALIDSTREAMINDEX;
++    if (IsEqualGUID(&decoder->input_type.majortype, &GUID_NULL))
++        return DMO_E_TYPE_NOT_SET;
++    if (!type)
++        return E_POINTER;
++    return MoCopyMediaType(type, &decoder->input_type);
++}
++
++static HRESULT WINAPI media_object_GetOutputCurrentType(IMediaObject *iface, DWORD index, DMO_MEDIA_TYPE *type)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++
++    TRACE("iface %p, index %lu, type %p.\n", iface, index, type);
++
++    if (index)
++        return DMO_E_INVALIDSTREAMINDEX;
++    if (IsEqualGUID(&decoder->output_type.majortype, &GUID_NULL))
++        return DMO_E_TYPE_NOT_SET;
++    if (!type)
++        return E_POINTER;
++    return MoCopyMediaType(type, &decoder->output_type);
++}
++
++static HRESULT WINAPI media_object_GetInputSizeInfo(IMediaObject *iface, DWORD index, DWORD *size,
++        DWORD *lookahead, DWORD *alignment)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++
++    TRACE("iface %p, index %lu, size %p, lookahead %p, alignment %p.\n", iface, index, size,
++            lookahead, alignment);
++
++    if (!size || !lookahead || !alignment)
++        return E_POINTER;
++    if (index > 0)
++        return DMO_E_INVALIDSTREAMINDEX;
++    if (IsEqualGUID(&decoder->input_type.majortype, &GUID_NULL))
++        return DMO_E_TYPE_NOT_SET;
++
++    *size = decoder->input_type.pbFormat ? ((WAVEFORMATEX *)decoder->input_type.pbFormat)->nBlockAlign : 0;
++    *lookahead = 0;
++    *alignment = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_GetOutputSizeInfo(IMediaObject *iface, DWORD index, DWORD *size, DWORD *alignment)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++
++    TRACE("iface %p, index %lu, size %p, alignment %p.\n", iface, index, size, alignment);
++
++    if (!size || !alignment)
++        return E_POINTER;
++    if (index > 0)
++        return DMO_E_INVALIDSTREAMINDEX;
++    if (IsEqualGUID(&decoder->output_type.majortype, &GUID_NULL))
++        return DMO_E_TYPE_NOT_SET;
++
++    *size = 8192;
++    *alignment = 1;
++
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_GetInputMaxLatency(IMediaObject *iface, DWORD index, REFERENCE_TIME *latency)
++{
++    FIXME("iface %p, index %lu, latency %p stub!\n", iface, index, latency);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI media_object_SetInputMaxLatency(IMediaObject *iface, DWORD index, REFERENCE_TIME latency)
++{
++    FIXME("iface %p, index %lu, latency %s stub!\n", iface, index, wine_dbgstr_longlong(latency));
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI media_object_Flush(IMediaObject *iface)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++
++    TRACE("iface %p.\n", iface);
++
++    if (!decoder->decoder.handle)
++        return DMO_E_TYPE_NOT_SET;
++
++    return winedmo_audio_decoder_flush(decoder->decoder) ? E_FAIL : S_OK;
++}
++
++static HRESULT WINAPI media_object_Discontinuity(IMediaObject *iface, DWORD index)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++
++    TRACE("iface %p, index %lu.\n", iface, index);
++
++    if (index > 0)
++        return DMO_E_INVALIDSTREAMINDEX;
++
++    if (decoder->decoder.handle)
++        winedmo_audio_decoder_drain(decoder->decoder);
++
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_AllocateStreamingResources(IMediaObject *iface)
++{
++    TRACE("iface %p.\n", iface);
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_FreeStreamingResources(IMediaObject *iface)
++{
++    TRACE("iface %p.\n", iface);
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_GetInputStatus(IMediaObject *iface, DWORD index, DWORD *flags)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++
++    TRACE("iface %p, index %lu, flags %p.\n", iface, index, flags);
++
++    if (index > 0)
++        return DMO_E_INVALIDSTREAMINDEX;
++    if (!flags)
++        return E_POINTER;
++    if (!decoder->decoder.handle)
++        return DMO_E_TYPE_NOT_SET;
++
++    *flags = DMO_INPUT_STATUSF_ACCEPT_DATA;
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_ProcessInput(IMediaObject *iface, DWORD index,
++        IMediaBuffer *buffer, DWORD flags, REFERENCE_TIME timestamp, REFERENCE_TIME timelength)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++    struct winedmo_decoder_packet pkt = {0};
++    BYTE *data = NULL;
++    DWORD len = 0;
++    NTSTATUS status;
++    HRESULT hr;
++
++    TRACE("iface %p, index %lu, buffer %p, flags %#lx, timestamp %s, timelength %s.\n", iface,
++             index, buffer, flags, wine_dbgstr_longlong(timestamp), wine_dbgstr_longlong(timelength));
++
++    if (index > 0)
++        return DMO_E_INVALIDSTREAMINDEX;
++    if (!decoder->decoder.handle)
++        return DMO_E_TYPE_NOT_SET;
++    if (!buffer)
++        return E_POINTER;
++
++    if (FAILED(hr = IMediaBuffer_GetBufferAndLength(buffer, &data, &len)))
++        return hr;
++
++    pkt.data = data;
++    pkt.size = len;
++    if (flags & DMO_INPUT_DATA_BUFFERF_TIME)
++    {
++        pkt.flags |= WINEDMO_DECODER_PKT_FLAG_HAS_PTS;
++        pkt.pts = timestamp;
++    }
++    if (flags & DMO_INPUT_DATA_BUFFERF_TIMELENGTH)
++        pkt.duration = timelength;
++
++    status = winedmo_audio_decoder_process_input(decoder->decoder, &pkt);
++    return status ? E_FAIL : S_OK;
++}
++
++static HRESULT WINAPI media_object_ProcessOutput(IMediaObject *iface, DWORD flags, DWORD count,
++        DMO_OUTPUT_DATA_BUFFER *buffers, DWORD *status)
++{
++    struct wma_decoder *decoder = impl_from_IMediaObject(iface);
++    struct winedmo_decoder_output_info info = {0};
++    BYTE *data = NULL;
++    DWORD cur_len = 0, max_len = 0;
++    NTSTATUS ntstatus;
++    HRESULT hr;
++
++    TRACE("iface %p, flags %#lx, count %lu, buffers %p, status %p.\n", iface, flags, count, buffers, status);
++
++    if (!decoder->decoder.handle)
++        return DMO_E_TYPE_NOT_SET;
++    if (count != 1 || !buffers)
++        return E_INVALIDARG;
++
++    if (status)
++        *status = 0;
++    buffers[0].dwStatus = 0;
++
++    if (!buffers[0].pBuffer)
++    {
++        if (flags & DMO_PROCESS_OUTPUT_DISCARD_WHEN_NO_BUFFER)
++        {
++            BYTE scratch[4096];
++            ntstatus = winedmo_audio_decoder_process_output(decoder->decoder, scratch, sizeof(scratch), &info);
++            if (ntstatus == STATUS_NO_MORE_ENTRIES)
++                return S_FALSE;
++            if (ntstatus)
++                return E_FAIL;
++            if (info.remaining)
++                buffers[0].dwStatus |= DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE;
++            return S_OK;
++        }
++        return E_POINTER;
++    }
++
++    if (FAILED(hr = IMediaBuffer_GetBufferAndLength(buffers[0].pBuffer, &data, &cur_len)) ||
++        FAILED(hr = IMediaBuffer_GetMaxLength(buffers[0].pBuffer, &max_len)))
++        return hr;
++
++    ntstatus = winedmo_audio_decoder_process_output(decoder->decoder, data, max_len, &info);
++    if (ntstatus == STATUS_NO_MORE_ENTRIES)
++    {
++        IMediaBuffer_SetLength(buffers[0].pBuffer, 0);
++        return S_FALSE;
++    }
++    if (ntstatus == STATUS_BUFFER_TOO_SMALL)
++    {
++        IMediaBuffer_SetLength(buffers[0].pBuffer, 0);
++        return E_INVALIDARG;
++    }
++    if (ntstatus)
++    {
++        IMediaBuffer_SetLength(buffers[0].pBuffer, 0);
++        return E_FAIL;
++    }
++
++    if (FAILED(hr = IMediaBuffer_SetLength(buffers[0].pBuffer, info.size)))
++        return hr;
++
++    buffers[0].dwStatus = DMO_OUTPUT_DATA_BUFFERF_SYNCPOINT | DMO_OUTPUT_DATA_BUFFERF_TIMELENGTH;
++    buffers[0].rtTimelength = info.duration;
++    if (info.flags & WINEDMO_DECODER_OUT_FLAG_HAS_PTS)
++    {
++        buffers[0].dwStatus |= DMO_OUTPUT_DATA_BUFFERF_TIME;
++        buffers[0].rtTimestamp = info.pts;
++    }
++    if (info.remaining)
++        buffers[0].dwStatus |= DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE;
++
++    return S_OK;
++}
++
++static HRESULT WINAPI media_object_Lock(IMediaObject *iface, LONG lock)
++{
++    FIXME("iface %p, lock %ld stub!\n", iface, lock);
++    return E_NOTIMPL;
++}
++
++static const IMediaObjectVtbl media_object_vtbl =
++{
++    media_object_QueryInterface,
++    media_object_AddRef,
++    media_object_Release,
++    media_object_GetStreamCount,
++    media_object_GetInputStreamInfo,
++    media_object_GetOutputStreamInfo,
++    media_object_GetInputType,
++    media_object_GetOutputType,
++    media_object_SetInputType,
++    media_object_SetOutputType,
++    media_object_GetInputCurrentType,
++    media_object_GetOutputCurrentType,
++    media_object_GetInputSizeInfo,
++    media_object_GetOutputSizeInfo,
++    media_object_GetInputMaxLatency,
++    media_object_SetInputMaxLatency,
++    media_object_Flush,
++    media_object_Discontinuity,
++    media_object_AllocateStreamingResources,
++    media_object_FreeStreamingResources,
++    media_object_GetInputStatus,
++    media_object_ProcessInput,
++    media_object_ProcessOutput,
++    media_object_Lock,
++};
++
++static inline struct wma_decoder *impl_from_IPropertyBag(IPropertyBag *iface)
++{
++    return CONTAINING_RECORD(iface, struct wma_decoder, IPropertyBag_iface);
++}
++
++static HRESULT WINAPI property_bag_QueryInterface(IPropertyBag *iface, REFIID iid, void **out)
++{
++    struct wma_decoder *filter = impl_from_IPropertyBag(iface);
++    return IUnknown_QueryInterface(filter->outer, iid, out);
++}
++
++static ULONG WINAPI property_bag_AddRef(IPropertyBag *iface)
++{
++    struct wma_decoder *filter = impl_from_IPropertyBag(iface);
++    return IUnknown_AddRef(filter->outer);
++}
++
++static ULONG WINAPI property_bag_Release(IPropertyBag *iface)
++{
++    struct wma_decoder *filter = impl_from_IPropertyBag(iface);
++    return IUnknown_Release(filter->outer);
++}
++
++static HRESULT WINAPI property_bag_Read(IPropertyBag *iface, const WCHAR *prop_name, VARIANT *value,
++        IErrorLog *error_log)
++{
++    FIXME("iface %p, prop_name %s, value %p, error_log %p stub!\n", iface, debugstr_w(prop_name), value, error_log);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI property_bag_Write(IPropertyBag *iface, const WCHAR *prop_name, VARIANT *value)
++{
++    FIXME("iface %p, prop_name %s, value %p stub!\n", iface, debugstr_w(prop_name), value);
++    return S_OK;
++}
++
++static const IPropertyBagVtbl property_bag_vtbl =
++{
++    property_bag_QueryInterface,
++    property_bag_AddRef,
++    property_bag_Release,
++    property_bag_Read,
++    property_bag_Write,
++};
++
++static HRESULT wma_decoder_create(IUnknown *outer, IUnknown **out)
++{
++    struct wma_decoder *decoder;
++
++    TRACE("outer %p, out %p.\n", outer, out);
++
++    if (!(decoder = calloc(1, sizeof(*decoder))))
++        return E_OUTOFMEMORY;
++
++    decoder->IUnknown_inner.lpVtbl = &unknown_vtbl;
++    decoder->IMFTransform_iface.lpVtbl = &transform_vtbl;
++    decoder->IMediaObject_iface.lpVtbl = &media_object_vtbl;
++    decoder->IPropertyBag_iface.lpVtbl = &property_bag_vtbl;
++    decoder->refcount = 1;
++    decoder->outer = outer ? outer : &decoder->IUnknown_inner;
++
++    *out = &decoder->IUnknown_inner;
++    TRACE("Created decoder %p\n", *out);
++    return S_OK;
++}
+ 
+ static HRESULT WINAPI wma_decoder_factory_CreateInstance(IClassFactory *iface, IUnknown *outer,
+         REFIID riid, void **out)
+@@ -46,7 +1397,7 @@ static HRESULT WINAPI wma_decoder_factory_CreateInstance(IClassFactory *iface, I
+         return E_NOINTERFACE;
+ 
+     *out = NULL;
+-    if (FAILED(hr = winegstreamer_create_wma_decoder(outer, &unk)))
++    if (FAILED(hr = wma_decoder_create(outer, &unk)))
+         return hr;
+ 
+     hr = IUnknown_QueryInterface(unk, riid, out);
+diff --git a/include/wine/winedmo.h b/include/wine/winedmo.h
+index ecff84a8..29493511 100644
+--- a/include/wine/winedmo.h
++++ b/include/wine/winedmo.h
+@@ -96,4 +96,56 @@ NTSTATUS CDECL winedmo_audio_resampler_pull( struct winedmo_audio_resampler resa
+ NTSTATUS CDECL winedmo_audio_resampler_drain( struct winedmo_audio_resampler resampler );
+ NTSTATUS CDECL winedmo_audio_resampler_flush( struct winedmo_audio_resampler resampler );
+ 
++struct winedmo_decoder { UINT64 handle; };
++
++struct winedmo_audio_decoder_config
++{
++    GUID subtype;
++    UINT32 channels;
++    UINT32 sample_rate;
++    UINT32 bits_per_sample;
++    UINT32 block_align;
++    UINT32 avg_bytes_per_sec;
++    UINT32 payload_type;      /* AAC HEAACWAVEINFO wPayloadType: 0=raw, 1=ADTS, 3=LOAS */
++    UINT32 channel_mask;      /* input channel mask (0 = default) */
++    struct winedmo_audio_format output;
++};
++
++#define WINEDMO_DECODER_PKT_FLAG_HAS_PTS       1
++#define WINEDMO_DECODER_PKT_FLAG_DISCONTINUITY 2
++
++struct winedmo_decoder_packet
++{
++    const void *data;
++    UINT32 size;
++    UINT32 flags;
++    INT64 pts;                /* 100ns MF units */
++    INT64 duration;           /* 100ns MF units */
++};
++
++#define WINEDMO_DECODER_OUT_FLAG_HAS_PTS       1
++
++struct winedmo_decoder_output_info
++{
++    UINT32 size;              /* bytes written to dst */
++    UINT32 remaining;         /* bytes still queued in FIFO after this read */
++    INT64 pts;                /* 100ns MF units */
++    INT64 duration;           /* 100ns MF units */
++    UINT32 flags;
++    UINT32 pad;
++};
++
++NTSTATUS CDECL winedmo_audio_decoder_check( const GUID *subtype );
++NTSTATUS CDECL winedmo_audio_decoder_create( const struct winedmo_audio_decoder_config *cfg,
++                                             const void *extradata, UINT32 extradata_size,
++                                             struct winedmo_decoder *out );
++NTSTATUS CDECL winedmo_audio_decoder_destroy( struct winedmo_decoder *dec );
++NTSTATUS CDECL winedmo_audio_decoder_process_input( struct winedmo_decoder dec,
++                                                    const struct winedmo_decoder_packet *pkt );
++NTSTATUS CDECL winedmo_audio_decoder_process_output( struct winedmo_decoder dec,
++                                                     void *dst, UINT32 dst_capacity,
++                                                     struct winedmo_decoder_output_info *info );
++NTSTATUS CDECL winedmo_audio_decoder_drain( struct winedmo_decoder dec );
++NTSTATUS CDECL winedmo_audio_decoder_flush( struct winedmo_decoder dec );
++
+ #endif /* __WINE_WINEDMO_H */
