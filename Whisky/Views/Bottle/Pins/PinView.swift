@@ -283,33 +283,49 @@ private struct WinePourOverlay: View {
     let progress: Double
     let colorScheme: ColorScheme
 
-    @State private var displayProgress: Double = 0
     @State private var startDate: Date = .now
+    @State private var fromProgress: Double = 0
+    @State private var toProgress: Double = 0
+    @State private var progressChangedAt: Date = .now
 
     var body: some View {
         TimelineView(.animation) { timeline in
-            let elapsed = Float(timeline.date.timeIntervalSince(startDate))
+            let now = timeline.date
+            let elapsed = Float(now.timeIntervalSince(startDate))
+            let t = min(1.0, max(0.0, now.timeIntervalSince(progressChangedAt) / 0.55))
+            let eased = 1.0 - pow(1.0 - t, 3.0)
+            let currentProgress = fromProgress + (toProgress - fromProgress) * eased
+
             GeometryReader { geo in
                 let size = geo.size
-                Color.clear
+                // Must use an opaque shape (not Color.clear) so SwiftUI rasterizes pixels
+                // and invokes the Metal .colorEffect shader on every frame.
+                Rectangle()
+                    .fill(.white)
                     .colorEffect(
                         ShaderLibrary.winePour(
                             .float2(size),
                             .float(elapsed),
-                            .float(Float(displayProgress)),
+                            .float(Float(currentProgress)),
                             .float(colorScheme == .dark ? 1.0 : 0.0)
                         )
                     )
             }
         }
         .onAppear {
-            startDate = .now
-            displayProgress = progress
+            let now = Date.now
+            startDate = now
+            fromProgress = 0
+            toProgress = progress
+            progressChangedAt = now
         }
         .onChange(of: progress) { _, newValue in
-            withAnimation(.easeOut(duration: 0.45)) {
-                displayProgress = newValue
-            }
+            let now = Date.now
+            let t = min(1.0, max(0.0, now.timeIntervalSince(progressChangedAt) / 0.55))
+            let eased = 1.0 - pow(1.0 - t, 3.0)
+            fromProgress = fromProgress + (toProgress - fromProgress) * eased
+            toProgress = newValue
+            progressChangedAt = now
         }
         .allowsHitTesting(false)
     }
