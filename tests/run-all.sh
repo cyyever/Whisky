@@ -292,6 +292,7 @@ if [ -x "$WINE" ]; then
             echo "PASS: zero winegstreamer.dll load verified"
         }
         run_case "dshow-ffmpeg" run_dshow_ffmpeg
+        run_case "runtime-media-asan" make -C "$PROJECT_DIR/runtime/media" test
         run_case "ws2_32-fd-write-rearm" \
             run_pe "ws2_32-fd-write-rearm" "tests/ws2_32-fd-write-rearm-test.c" "-lws2_32" "WINEMSYNC=1"
         run_case "rawinput-active-window" \

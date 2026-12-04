@@ -199,6 +199,13 @@ public enum GamingPlatformInstaller {
         bottle.url.appending(path: "Installers", directoryHint: .isDirectory)
     }
 
+    private static let downloadSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 120
+        config.timeoutIntervalForResource = 900
+        return URLSession(configuration: config)
+    }()
+
     private static func download(_ platform: GamingPlatform, in bottle: Bottle) async throws -> URL {
         let dir = cacheDirectory(for: bottle)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -215,7 +222,7 @@ public enum GamingPlatformInstaller {
         try? FileManager.default.removeItem(at: dest)
 
         Logger.wineKit.info("Downloading \(platform.name) installer from \(platform.installerURL)")
-        let (tempURL, response) = try await URLSession.shared.download(from: platform.installerURL)
+        let (tempURL, response) = try await downloadSession.download(from: platform.installerURL)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             try? FileManager.default.removeItem(at: tempURL)
             throw GamingPlatformError.badResponse(platform: platform.name, status: http.statusCode)
