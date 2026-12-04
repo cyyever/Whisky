@@ -86,7 +86,7 @@ struct PinView: View {
                 }
             }
             .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 112, maxHeight: 112, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(FlagonTheme.cardFill(for: colorScheme))

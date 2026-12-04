@@ -49,14 +49,20 @@ enum FlagonTheme {
 
     static func gold(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.83, green: 0.67, blue: 0.37)
-            : Color(red: 0.49, green: 0.36, blue: 0.15)
+            ? Color(red: 0.85, green: 0.69, blue: 0.39)
+            : Color(red: 0.42, green: 0.30, blue: 0.12)
+    }
+
+    static func colophon(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.86, green: 0.72, blue: 0.44).opacity(0.72)
+            : Color(red: 0.32, green: 0.23, blue: 0.10).opacity(0.88)
     }
 
     static func cardFill(for scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color.white.opacity(0.07)
-            : Color.white.opacity(0.96)
+            : Color.white
     }
 
     static func cardBorder(for scheme: ColorScheme) -> LinearGradient {
@@ -72,8 +78,8 @@ enum FlagonTheme {
         } else {
             return LinearGradient(
                 colors: [
-                    Color.black.opacity(0.12),
                     Color.black.opacity(0.09),
+                    Color.black.opacity(0.07),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -84,13 +90,13 @@ enum FlagonTheme {
     static func trayFill(for scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color.white.opacity(0.03)
-            : Color.black.opacity(0.045)
+            : Color.white.opacity(0.45)
     }
 
     static func trayBorder(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color.white.opacity(0.09)
-            : Color.black.opacity(0.12)
+            ? Color.white.opacity(0.12)
+            : Color.black.opacity(0.16)
     }
 
     static func statusFill(for scheme: ColorScheme) -> Color {

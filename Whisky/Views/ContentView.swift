@@ -73,10 +73,10 @@ struct ContentView: View {
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     Text(verbatim: "莫使金樽空对月")
-                        .font(FlagonTheme.sealFont(size: 17))
-                        .tracking(5)
-                        .foregroundStyle(gold.opacity(colorScheme == .dark ? 0.42 : 0.65))
-                        .padding(.bottom, 12)
+                        .font(FlagonTheme.sealFont(size: 24))
+                        .tracking(8)
+                        .foregroundStyle(FlagonTheme.colophon(for: colorScheme))
+                        .padding(.bottom, 14)
                         .padding(.top, 4)
                         .allowsHitTesting(false)
                 }
@@ -165,9 +165,9 @@ struct ContentView: View {
             }
             .accessibilityIdentifier("bottle.chooseFile")
         } label: {
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 Image(systemName: "plus.circle")
-                    .font(.system(size: 26, weight: .light))
+                    .font(.system(size: 24, weight: .light))
                     .foregroundStyle(addCardHovered ? gold : .secondary)
                 Text("button.addProgram")
                     .font(.callout.weight(.medium))
@@ -175,8 +175,8 @@ struct ContentView: View {
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
             }
-            .frame(maxWidth: .infinity, minHeight: 112)
             .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 112, maxHeight: 112)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(
