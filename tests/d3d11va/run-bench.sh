@@ -18,8 +18,11 @@ clang -O2 -ObjC -I"$ROOT" -I"$ROOT/vendor/mullion/src/winemetal" -I"$ROOT/vendor
 echo "=== Running host VideoToolbox Zero-Copy vs CPU Fallback benchmark ==="
 /tmp/d3d11va-bench-host
 
-echo "=== Running end-to-end Wine x86_64 D3D11VA 1080p Zero-Copy benchmark ==="
+echo "=== Running end-to-end Wine x86_64 D3D11VA 1080p Async Zero-Copy benchmark ==="
 WINEPREFIX="$BOTTLE" WINEDEBUG=-all "$WINE64" /tmp/d3d11va-wine-bench.exe
+
+echo "=== Running end-to-end Wine x86_64 D3D11VA 1080p Sync Zero-Copy benchmark (MULLION_VT_SYNC=1) ==="
+MULLION_VT_SYNC=1 WINEPREFIX="$BOTTLE" WINEDEBUG=-all "$WINE64" /tmp/d3d11va-wine-bench.exe
 
 echo "=== Running end-to-end Wine x86_64 D3D11VA 1080p CPU-Fallback benchmark (MULLION_VT_NO_ZEROCOPY=1) ==="
 MULLION_VT_NO_ZEROCOPY=1 WINEPREFIX="$BOTTLE" WINEDEBUG=-all "$WINE64" /tmp/d3d11va-wine-bench.exe

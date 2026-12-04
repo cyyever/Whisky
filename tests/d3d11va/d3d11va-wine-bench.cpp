@@ -324,6 +324,20 @@ int main(void) {
   stream.pInputSurface = vp_in;
   assert(SUCCEEDED(vctx1->VideoProcessorBlt(vp, vp_out, 0, 1, &stream)));
 
+  /* Benchmark 120-frame pipelined Decode + VideoProcessorBlt (NV12 -> BGRA8) */
+  double pt0 = qpc_ms();
+  for (int i = 0; i < FRAMES; i++) {
+    decode_hevc_one();
+    assert(SUCCEEDED(vctx1->VideoProcessorBlt(vp, vp_out, 0, 1, &stream)));
+  }
+  double pelapsed = qpc_ms() - pt0;
+  printf(
+      "[Wine x86_64 Pipelined 1080p HEVC Decode + VideoProcessorBlt NV12->BGRA8, %d frames]\n"
+      "  Total: %.2f ms  |  Avg: %.2f ms/frame  |  Throughput: %.1f fps\n",
+      FRAMES, pelapsed, pelapsed / FRAMES, 1000.0 * FRAMES / pelapsed
+  );
+
+  /* Read back last frame immediately after async pipeline to verify GPU FIFO ordering */
   D3D11_TEXTURE2D_DESC rgb_staging_desc = rgb_desc;
   rgb_staging_desc.Usage = D3D11_USAGE_STAGING;
   rgb_staging_desc.BindFlags = 0;
