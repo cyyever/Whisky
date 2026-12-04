@@ -18,6 +18,7 @@
 
 import CryptoKit
 import Foundation
+import Synchronization
 import os.log
 
 /// A PC gaming storefront whose official installer Whisky can fetch and run into
@@ -148,11 +149,17 @@ public enum GamingPlatformInstaller {
     /// launched: these installers only lay down a bootstrapper, and the real
     /// client is fetched by its own first-run self-update, so stopping at
     /// "installed" leaves the user with a stub that looks finished but isn't.
-    public static func install(_ platform: GamingPlatform, in bottle: Bottle) async throws {
+    public static func install(
+        _ platform: GamingPlatform, in bottle: Bottle,
+        onStatus: (@Sendable (String) -> Void)? = nil
+    ) async throws {
         if platform.requiresDotNet {
             try await WineMonoInstaller.ensureInstalled(in: bottle)
         }
-        let installer = try await download(platform, in: bottle)
+        let installer = try await download(platform, in: bottle, onStatus: onStatus)
+        onStatus?(
+            String(format: NSLocalizedString("menu.platformInstalling", comment: ""), platform.name)
+        )
         // waitForExit so we only report done once the installer has actually
         // finished — `start` alone is non-blocking.
         try await Wine.runProgram(
@@ -202,11 +209,19 @@ public enum GamingPlatformInstaller {
     private static let downloadSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 120
-        config.timeoutIntervalForResource = 900
+        config.httpMaximumConnectionsPerHost = 8
         return URLSession(configuration: config)
     }()
 
-    private static func download(_ platform: GamingPlatform, in bottle: Bottle) async throws -> URL {
+    private static let rangeThresholdBytes: Int64 = 8 * 1024 * 1024
+    private static let rangeChunkBytes: Int64 = 4 * 1024 * 1024
+    private static let rangeWorkers: Int = 8
+    private static let rangeMaxRetries: Int = 3
+
+    private static func download(
+        _ platform: GamingPlatform, in bottle: Bottle,
+        onStatus: (@Sendable (String) -> Void)? = nil
+    ) async throws -> URL {
         let dir = cacheDirectory(for: bottle)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let dest = dir.appending(path: platform.installerFilename)
@@ -222,13 +237,29 @@ public enum GamingPlatformInstaller {
         try? FileManager.default.removeItem(at: dest)
 
         Logger.wineKit.info("Downloading \(platform.name) installer from \(platform.installerURL)")
-        let (tempURL, response) = try await downloadSession.download(from: platform.installerURL)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            try? FileManager.default.removeItem(at: tempURL)
-            throw GamingPlatformError.badResponse(platform: platform.name, status: http.statusCode)
+
+        // Probe with HEAD to resolve redirects and check Accept-Ranges + Content-Length.
+        if let probe = await probeRangeSupport(for: platform.installerURL),
+            probe.acceptsRanges, probe.totalBytes >= rangeThresholdBytes
+        {
+            Logger.wineKit.info(
+                "Using \(rangeWorkers)-connection HTTP Range download for \(platform.name) (\(probe.totalBytes) bytes)"
+            )
+            try await downloadRanged(
+                from: probe.finalURL, totalBytes: probe.totalBytes, to: dest,
+                platformName: platform.name, onStatus: onStatus
+            )
+        } else {
+            onStatus?("Downloading \(platform.name)…")
+            let (tempURL, response) = try await downloadSession.download(from: platform.installerURL)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                try? FileManager.default.removeItem(at: tempURL)
+                throw GamingPlatformError.badResponse(platform: platform.name, status: http.statusCode)
+            }
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: tempURL, to: dest)
         }
-        try? FileManager.default.removeItem(at: dest)
-        try FileManager.default.moveItem(at: tempURL, to: dest)
+
         // A 200 can still carry an HTML error page — reject anything that isn't a
         // PE (.exe: "MZ") or MSI compound file (0xD0CF11E0).
         guard isValidInstaller(dest) else {
@@ -236,6 +267,177 @@ public enum GamingPlatformInstaller {
             throw GamingPlatformError.corruptDownload(platform: platform.name)
         }
         return dest
+    }
+
+    private struct RangeProbe: Sendable {
+        let finalURL: URL
+        let totalBytes: Int64
+        let acceptsRanges: Bool
+    }
+
+    private static func probeRangeSupport(for url: URL) async -> RangeProbe? {
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        guard let (_, response) = try? await downloadSession.data(for: req),
+            let http = response as? HTTPURLResponse,
+            (200...299).contains(http.statusCode),
+            let finalURL = http.url
+        else { return nil }
+        let total = http.expectedContentLength
+        let acceptRanges = (http.value(forHTTPHeaderField: "Accept-Ranges") ?? "").lowercased()
+        return RangeProbe(
+            finalURL: finalURL,
+            totalBytes: total,
+            acceptsRanges: total > 0 && acceptRanges.contains("bytes")
+        )
+    }
+
+    private final class RangeDownloadState: Sendable {
+        let chunks: [(Int64, Int64)]
+        let nextIndex = Mutex<Int>(0)
+        let downloaded = Mutex<Int64>(0)
+        let lastReport = Mutex<Date>(.distantPast)
+
+        init(chunks: [(Int64, Int64)]) {
+            self.chunks = chunks
+        }
+
+        func takeNext() -> (Int64, Int64)? {
+            nextIndex.withLock { i in
+                guard i < chunks.count else { return nil }
+                let item = chunks[i]
+                i += 1
+                return item
+            }
+        }
+
+        func recordBytes(_ count: Int, totalBytes: Int64) -> Int64? {
+            let done = downloaded.withLock { acc -> Int64 in
+                acc += Int64(count)
+                return acc
+            }
+            let shouldReport = lastReport.withLock { prev -> Bool in
+                let now = Date()
+                if now.timeIntervalSince(prev) >= 0.25 || done >= totalBytes {
+                    prev = now
+                    return true
+                }
+                return false
+            }
+            return shouldReport ? done : nil
+        }
+    }
+
+    private static func downloadRanged(
+        from url: URL, totalBytes: Int64, to dest: URL,
+        platformName: String, onStatus: (@Sendable (String) -> Void)?
+    ) async throws {
+        let partURL = dest.appendingPathExtension("part")
+        try? FileManager.default.removeItem(at: partURL)
+
+        let fd = open(partURL.path, O_CREAT | O_RDWR | O_TRUNC, 0o644)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        defer { close(fd) }
+        guard ftruncate(fd, off_t(totalBytes)) == 0 else {
+            let err = Int(errno)
+            try? FileManager.default.removeItem(at: partURL)
+            throw NSError(domain: NSPOSIXErrorDomain, code: err)
+        }
+
+        var chunks: [(Int64, Int64)] = []
+        var offset: Int64 = 0
+        while offset < totalBytes {
+            let end = min(offset + rangeChunkBytes - 1, totalBytes - 1)
+            chunks.append((offset, end))
+            offset = end + 1
+        }
+
+        let state = RangeDownloadState(chunks: chunks)
+        let totalMB = Double(totalBytes) / (1024 * 1024)
+        onStatus?(String(format: "Downloading %@… 0 / %.0f MB (0%%)", platformName, totalMB))
+
+        do {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                let workerCount = min(rangeWorkers, chunks.count)
+                for _ in 0..<workerCount {
+                    group.addTask {
+                        while let (start, end) = state.takeNext() {
+                            try Task.checkCancellation()
+                            let expectedLen = Int(end - start + 1)
+
+                            let data = try await fetchRangeWithRetry(
+                                url: url, start: start, end: end,
+                                expectedLen: expectedLen, platformName: platformName
+                            )
+                            try writeAll(fd: fd, data: data, at: off_t(start))
+
+                            if let done = state.recordBytes(data.count, totalBytes: totalBytes) {
+                                let doneMB = Double(done) / (1024 * 1024)
+                                let pct = min(100, Int((Double(done) * 100.0 / Double(totalBytes)).rounded()))
+                                onStatus?(
+                                    String(
+                                        format: "Downloading %@… %.0f / %.0f MB (%d%%)",
+                                        platformName, doneMB, totalMB, pct
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                try await group.waitForAll()
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: partURL)
+            throw error
+        }
+
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.moveItem(at: partURL, to: dest)
+    }
+
+    private static func fetchRangeWithRetry(
+        url: URL, start: Int64, end: Int64, expectedLen: Int, platformName: String
+    ) async throws -> Data {
+        var lastError: Error?
+        for attempt in 0..<rangeMaxRetries {
+            do {
+                var req = URLRequest(url: url)
+                req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
+                let (data, response) = try await downloadSession.data(for: req)
+                if let http = response as? HTTPURLResponse,
+                    http.statusCode != 206 && http.statusCode != 200
+                {
+                    throw GamingPlatformError.badResponse(platform: platformName, status: http.statusCode)
+                }
+                if data.count != expectedLen {
+                    throw GamingPlatformError.corruptDownload(platform: platformName)
+                }
+                return data
+            } catch {
+                lastError = error
+                if attempt + 1 < rangeMaxRetries {
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+        }
+        throw lastError ?? GamingPlatformError.corruptDownload(platform: platformName)
+    }
+
+    private static func writeAll(fd: Int32, data: Data, at offset: off_t) throws {
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < data.count {
+                let n = pwrite(fd, base.advanced(by: written), data.count - written, offset + off_t(written))
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                written += n
+            }
+        }
     }
 
     /// True if `url` exists and begins with an installer magic number: "MZ" for a

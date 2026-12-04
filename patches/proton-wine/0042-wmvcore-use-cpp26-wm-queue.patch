@@ -1,0 +1,485 @@
+Subject: [PATCH] wmvcore: delegate sync_reader sample queue to C++26 wm_queue
+
+Replace the inline struct wm_sample / Wine list FIFO, monotonic audio PTS
+tracking, and aligned chunk detachment logic in dlls/wmvcore/sync_reader.c
+with the standalone C++26 + RAII runtime/media/wm_queue static library
+(libflagon_wmqueue-{i386,x86_64}.a).
+
+---
+--- a/dlls/wmvcore/Makefile.in
++++ b/dlls/wmvcore/Makefile.in
+@@ -2,7 +2,10 @@
+ IMPORTLIB = wmvcore
+ IMPORTS   = kernel32 combase winedmo uuid
+ 
++EXTRAINCL = -I$(top_srcdir)/../../runtime/media
+ EXTRADLLFLAGS = -Wb,--prefer-native
++i386_EXTRADLLFLAGS = -Wl,--whole-archive $(top_srcdir)/../../runtime/media/build/libflagon_wmqueue-i386.a -Wl,--no-whole-archive
++x86_64_EXTRADLLFLAGS = -Wl,--whole-archive $(top_srcdir)/../../runtime/media/build/libflagon_wmqueue-x86_64.a -Wl,--no-whole-archive
+ 
+ SOURCES = \
+ 	async_reader.c \
+--- a/dlls/wmvcore/sync_reader.c
++++ b/dlls/wmvcore/sync_reader.c
+@@ -47,9 +47,12 @@
+ #include "mediaobj.h"
+ #include "uuids.h"
+ 
+-#include "wine/list.h"
+ #include "wine/winedmo.h"
++#include "wm_queue.h"
+ 
++C_ASSERT(WM_SF_CLEANPOINT == FLAGON_WM_SF_CLEANPOINT &&
++         WM_SF_DISCONTINUITY == FLAGON_WM_SF_DISCONTINUITY);
++
+ WINE_DEFAULT_DEBUG_CHANNEL(wmvcore);
+ 
+ #define WM_AUDIO_MAX_CHUNK 16384u
+@@ -269,18 +272,7 @@
+     return stride * height;
+ }
+ 
+-/* ---- Queued sample FIFO ---- */
+-
+-struct wm_sample
+-{
+-    struct list entry;
+-    BYTE *data;
+-    DWORD size;
+-    DWORD offset;
+-    QWORD pts;
+-    QWORD duration;
+-    DWORD flags;
+-};
++/* ---- Stream and reader state ---- */
+ 
+ struct wm_reader;
+ 
+@@ -324,7 +316,6 @@
+     DWORD out_sample_rate;
+     WORD out_bits_per_sample;
+     DWORD out_channel_mask;
+-    QWORD next_audio_pts;
+ 
+     /* Lazily created FFmpeg-backed decoders / converters */
+     struct winedmo_decoder decoder;
+@@ -333,8 +324,8 @@
+     BOOL decoder_ready;
+     BOOL decoder_failed;
+ 
+-    /* Per-stream decoded/compressed sample FIFO */
+-    struct list samples;
++    /* Per-stream decoded/compressed sample FIFO (C++26 RAII queue) */
++    flagon_wm_queue_t *queue;
+ 
+     IWMReaderAllocatorEx *output_allocator;
+     IWMReaderAllocatorEx *stream_allocator;
+@@ -2004,16 +1995,14 @@
+ 
+ /* ---- Stream FIFO, decoder, and cleanup helpers ---- */
+ 
+-static void wm_stream_clear_samples(struct wm_stream *stream)
++static DWORD wm_stream_take_flags(struct wm_stream *stream, DWORD flags)
+ {
+-    struct wm_sample *sample, *next;
+-
+-    LIST_FOR_EACH_ENTRY_SAFE(sample, next, &stream->samples, struct wm_sample, entry)
++    if (stream->discontinuity)
+     {
+-        list_remove(&sample->entry);
+-        free(sample->data);
+-        free(sample);
++        flags |= WM_SF_DISCONTINUITY;
++        stream->discontinuity = FALSE;
+     }
++    return flags;
+ }
+ 
+ static void wm_stream_destroy_decoders(struct wm_stream *stream)
+@@ -2046,44 +2035,6 @@
+     if (stream->audio_resampler.handle)
+         winedmo_audio_resampler_flush(stream->audio_resampler);
+     stream->draining = FALSE;
+-    stream->next_audio_pts = 0;
+-}
+-
+-static BOOL wm_stream_enqueue_owned(struct wm_stream *stream, BYTE *data, DWORD size,
+-                                    QWORD pts, QWORD duration, DWORD flags)
+-{
+-    struct wm_sample *s;
+-
+-    if (!(s = calloc(1, sizeof(*s))))
+-    {
+-        free(data);
+-        return FALSE;
+-    }
+-    s->data = data;
+-    s->size = size;
+-    s->offset = 0;
+-    s->pts = pts;
+-    s->duration = duration;
+-    s->flags = flags;
+-    if (stream->discontinuity)
+-    {
+-        s->flags |= WM_SF_DISCONTINUITY;
+-        stream->discontinuity = FALSE;
+-    }
+-    list_add_tail(&stream->samples, &s->entry);
+-    return TRUE;
+-}
+-
+-static BOOL wm_stream_enqueue_copy(struct wm_stream *stream, const void *data, DWORD size,
+-                                   QWORD pts, QWORD duration, DWORD flags)
+-{
+-    BYTE *copy;
+-
+-    if (!(copy = malloc(size ? size : 1)))
+-        return FALSE;
+-    if (size)
+-        memcpy(copy, data, size);
+-    return wm_stream_enqueue_owned(stream, copy, size, pts, duration, flags);
+ }
+ 
+ static INT32 wm_stream_video_out_stride(const struct wm_stream *stream)
+@@ -2286,8 +2237,9 @@
+         {
+             QWORD pts = (info.flags & WINEDMO_DECODER_OUT_FLAG_HAS_PTS) && info.pts >= 0 ? (QWORD)info.pts : 0;
+             QWORD dur = info.duration > 0 ? (QWORD)info.duration : default_dur;
+-            DWORD flags = (info.flags & WINEDMO_DECODER_OUT_FLAG_KEYFRAME) ? WM_SF_CLEANPOINT : 0;
+-            wm_stream_enqueue_owned(stream, buf, info.size, pts, dur, flags);
++            DWORD flags = wm_stream_take_flags(stream, (info.flags & WINEDMO_DECODER_OUT_FLAG_KEYFRAME) ? WM_SF_CLEANPOINT : 0);
++            flagon_wm_queue_push(stream->queue, buf, info.size, pts, dur, flags);
++            free(buf);
+         }
+     }
+ }
+@@ -2323,14 +2275,11 @@
+ 
+         {
+             QWORD dur = info.duration > 0 ? (QWORD)info.duration : ((QWORD)info.size * 10000000 / avg_bytes);
+-            QWORD pts;
+-            if ((info.flags & WINEDMO_DECODER_OUT_FLAG_HAS_PTS) && info.pts >= 0 &&
+-                ((QWORD)info.pts > 0 || stream->next_audio_pts == 0))
+-                pts = (QWORD)info.pts;
+-            else
+-                pts = stream->next_audio_pts;
+-            stream->next_audio_pts = pts + dur;
+-            wm_stream_enqueue_owned(stream, buf, info.size, pts, dur, WM_SF_CLEANPOINT);
++            int has_pts = (info.flags & WINEDMO_DECODER_OUT_FLAG_HAS_PTS) && info.pts >= 0;
++            QWORD pts = has_pts ? (QWORD)info.pts : 0;
++            DWORD flags = wm_stream_take_flags(stream, WM_SF_CLEANPOINT);
++            flagon_wm_queue_push_audio(stream->queue, buf, info.size, has_pts, pts, dur, flags);
++            free(buf);
+         }
+     }
+ }
+@@ -2361,7 +2310,9 @@
+ 
+         {
+             QWORD dur = (QWORD)out_size * 10000000 / avg_bytes;
+-            wm_stream_enqueue_owned(stream, buf, out_size, cur_pts, dur, WM_SF_CLEANPOINT);
++            DWORD flags = wm_stream_take_flags(stream, WM_SF_CLEANPOINT);
++            flagon_wm_queue_push(stream->queue, buf, out_size, cur_pts, dur, flags);
++            free(buf);
+             cur_pts += dur;
+         }
+         if (!remaining)
+@@ -2378,7 +2329,7 @@
+ 
+     if (stream->read_compressed)
+     {
+-        wm_stream_enqueue_copy(stream, data, size, qpts, qdur, flags);
++        flagon_wm_queue_push(stream->queue, data, size, qpts, qdur, wm_stream_take_flags(stream, flags));
+         return;
+     }
+ 
+@@ -2396,14 +2347,13 @@
+                 if (dst)
+                 {
+                     if (!winedmo_video_converter_convert(stream->video_converter, data, size, dst, dst_size))
+-                        wm_stream_enqueue_owned(stream, dst, dst_size, qpts, qdur, flags);
+-                    else
+-                        free(dst);
++                        flagon_wm_queue_push(stream->queue, dst, dst_size, qpts, qdur, wm_stream_take_flags(stream, flags));
++                    free(dst);
+                 }
+             }
+             else
+             {
+-                wm_stream_enqueue_copy(stream, data, size, qpts, qdur, flags);
++                flagon_wm_queue_push(stream->queue, data, size, qpts, qdur, wm_stream_take_flags(stream, flags));
+             }
+         }
+         else
+@@ -2436,7 +2386,7 @@
+             }
+             else
+             {
+-                wm_stream_enqueue_copy(stream, data, size, qpts, qdur, WM_SF_CLEANPOINT);
++                flagon_wm_queue_push(stream->queue, data, size, qpts, qdur, wm_stream_take_flags(stream, WM_SF_CLEANPOINT));
+             }
+         }
+         else
+@@ -2507,7 +2457,8 @@
+     for (i = 0; i < reader->stream_count; ++i)
+     {
+         struct wm_stream *stream = &reader->streams[i];
+-        wm_stream_clear_samples(stream);
++        flagon_wm_queue_destroy(stream->queue);
++        stream->queue = NULL;
+         wm_stream_destroy_decoders(stream);
+         free(stream->codec_format);
+         stream->codec_format = NULL;
+@@ -2589,7 +2540,13 @@
+         stream->major_type = major;
+         stream->selection = WMT_ON;
+         stream->codec_format = fmt;
+-        list_init(&stream->samples);
++        if (!(stream->queue = flagon_wm_queue_create()))
++        {
++            free(fmt);
++            reader->stream_count = count;
++            close_demuxer_and_streams(reader);
++            return E_OUTOFMEMORY;
++        }
+ 
+         if (IsEqualGUID(&major, &MFMediaType_Video))
+         {
+@@ -2777,102 +2734,24 @@
+     WORD i;
+ 
+     if (target)
+-        return list_empty(&target->samples) ? NULL : target;
++        return flagon_wm_queue_empty(target->queue) ? NULL : target;
+ 
+     for (i = 0; i < reader->stream_count; ++i)
+     {
+         struct wm_stream *s = &reader->streams[i];
+-        struct wm_sample *head;
++        uint64_t head_pts = 0;
+ 
+-        if (s->selection == WMT_OFF || list_empty(&s->samples))
++        if (s->selection == WMT_OFF || !flagon_wm_queue_peek_pts(s->queue, &head_pts))
+             continue;
+-        head = LIST_ENTRY(list_head(&s->samples), struct wm_sample, entry);
+-        if (!best || head->pts < best_pts)
++        if (!best || head_pts < best_pts)
+         {
+             best = s;
+-            best_pts = head->pts;
++            best_pts = head_pts;
+         }
+     }
+     return best;
+ }
+ 
+-struct wm_detached_chunk
+-{
+-    BYTE *data;
+-    DWORD size;
+-    QWORD pts;
+-    QWORD duration;
+-    DWORD flags;
+-    WORD stream_index;
+-    BOOL read_compressed;
+-    IWMReaderAllocatorEx *allocator;
+-};
+-
+-static HRESULT wm_stream_detach_head(struct wm_stream *stream, struct wm_detached_chunk *out)
+-{
+-    struct wm_sample *s = LIST_ENTRY(list_head(&stream->samples), struct wm_sample, entry);
+-    DWORD avail = s->size - s->offset;
+-    DWORD chunk = avail;
+-
+-    if (IsEqualGUID(&stream->major_type, &MEDIATYPE_Audio) && !stream->read_compressed &&
+-        chunk > WM_AUDIO_MAX_CHUNK)
+-    {
+-        DWORD align = max(1u, (DWORD)(stream->out_channels * stream->out_bits_per_sample / 8));
+-        chunk = WM_AUDIO_MAX_CHUNK - (WM_AUDIO_MAX_CHUNK % align);
+-        if (!chunk) chunk = min(avail, WM_AUDIO_MAX_CHUNK);
+-    }
+-
+-    memset(out, 0, sizeof(*out));
+-    out->size = chunk;
+-    out->stream_index = stream->index;
+-    out->read_compressed = stream->read_compressed;
+-    out->allocator = stream->read_compressed ? stream->stream_allocator : stream->output_allocator;
+-    if (out->allocator)
+-        IWMReaderAllocatorEx_AddRef(out->allocator);
+-
+-    if (s->size)
+-    {
+-        out->pts = s->pts + (s->duration * (QWORD)s->offset) / s->size;
+-        out->duration = (s->duration * (QWORD)chunk) / s->size;
+-    }
+-    else
+-    {
+-        out->pts = s->pts;
+-        out->duration = s->duration;
+-    }
+-    out->flags = s->flags;
+-
+-    if (s->offset == 0 && chunk == avail)
+-    {
+-        out->data = s->data;
+-        list_remove(&s->entry);
+-        free(s);
+-    }
+-    else
+-    {
+-        if (chunk)
+-        {
+-            if (!(out->data = malloc(chunk)))
+-            {
+-                if (out->allocator)
+-                    IWMReaderAllocatorEx_Release(out->allocator);
+-                return E_OUTOFMEMORY;
+-            }
+-            memcpy(out->data, s->data + s->offset, chunk);
+-        }
+-        s->offset += chunk;
+-        s->flags &= ~WM_SF_DISCONTINUITY;
+-        if (s->offset >= s->size)
+-        {
+-            list_remove(&s->entry);
+-            free(s->data);
+-            free(s);
+-        }
+-    }
+-
+-    return S_OK;
+-}
+-
+ /* ---- Inner IUnknown ---- */
+ 
+ static struct wm_reader *impl_from_IUnknown(IUnknown *iface)
+@@ -3085,7 +2964,7 @@
+             hr = NS_E_INVALID_REQUEST;
+             goto done;
+         }
+-        if (target->eos && list_empty(&target->samples))
++        if (target->eos && flagon_wm_queue_empty(target->queue))
+         {
+             hr = NS_E_NO_MORE_SAMPLES;
+             goto done;
+@@ -3121,28 +3000,42 @@
+     }
+ 
+     {
+-        struct wm_detached_chunk chunk;
++        flagon_wm_chunk_t chunk = {0};
++        WORD stream_index = ready->index;
++        BOOL read_compressed = ready->read_compressed;
++        IWMReaderAllocatorEx *allocator = read_compressed ? ready->stream_allocator : ready->output_allocator;
++        uint32_t max_chunk = 0;
++        uint32_t block_align = 1;
++        int detach_res;
+         BYTE *dst = NULL;
+         DWORD max_len = 0;
+ 
+-        hr = wm_stream_detach_head(ready, &chunk);
++        if (IsEqualGUID(&ready->major_type, &MEDIATYPE_Audio) && !read_compressed)
++        {
++            max_chunk = WM_AUDIO_MAX_CHUNK;
++            block_align = max(1u, (DWORD)(ready->out_channels * ready->out_bits_per_sample / 8));
++        }
++
++        detach_res = flagon_wm_queue_detach_head(ready->queue, max_chunk, block_align, &chunk);
++        if (detach_res == 1 && allocator)
++            IWMReaderAllocatorEx_AddRef(allocator);
+         LeaveCriticalSection(&reader->cs);
+ 
+-        if (FAILED(hr))
++        if (detach_res != 1)
+         {
+             if (ret_stream_number && stream_number)
+                 *ret_stream_number = stream_number;
+-            return hr;
++            return detach_res == 0 ? NS_E_NO_MORE_SAMPLES : E_OUTOFMEMORY;
+         }
+ 
+         /* Allocate sample OUTSIDE reader->cs: custom allocators (qasf) block in
+          * IMemAllocator::GetBuffer() when downstream is full, and holding
+          * reader->cs across that call AB-BA deadlocks the other stream's read
+          * thread. */
+-        hr = wm_allocate_sample_unlocked(chunk.allocator, chunk.stream_index,
+-                chunk.read_compressed, chunk.size, sample);
+-        if (chunk.allocator)
+-            IWMReaderAllocatorEx_Release(chunk.allocator);
++        hr = wm_allocate_sample_unlocked(allocator, stream_index,
++                read_compressed, chunk.size, sample);
++        if (allocator)
++            IWMReaderAllocatorEx_Release(allocator);
+ 
+         if (SUCCEEDED(hr))
+         {
+@@ -3151,13 +3044,13 @@
+             if (dst && chunk.data && chunk.size)
+                 memcpy(dst, chunk.data, chunk.size);
+             if (FAILED(INSSBuffer_SetLength(*sample, chunk.size)))
+-                ERR("Failed to set sample length %lu.\n", chunk.size);
++                ERR("Failed to set sample length %lu.\n", (unsigned long)chunk.size);
+ 
+             if (pts) *pts = chunk.pts;
+             if (duration) *duration = chunk.duration;
+             if (flags) *flags = chunk.flags;
+-            stream_number = chunk.stream_index + 1;
+-            if (output_number) *output_number = chunk.stream_index;
++            stream_number = stream_index + 1;
++            if (output_number) *output_number = stream_index;
+             if (ret_stream_number) *ret_stream_number = stream_number;
+         }
+         else if (ret_stream_number && stream_number)
+@@ -3165,7 +3058,7 @@
+             *ret_stream_number = stream_number;
+         }
+ 
+-        free(chunk.data);
++        flagon_wm_chunk_free(&chunk);
+         return hr;
+     }
+ 
+@@ -3602,14 +3495,14 @@
+ 
+     /* Rebuild decoder lazily with the new output format. */
+     wm_stream_destroy_decoders(stream);
+-    wm_stream_clear_samples(stream);
++    flagon_wm_queue_clear(stream->queue);
+ 
+     if (reader->demuxer_started)
+     {
+         WORD i;
+         for (i = 0; i < reader->stream_count; ++i)
+         {
+-            wm_stream_clear_samples(&reader->streams[i]);
++            flagon_wm_queue_clear(reader->streams[i].queue);
+             wm_stream_flush_decoders(&reader->streams[i]);
+             reader->streams[i].eos = FALSE;
+             reader->streams[i].discontinuity = TRUE;
+@@ -3675,7 +3568,7 @@
+ 
+     for (i = 0; i < reader->stream_count; ++i)
+     {
+-        wm_stream_clear_samples(&reader->streams[i]);
++        flagon_wm_queue_clear(reader->streams[i].queue);
+         wm_stream_flush_decoders(&reader->streams[i]);
+         reader->streams[i].eos = FALSE;
+         reader->streams[i].discontinuity = TRUE;
+@@ -3738,7 +3631,7 @@
+     if (stream->read_compressed != (compressed != FALSE))
+     {
+         stream->read_compressed = (compressed != FALSE);
+-        wm_stream_clear_samples(stream);
++        flagon_wm_queue_clear(stream->queue);
+         wm_stream_flush_decoders(stream);
+     }
+ 
+@@ -3778,7 +3671,7 @@
+         if (selections[i] == WMT_OFF)
+         {
+             TRACE("Disabling stream %u.\n", stream_numbers[i]);
+-            wm_stream_clear_samples(stream);
++            flagon_wm_queue_clear(stream->queue);
+         }
+         else
+         {

@@ -75,8 +75,8 @@ fi
 wine_configure "$BUILD_DIR" "${PROTON_EXTRA_FLAGS[@]}"
 
 NCPU=$(whisky_ncpu)
-echo "=== Building C++26 runtime/media engine (libflagon_media.a) ==="
-make -C "$PROJECT_DIR/runtime/media" -j"$NCPU" lib
+echo "=== Building C++26 runtime/media engine (libflagon_media.a + libflagon_wmqueue) ==="
+make -C "$PROJECT_DIR/runtime/media" -j"$NCPU" lib wmqueue
 
 echo "=== Building Wine (x86_64) with $NCPU cores ==="
 arch -x86_64 env -i \

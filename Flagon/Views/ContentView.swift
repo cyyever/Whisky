@@ -240,7 +240,11 @@ struct ContentView: View {
         Task(priority: .userInitiated) {
             do {
                 let bottle = try await bottleVM.bottleForPlatform(platform)
-                try await GamingPlatformInstaller.install(platform, in: bottle)
+                try await GamingPlatformInstaller.install(platform, in: bottle) { status in
+                    Task { @MainActor in
+                        loadingStatus = status
+                    }
+                }
             } catch {
                 installError = error.localizedDescription
             }
