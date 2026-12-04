@@ -439,8 +439,8 @@ wine_configure() {
         CC="$cc_cmd" \
         CXX="$cxx_cmd" \
         PKG_CONFIG="$arm_prefix/bin/pkg-config" \
-        PKG_CONFIG_PATH="$X86_DEPS/lib/pkgconfig:$X86_DEPS/share/pkgconfig:$PROJECT_DIR/vendor/ffmpeg-x86/lib/pkgconfig:$PROJECT_DIR/vendor/gstreamer-x86/lib/pkgconfig" \
-        PKG_CONFIG_LIBDIR="$X86_DEPS/lib/pkgconfig:$X86_DEPS/share/pkgconfig:$PROJECT_DIR/vendor/ffmpeg-x86/lib/pkgconfig:$PROJECT_DIR/vendor/gstreamer-x86/lib/pkgconfig" \
+        PKG_CONFIG_PATH="$X86_DEPS/lib/pkgconfig:$X86_DEPS/share/pkgconfig:$PROJECT_DIR/vendor/ffmpeg-x86/lib/pkgconfig" \
+        PKG_CONFIG_LIBDIR="$X86_DEPS/lib/pkgconfig:$X86_DEPS/share/pkgconfig:$PROJECT_DIR/vendor/ffmpeg-x86/lib/pkgconfig" \
         SDL2_CFLAGS="-I$X86_DEPS/include/SDL2 -D_THREAD_SAFE" \
         SDL2_LIBS="-L$X86_DEPS/lib -lSDL2" \
         LDFLAGS="-L$X86_DEPS/lib" \
@@ -453,13 +453,9 @@ wine_configure() {
             --enable-archs=i386,x86_64 \
             --with-mingw=llvm-mingw \
             --with-vulkan \
-            `# wmvcore's IWMSyncReader lives in dlls/winegstreamer on wg_parser;` \
-            `# without it a game playing a WMV dies on the delay-load. Asked for` \
-            `# explicitly, not left to autodetect: configure hard-errors when it` \
-            `# is requested and missing, which is the failure we want -- the` \
-            `# alternative is a Wine that silently cannot play video.` \
-            `# Built by scripts/build-gstreamer-x86.sh into vendor/gstreamer-x86.` \
-            --with-gstreamer \
+            `# All media demuxing, decoding, resampling, and color conversion` \
+            `# run on native FFmpeg via dlls/winedmo (patches 0033-0037).` \
+            --without-gstreamer \
             "$@" \
             --disable-win16 \
             --disable-winebth.sys \
@@ -526,7 +522,7 @@ wine_configure() {
 # everything under the home directory, including the brew keg this scope exists
 # to exclude. That is the breakage above, reintroduced by a quoting bug.
 bundled_prefixes() {
-    printf '%s\n' "$PROJECT_DIR/vendor/gstreamer-x86/" "$PROJECT_DIR/vendor/ffmpeg-x86/" "$X86_DEPS/"
+    printf '%s\n' "$PROJECT_DIR/vendor/ffmpeg-x86/" "$X86_DEPS/"
 }
 
 # Point one Mach-O at the copies bundled in Wine/lib instead of the build tree:

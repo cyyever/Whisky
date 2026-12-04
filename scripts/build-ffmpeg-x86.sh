@@ -1,10 +1,10 @@
 #!/bin/bash
 set -e
 
-# Minimal x86_64 FFmpeg for Wine's winedmo (Media Foundation demux/decode) and
-# for gst-libav (build-gstreamer-x86.sh). libavformat/libavcodec/libavutil +
-# swresample/swscale/avfilter with the builtin decoders/demuxers — no external
-# codec libraries, no encoders/muxers/network.
+# Minimal x86_64 FFmpeg for Wine's winedmo (Media Foundation, DirectShow, WMV,
+# and VFW demux/decode/resample/scale). libavformat/libavcodec/libavutil +
+# swresample/swscale with the builtin decoders/demuxers — no external codec
+# libraries, no encoders/muxers/avfilter/network.
 # Built from source because Homebrew has no usable x86_64 ffmpeg bottle on
 # Tahoe and its source build is gated on the newest Xcode.
 
@@ -48,10 +48,7 @@ echo "=== Configuring FFmpeg (x86_64, minimal) ==="
     --disable-doc \
     --disable-debug \
     --disable-avdevice \
-    `# avfilter is for gst-libav, not winedmo: its meson requires libavfilter` \
-    `# >= 7.16.100 with no wrap fallback, so a build without it stops at` \
-    `# configure. See build-gstreamer-x86.sh.` \
-    --enable-avfilter \
+    --disable-avfilter \
     --disable-filters \
     --disable-encoders \
     --disable-muxers \

@@ -11,10 +11,6 @@
 	path = vendor/sdl2
 	url = https://github.com/libsdl-org/SDL.git
 	branch = release-2.32.x
-[submodule "vendor/gstreamer"]
-	path = vendor/gstreamer
-	url = https://gitlab.freedesktop.org/gstreamer/gstreamer.git
-	branch = main
 [submodule "vendor/mullion"]
 	path = vendor/mullion
 	url = https://github.com/cyyever/mullion.git

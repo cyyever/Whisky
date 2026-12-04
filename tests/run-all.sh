@@ -128,7 +128,6 @@ run_case "msync-host-sanitizers" bash "$PROJECT_DIR/tests/msync-host-sanitizers.
 run_case "dxvk-bug-repro" bash "$PROJECT_DIR/tests/dxvk-bug-repro.sh"
 run_case "dxvk-audit" ruby "$PROJECT_DIR/tests/dxvk/audit/run.rb"
 run_case "kosmickrisp-shader-cache" bash "$PROJECT_DIR/tests/vulkan/shader-cache-test.sh"
-run_case "gstreamer-videotoolbox" bash "$PROJECT_DIR/tests/gstreamer/videotoolbox-test.sh"
 if [ "${WHISKY_SLOW_TESTS:-0}" = "1" ]; then
     run_case "vulkan-strip-cull"  bash "$PROJECT_DIR/tests/vulkan/strip-cull-test.sh"
 else

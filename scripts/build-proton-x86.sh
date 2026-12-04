@@ -154,44 +154,20 @@ cp -R "$X86_DEPS/lib/"*.dylib "$WINE_STAGE/lib/"
 # Minimal x86_64 FFmpeg for winedmo (built by build-ffmpeg-x86.sh)
 cp -Rn "$PROJECT_DIR/vendor/ffmpeg-x86/lib/"*.dylib "$WINE_STAGE/lib/" 2>/dev/null || true
 
-# Bundle GStreamer's libraries, plugins and scanner together. Wine requires GStreamer,
-# and the installed runtime must resolve these files after the build tree is removed.
-GST_PREFIX="$PROJECT_DIR/vendor/gstreamer-x86"
-if [ -d "$GST_PREFIX/lib" ]; then
-    echo "=== Bundling GStreamer (winegstreamer's backend) ==="
-    cp -R "$GST_PREFIX/lib/"*.dylib "$WINE_STAGE/lib/" 2>/dev/null || true
-    rm -rf "$WINE_STAGE/lib/gstreamer-1.0"
-    cp -R "$GST_PREFIX/lib/gstreamer-1.0" "$WINE_STAGE/lib/" 2>/dev/null || true
-    # The scanner registers the libav plugin used for WMV decoding.
-    mkdir -p "$WINE_STAGE/libexec/gstreamer-1.0"
-    cp "$GST_PREFIX/libexec/gstreamer-1.0/gst-plugin-scanner" \
-       "$WINE_STAGE/libexec/gstreamer-1.0/" 2>/dev/null || true
+# Relocate bundled FFmpeg and x86-deps libraries against Wine/lib.
+for f in "$WINE_STAGE/lib/"*.dylib; do
+    [ -f "$f" ] || continue
+    # Patch real files once. install_name_tool follows symlinks.
+    [ -L "$f" ] && continue
+    has_bundled_ref "$f" || continue
+    install_name_tool -add_rpath '@loader_path' "$f" 2>/dev/null || true
+    relocate_to_rpath "$f"
+done
 
-    # Relocate plugins, the scanner and all bundled libraries, including GLib, against Wine/lib.
-    for f in "$WINE_STAGE/lib/gstreamer-1.0/"*.dylib \
-             "$WINE_STAGE/lib/"*.dylib \
-             "$WINE_STAGE/libexec/gstreamer-1.0/gst-plugin-scanner"; do
-        [ -f "$f" ] || continue
-        # Patch real files once. install_name_tool follows symlinks.
-        [ -L "$f" ] && continue
-        has_bundled_ref "$f" || continue
-        case "$f" in
-        */lib/gstreamer-1.0/*)     rp='@loader_path/..' ;;
-        */libexec/gstreamer-1.0/*) rp='@loader_path/../../lib' ;;
-        *)                         rp='@loader_path' ;;
-        esac
-        install_name_tool -add_rpath "$rp" "$f" 2>/dev/null || true
-        relocate_to_rpath "$f"
-    done
-
-    n=$(ls "$WINE_STAGE/lib/gstreamer-1.0/"*.dylib 2>/dev/null | wc -l | tr -d ' ')
-    if [ ! -x "$WINE_STAGE/libexec/gstreamer-1.0/gst-plugin-scanner" ]; then
-        echo "ERROR: gst-plugin-scanner missing from the install; plugins will not register" >&2
-        exit 1
-    fi
-    echo "GStreamer bundled: $n plugin(s), scanner present"
-else
-    echo "ERROR: no x86_64 GStreamer at $GST_PREFIX (run 'make gstreamer')" >&2
+# Assert GStreamer / GLib / winegstreamer are completely absent from the staged runtime.
+if find "$WINE_STAGE" \( -name 'winegstreamer*' -o -name 'libgst*' -o -name 'libglib*' -o -name 'libgio*' \) | grep -q .; then
+    echo "ERROR: unexpected GStreamer/GLib artifacts found in $WINE_STAGE" >&2
+    find "$WINE_STAGE" \( -name 'winegstreamer*' -o -name 'libgst*' -o -name 'libglib*' -o -name 'libgio*' \) >&2
     exit 1
 fi
 

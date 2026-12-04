@@ -35,7 +35,7 @@ SWIFTLINT ?= swiftlint
 # interleave, and none of it is the slow part -- the scripts parallelise inside.
 .NOTPARALLEL:
 
-.PHONY: all help llvm-mingw x86-deps llvm-x86 ffmpeg gstreamer kosmickrisp vulkan-validation proton proton-debug proton-asan clean-proton \
+.PHONY: all help llvm-mingw x86-deps llvm-x86 ffmpeg kosmickrisp vulkan-validation proton proton-debug proton-asan clean-proton \
         dxvk mullion proxychains app app-asan app-tsan app-release install-app lint format lint-swiftlint test fuzz run submodule clean check-proton-src
 
 all: app proton  ## Build everything (app + Proton)
@@ -66,36 +66,14 @@ llvm-x86:  ## Build LLVM 23 static libraries for Mullion's x86_64 Wine bridge
 $(X86_DEPS_STAMP): $(SCRIPTS_DIR)/build-x86-deps.sh
 	$(SCRIPTS_DIR)/build-x86-deps.sh
 
-# === FFmpeg & GStreamer (winedmo + winegstreamer backends) ===
+# === FFmpeg (winedmo media backend) ===
 
 FFMPEG_STAMP := $(CURDIR)/vendor/ffmpeg-x86/lib/libavcodec.dylib
 
-ffmpeg: $(FFMPEG_STAMP)  ## Build minimal x86_64 FFmpeg into vendor/ffmpeg-x86 (needed by gstreamer + proton)
+ffmpeg: $(FFMPEG_STAMP)  ## Build minimal x86_64 FFmpeg into vendor/ffmpeg-x86 (needed by proton)
 
 $(FFMPEG_STAMP): $(SCRIPTS_DIR)/build-ffmpeg-x86.sh $(SCRIPTS_DIR)/lib/common.sh
 	$(SCRIPTS_DIR)/build-ffmpeg-x86.sh
-
-# Wine is configured --with-gstreamer and configure hard-errors without it, so
-# this is a prerequisite of the Wine build rather than an optional extra.
-GST_STAMP := $(CURDIR)/vendor/gstreamer-x86/lib/libgstreamer-1.0.dylib
-
-gstreamer: $(GST_STAMP)  ## Build x86_64 GStreamer into vendor/gstreamer-x86 (needed by proton)
-
-# The submodule's HEAD too, not just the scripts: after a `git submodule update
-# --remote vendor/gstreamer` the stamp is still newer than both scripts, `make
-# gstreamer` reports nothing to do, and `make proton` links the stale tree --
-# the same "silently built the wrong thing" shape WINE_INPUTS exists to avoid.
-# Both submodule layouts: `git submodule update --init` leaves vendor/gstreamer/.git
-# as a gitlink FILE with HEAD under .git/modules, while a directly-cloned tree has
-# a real .git directory. Checking only one silently expands to nothing on the other
-# and the staleness this dependency prevents comes back, quietly. firstword so a
-# checkout with neither (a vendored tarball) still builds.
-GST_SRC_HEAD := $(firstword $(wildcard $(CURDIR)/vendor/gstreamer/.git/HEAD \
-                                       $(CURDIR)/.git/modules/vendor/gstreamer/HEAD))
-
-$(GST_STAMP): $(FFMPEG_STAMP) $(SCRIPTS_DIR)/build-gstreamer-x86.sh $(SCRIPTS_DIR)/lib/common.sh \
-              $(wildcard $(CURDIR)/patches/gstreamer/*.patch) $(GST_SRC_HEAD)
-	$(SCRIPTS_DIR)/build-gstreamer-x86.sh
 
 # === KosmicKrisp (Vulkan-on-Metal driver for DXVK & Vulkan apps) ===
 
@@ -131,13 +109,12 @@ proton: $(WINE_STAMP) mullion  ## Build Proton x86_64 with Mullion as the Direct
 # artifacts are absent, so their absence must not break the rule either.
 WINE_INPUTS := $(SCRIPTS_DIR)/build-proton-x86.sh $(SCRIPTS_DIR)/lib/common.sh \
                $(wildcard $(CURDIR)/patches/proton-wine/*.patch) \
-               $(wildcard $(CURDIR)/vendor/gstreamer-x86/lib/gstreamer-1.0/*.dylib) \
                $(wildcard $(CURDIR)/vendor/kosmickrisp/libvulkan_kosmickrisp.dylib) \
                $(wildcard $(CURDIR)/vendor/dxvk/build.w64/src/d3d9/d3d9.dll) \
                $(wildcard $(CURDIR)/vendor/dxvk/build.w64/src/d3d8/d3d8.dll) \
                $(SCRIPTS_DIR)/lib/mullion.sh
 
-$(WINE_STAMP): $(LLVM_MINGW_STAMP) $(X86_DEPS_STAMP) $(FFMPEG_STAMP) $(GST_STAMP) $(WINE_INPUTS) | check-proton-src
+$(WINE_STAMP): $(LLVM_MINGW_STAMP) $(X86_DEPS_STAMP) $(FFMPEG_STAMP) $(WINE_INPUTS) | check-proton-src
 	$(SCRIPTS_DIR)/build-proton-x86.sh
 	@touch $@
 
