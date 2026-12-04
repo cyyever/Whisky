@@ -103,7 +103,6 @@ struct PinView: View {
                     if isLaunching {
                         WinePourOverlay(
                             progress: bottle.launchingProgress,
-                            gold: gold,
                             colorScheme: colorScheme
                         )
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -282,7 +281,6 @@ struct PinView: View {
 /// Hardware-accelerated Metal fluid shader ("斟酒") driven by real launch progress (0...1).
 private struct WinePourOverlay: View {
     let progress: Double
-    let gold: Color
     let colorScheme: ColorScheme
 
     @State private var displayProgress: Double = 0

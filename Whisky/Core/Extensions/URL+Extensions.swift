@@ -18,36 +18,6 @@
 
 import Foundation
 
-extension URL {
-    public func prettyPath() -> String {
-        var prettyPath = path(percentEncoded: false)
-        prettyPath =
-            prettyPath
-            .replacingOccurrences(of: Bundle.main.bundleIdentifier ?? Bundle.whiskyBundleIdentifier, with: "Flagon")
-            .replacingOccurrences(of: "/Users/\(NSUserName())", with: "~")
-        return prettyPath
-    }
-
-    public func updateParentBottle(old: URL, new: URL) -> URL {
-        let originalPath = path(percentEncoded: false)
-
-        var oldBottlePath = old.path(percentEncoded: false)
-        if oldBottlePath.last != "/" {
-            oldBottlePath += "/"
-        }
-
-        var newBottlePath = new.path(percentEncoded: false)
-        if newBottlePath.last != "/" {
-            newBottlePath += "/"
-        }
-
-        let newPath = originalPath.replacingOccurrences(
-            of: oldBottlePath,
-            with: newBottlePath)
-        return URL(filePath: newPath)
-    }
-}
-
 extension URL: @retroactive Identifiable {
     public var id: URL { self }
 }

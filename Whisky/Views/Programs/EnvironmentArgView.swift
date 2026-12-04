@@ -27,10 +27,6 @@ enum Focusable: Hashable {
 }
 
 class Key: Identifiable {
-    static func == (lhs: Key, rhs: Key) -> Bool {
-        return lhs.id == rhs.id
-    }
-
     var id = UUID()
     @Published var key: String
     @Published var value: String

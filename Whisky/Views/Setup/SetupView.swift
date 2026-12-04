@@ -34,7 +34,7 @@ struct SetupView: View {
                 .navigationDestination(for: SetupStage.self) { stage in
                     switch stage {
                     case .rosetta:
-                        RosettaView(path: $path, showSetup: $showSetup)
+                        RosettaView(showSetup: $showSetup)
                     }
                 }
         }

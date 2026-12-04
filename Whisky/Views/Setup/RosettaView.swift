@@ -22,7 +22,6 @@ struct RosettaView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var installing: Bool = true
     @State private var successful: Bool = true
-    @Binding var path: [SetupStage]
     @Binding var showSetup: Bool
 
     var body: some View {
@@ -113,5 +112,5 @@ struct RosettaView: View {
 }
 
 #Preview {
-    RosettaView(path: .constant([]), showSetup: .constant(true))
+    RosettaView(showSetup: .constant(true))
 }

@@ -23,8 +23,6 @@ import SwiftUI
 
 enum ViewWidth {
     static let small: Double = 400
-    static let medium: Double = 500
-    static let large: Double = 600
 }
 
 /// Refined native macOS palette accented with Flagon's antique gilded-bronze tone.
@@ -54,9 +52,8 @@ enum FlagonTheme {
         return .custom(name, size: size)
     }
 
-    static func captionFont(size: CGFloat = 12.5, weight: Font.Weight = .regular) -> Font {
-        _ = weight
-        return .custom("HoeflerText-Italic", size: size)
+    static func captionFont(size: CGFloat = 12.5) -> Font {
+        .custom("HoeflerText-Italic", size: size)
     }
 
     static func gold(for scheme: ColorScheme) -> Color {

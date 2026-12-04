@@ -1,5 +1,5 @@
 {
-  "originHash" : "e87346df5f8ced04dcd8db17dfe28f0fe4691e2f56e7b1e2668dfa5153abe480",
+  "originHash" : "dce0401df81a4b3541d13811d689ce598479c40bba552f9a1cfb1d23794b9a51",
   "pins" : [
     {
       "identity" : "semanticversion",
@@ -8,24 +8,6 @@
       "state" : {
         "revision" : "330bab3e41aad91fb3b1b0f779d1325738e54b93",
         "version" : "0.5.3"
-      }
-    },
-    {
-      "identity" : "swift-argument-parser",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/apple/swift-argument-parser.git",
-      "state" : {
-        "revision" : "6a52f3251125d74daf04fcbd5e6f08a75d074382",
-        "version" : "1.8.2"
-      }
-    },
-    {
-      "identity" : "swiftytexttable",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/scottrhoyt/SwiftyTextTable",
-      "state" : {
-        "revision" : "c6df6cf533d120716bff38f8ff9885e1ce2a4ac3",
-        "version" : "0.9.0"
       }
     }
   ],
