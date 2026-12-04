@@ -31,7 +31,7 @@ struct ContentView: View {
     @State private var installError: String?
     @State private var addCardHovered: Bool = false
 
-    private let gridLayout = [GridItem(.adaptive(minimum: 168, maximum: 220), spacing: 14)]
+    private let gridLayout = [GridItem(.adaptive(minimum: 112, maximum: 124), spacing: 14)]
 
     private var gold: Color { FlagonTheme.gold(for: colorScheme) }
 
@@ -165,19 +165,20 @@ struct ContentView: View {
             }
             .accessibilityIdentifier("bottle.chooseFile")
         } label: {
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 Image(systemName: "plus.circle")
-                    .font(.system(size: 24, weight: .light))
+                    .font(.system(size: 22, weight: .light))
                     .foregroundStyle(addCardHovered ? gold : .secondary)
                 Text("button.addProgram")
-                    .font(FlagonTheme.titleFont(size: 14, weight: .medium))
-                    .tracking(0.25)
+                    .font(FlagonTheme.titleFont(size: 12.5, weight: .medium))
+                    .tracking(0.8)
                     .foregroundStyle(addCardHovered ? .primary : .secondary)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 112, maxHeight: 112)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 104, maxHeight: 104)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(

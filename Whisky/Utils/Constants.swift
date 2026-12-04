@@ -47,13 +47,16 @@ enum FlagonTheme {
         return .system(size: size, weight: .regular, design: .serif)
     }
 
-    /// Editorial serif (Apple New York) for English titles & labels, pairing with the bronze seal script.
+    /// Classical Roman lapidary font (Copperplate) for English titles & labels,
+    /// echoing ancient bronze/stone inscriptions alongside the Zhongshan seal script.
     static func titleFont(size: CGFloat = 15, weight: Font.Weight = .semibold) -> Font {
-        .system(size: size, weight: weight, design: .serif)
+        let name = weight == .semibold || weight == .bold ? "Copperplate" : "Copperplate-Light"
+        return .custom(name, size: size)
     }
 
-    static func captionFont(size: CGFloat = 11.5, weight: Font.Weight = .medium) -> Font {
-        .system(size: size, weight: weight, design: .serif)
+    static func captionFont(size: CGFloat = 12.5, weight: Font.Weight = .regular) -> Font {
+        _ = weight
+        return .custom("HoeflerText-Italic", size: size)
     }
 
     static func gold(for scheme: ColorScheme) -> Color {

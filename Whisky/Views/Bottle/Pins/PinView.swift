@@ -45,67 +45,55 @@ struct PinView: View {
             guard !isLaunching else { return }
             program.run()
         } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top) {
-                    ZStack {
-                        if let image {
-                            image
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: 44, height: 44)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .scaleEffect(isLaunching ? 0.90 : 1.0)
-                        } else {
-                            Image(systemName: "app.dashed")
-                                .font(.system(size: 30, weight: .light))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 44, height: 44)
-                        }
-
-                        if isLaunching {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(gold.opacity(0.20), lineWidth: 2)
-                                .frame(width: 50, height: 50)
-
-                            Circle()
-                                .trim(from: 0.0, to: 0.68)
-                                .stroke(
-                                    AngularGradient(
-                                        gradient: Gradient(colors: [gold.opacity(0.0), gold]),
-                                        center: .center
-                                    ),
-                                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
-                                )
-                                .frame(width: 52, height: 52)
-                                .rotationEffect(.degrees(ringAngle))
-                        }
+            VStack(alignment: .center, spacing: 6) {
+                ZStack {
+                    if let image {
+                        image
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 40, height: 40)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .scaleEffect(isLaunching ? 0.88 : 1.0)
+                    } else {
+                        Image(systemName: "app.dashed")
+                            .font(.system(size: 26, weight: .light))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 40, height: 40)
                     }
-                    .frame(width: 48, height: 48)
-
-                    Spacer(minLength: 4)
 
                     if isLaunching {
                         Circle()
-                            .fill(gold)
-                            .frame(width: 6, height: 6)
-                            .opacity(pulse ? 1.0 : 0.25)
-                            .padding(.top, 4)
+                            .stroke(gold.opacity(0.22), lineWidth: 2)
+                            .frame(width: 48, height: 48)
+
+                        Circle()
+                            .trim(from: 0.0, to: 0.68)
+                            .stroke(
+                                AngularGradient(
+                                    gradient: Gradient(colors: [gold.opacity(0.0), gold]),
+                                    center: .center
+                                ),
+                                style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                            )
+                            .frame(width: 48, height: 48)
+                            .rotationEffect(.degrees(ringAngle))
                     }
                 }
+                .frame(width: 48, height: 48)
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .center, spacing: 1) {
                     Text(name)
-                        .font(FlagonTheme.titleFont(size: 15, weight: .semibold))
-                        .tracking(0.25)
+                        .font(FlagonTheme.titleFont(size: 14, weight: .semibold))
+                        .tracking(0.8)
                         .foregroundStyle(.primary)
+                        .multilineTextAlignment(.center)
                         .lineLimit(1)
                         .truncationMode(.tail)
 
                     if isLaunching {
                         Text(bottle.launchingStatus ?? String(localized: "launch.startingShort"))
-                            .font(FlagonTheme.captionFont(size: 11.5, weight: .regular))
-                            .italic()
+                            .font(FlagonTheme.captionFont(size: 11))
                             .foregroundStyle(gold)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -115,8 +103,18 @@ struct PinView: View {
                 }
                 .animation(.easeInOut(duration: 0.22), value: bottle.launchingStatus)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 112, maxHeight: 112, alignment: .topLeading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 104, maxHeight: 104, alignment: .center)
+            .overlay(alignment: .topTrailing) {
+                if isLaunching {
+                    Circle()
+                        .fill(gold)
+                        .frame(width: 5, height: 5)
+                        .opacity(pulse ? 1.0 : 0.25)
+                        .padding(10)
+                }
+            }
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(FlagonTheme.cardFill(for: colorScheme))
