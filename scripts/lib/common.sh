@@ -206,19 +206,11 @@ bottle_shellenv() {
     printf 'export WINEMSYNC=${WINEMSYNC:-1}\n'
 }
 
-# whisky_ncpu — bounded parallelism for make/ninja/cmake/xcodebuild so heavy
-# C++26 / LLVM / Wine builds stay responsive and never saturate all cores or
-# memory: defaults to the performance-core count (4 on an 8-core M-series Mac,
-# else half of hw.ncpu, minimum 2). Override explicitly via WHISKY_BUILD_JOBS.
+# whisky_ncpu — default build parallelism for make/ninja/cmake/xcodebuild.
+# Defaults to 1 so background builds keep the Mac cool and responsive;
+# override explicitly via WHISKY_BUILD_JOBS.
 whisky_ncpu() {
-    local jobs="${WHISKY_BUILD_JOBS:-}" total
-    if [ -z "$jobs" ]; then
-        jobs=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || true)
-        if [ -z "$jobs" ] || [ "$jobs" -le 0 ] 2>/dev/null; then
-            total=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
-            jobs=$(( total / 2 > 1 ? total / 2 : 2 ))
-        fi
-    fi
+    local jobs="${WHISKY_BUILD_JOBS:-1}"
     case "$jobs" in ''|*[!0-9]*|0) echo "ERROR: invalid build parallelism: $jobs" >&2; return 1 ;; esac
     printf '%s\n' "$jobs"
 }
