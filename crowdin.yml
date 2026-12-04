@@ -1,4 +1,4 @@
 files:
-  - source: /Whisky/Localizable.xcstrings
-    translation: /Whisky/Localizable.xcstrings
+  - source: /Flagon/Resources/Localizable.xcstrings
+    translation: /Flagon/Resources/Localizable.xcstrings
     multilingual: 1
