@@ -1,4 +1,4 @@
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxva.h>
 #include <windows.h>
 #include <assert.h>
@@ -273,6 +273,83 @@ int main(void) {
       "  Total: %.2f ms  |  Avg: %.2f ms/frame  |  Throughput: %.1f fps\n",
       FRAMES, helapsed, helapsed / FRAMES, 1000.0 * FRAMES / helapsed
   );
+
+  /* Verify ID3D11VideoDevice1 / ID3D11VideoContext1 / VideoProcessorBlt (NV12 -> BGRA8) */
+  ID3D11VideoDevice1 *vdev1 = NULL;
+  ID3D11VideoContext1 *vctx1 = NULL;
+  assert(SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11VideoDevice1), (void **)&vdev1)));
+  assert(SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11VideoContext1), (void **)&vctx1)));
+
+  D3D11_VIDEO_PROCESSOR_CONTENT_DESC vp_desc{};
+  vp_desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+  vp_desc.InputWidth = W;
+  vp_desc.InputHeight = H;
+  vp_desc.OutputWidth = W;
+  vp_desc.OutputHeight = H;
+  vp_desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+
+  ID3D11VideoProcessorEnumerator *vp_enum = NULL;
+  assert(SUCCEEDED(vdev1->CreateVideoProcessorEnumerator(&vp_desc, &vp_enum)));
+  ID3D11VideoProcessor *vp = NULL;
+  assert(SUCCEEDED(vdev1->CreateVideoProcessor(vp_enum, 0, &vp)));
+
+  D3D11_TEXTURE2D_DESC rgb_desc{};
+  rgb_desc.Width = W;
+  rgb_desc.Height = H;
+  rgb_desc.MipLevels = 1;
+  rgb_desc.ArraySize = 1;
+  rgb_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  rgb_desc.SampleDesc.Count = 1;
+  rgb_desc.Usage = D3D11_USAGE_DEFAULT;
+  rgb_desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  ID3D11Texture2D *rgb_tex = NULL;
+  assert(SUCCEEDED(dev->CreateTexture2D(&rgb_desc, NULL, &rgb_tex)));
+
+  D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv_desc{};
+  iv_desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+  iv_desc.Texture2D.ArraySlice = 0;
+  ID3D11VideoProcessorInputView *vp_in = NULL;
+  assert(SUCCEEDED(vdev1->CreateVideoProcessorInputView(tex, vp_enum, &iv_desc, &vp_in)));
+
+  D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov_desc{};
+  ov_desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+  ID3D11VideoProcessorOutputView *vp_out = NULL;
+  assert(SUCCEEDED(vdev1->CreateVideoProcessorOutputView(rgb_tex, vp_enum, &ov_desc, &vp_out)));
+
+  vctx1->VideoProcessorSetStreamColorSpace1(vp, 0, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+  vctx1->VideoProcessorSetOutputColorSpace1(vp, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+
+  D3D11_VIDEO_PROCESSOR_STREAM stream{};
+  stream.Enable = TRUE;
+  stream.pInputSurface = vp_in;
+  assert(SUCCEEDED(vctx1->VideoProcessorBlt(vp, vp_out, 0, 1, &stream)));
+
+  D3D11_TEXTURE2D_DESC rgb_staging_desc = rgb_desc;
+  rgb_staging_desc.Usage = D3D11_USAGE_STAGING;
+  rgb_staging_desc.BindFlags = 0;
+  rgb_staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ID3D11Texture2D *rgb_staging = NULL;
+  assert(SUCCEEDED(dev->CreateTexture2D(&rgb_staging_desc, NULL, &rgb_staging)));
+  ctx->CopySubresourceRegion(rgb_staging, 0, 0, 0, 0, rgb_tex, 0, NULL);
+  D3D11_MAPPED_SUBRESOURCE rgb_mapped{};
+  assert(SUCCEEDED(ctx->Map(rgb_staging, 0, D3D11_MAP_READ, 0, &rgb_mapped)));
+  const uint8_t *px = (const uint8_t *)rgb_mapped.pData + (H / 2) * rgb_mapped.RowPitch + (W / 2) * 4;
+  uint8_t b = px[0], g = px[1], r = px[2], a = px[3];
+  ctx->Unmap(rgb_staging, 0);
+  printf("Wine 1080p VideoProcessorBlt NV12->BGRA8 pixel check: R=%u (~255), G=%u (~161), B=%u (~111), A=%u (255)\n", r, g, b, a);
+  assert(abs((int)r - 255) <= 15);
+  assert(abs((int)g - 161) <= 15);
+  assert(abs((int)b - 111) <= 15);
+  assert(a == 255);
+
+  rgb_staging->Release();
+  vp_out->Release();
+  vp_in->Release();
+  rgb_tex->Release();
+  vp->Release();
+  vp_enum->Release();
+  vctx1->Release();
+  vdev1->Release();
 
   hov->Release();
   hdecoder->Release();
