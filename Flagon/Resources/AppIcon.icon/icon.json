@@ -1,6 +1,6 @@
 {
   "fill" : {
-    "automatic-gradient" : "extended-srgb:0.04314,0.05490,0.09020,1.00000"
+    "automatic-gradient" : "extended-srgb:0.02353,0.02745,0.04314,1.00000"
   },
   "groups" : [
     {
@@ -13,7 +13,7 @@
       ],
       "shadow" : {
         "kind" : "neutral",
-        "opacity" : 0.35
+        "opacity" : 0.14
       },
       "specular" : true
     },
@@ -26,9 +26,18 @@
       ],
       "shadow" : {
         "kind" : "neutral",
-        "opacity" : 0.5
+        "opacity" : 0.65
       },
       "specular" : true
+    },
+    {
+      "layers" : [
+        {
+          "image-name" : "atmosphere.svg",
+          "name" : "Obsidian Atmosphere"
+        }
+      ],
+      "specular" : false
     }
   ],
   "supported-platforms" : {

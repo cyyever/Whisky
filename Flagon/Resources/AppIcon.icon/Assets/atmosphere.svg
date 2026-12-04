@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- Deep obsidian stage vignette: dark graphite center fading to pitch-black corners -->
+    <radialGradient id="obsidianStage" cx="50%" cy="46%" r="62%">
+      <stop offset="0%" stop-color="#1A1E2A" stop-opacity="0.72"/>
+      <stop offset="48%" stop-color="#0D1018" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#020306" stop-opacity="0.88"/>
+    </radialGradient>
+
+    <!-- Cool silvery-white moonlight halo radiating gently behind the crescent moon -->
+    <radialGradient id="moonHalo" cx="50%" cy="21%" r="28%">
+      <stop offset="0%" stop-color="#D6E6FF" stop-opacity="0.22"/>
+      <stop offset="42%" stop-color="#8AB2F8" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#4A74C8" stop-opacity="0.0"/>
+    </radialGradient>
+
+    <!-- Subtle warm bronze-gold aura behind the goblet body -->
+    <radialGradient id="gobletAura" cx="50%" cy="58%" r="32%">
+      <stop offset="0%" stop-color="#D49B45" stop-opacity="0.14"/>
+      <stop offset="55%" stop-color="#8A5E1F" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#5A3A0E" stop-opacity="0.0"/>
+    </radialGradient>
+
+    <!-- Grounding obsidian tabletop reflection directly beneath the goblet foot -->
+    <radialGradient id="floorReflect" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#E0AE58" stop-opacity="0.22"/>
+      <stop offset="45%" stop-color="#9B6E2A" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.0"/>
+    </radialGradient>
+
+    <!-- Subtle top-edge obsidian glass highlight -->
+    <linearGradient id="topSheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="18%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1024" height="1024" fill="url(#obsidianStage)"/>
+  <rect width="1024" height="1024" fill="url(#topSheen)"/>
+  <rect width="1024" height="1024" fill="url(#moonHalo)"/>
+  <rect width="1024" height="1024" fill="url(#gobletAura)"/>
+  <ellipse cx="512" cy="895" rx="220" ry="38" fill="url(#floorReflect)"/>
+</svg>
