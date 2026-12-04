@@ -56,8 +56,8 @@ int main(void) {
   assert(SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11VideoContext), (void **)&vctx)));
 
   UINT pcount = vdev->GetVideoDecoderProfileCount();
-  printf("D3D11VA Profiles advertised: %u (H.264 + HEVC)\n", pcount);
-  assert(pcount >= 2);
+  printf("D3D11VA Profiles advertised: %u (H.264 + HEVC + VP9)\n", pcount);
+  assert(pcount >= 3);
 
   BOOL h264_ok = FALSE, hevc_ok = FALSE;
   assert(SUCCEEDED(vdev->CheckVideoDecoderFormat(&kH264VldNoFgt, DXGI_FORMAT_NV12, &h264_ok)) && h264_ok);
