@@ -219,6 +219,21 @@ flagon_fold_pc_private("${_gnutls_pc}")
 message(STATUS "=== FreeType ${FREETYPE_VER} (static, linked into win32u.so + dwrite.so) ===")
 flagon_unpack_strip("freetype-${FREETYPE_VER}.tar.xz" "${_work}/freetype-src")
 _remove_glob("${_prefix}/lib/libfreetype*.dylib")
+# Trim ftmodule.h to Windows/macOS font formats only (drop X11 BDF/PCF, PFR,
+# Type42, CID, HVF, SDF, and SVG so ld -dead_strip drops those drivers entirely).
+file(WRITE "${_work}/freetype-src/include/freetype/config/ftmodule.h"
+"FT_USE_MODULE( FT_Module_Class, autofit_module_class )\n"
+"FT_USE_MODULE( FT_Driver_ClassRec, tt_driver_class )\n"
+"FT_USE_MODULE( FT_Driver_ClassRec, t1_driver_class )\n"
+"FT_USE_MODULE( FT_Driver_ClassRec, cff_driver_class )\n"
+"FT_USE_MODULE( FT_Driver_ClassRec, winfnt_driver_class )\n"
+"FT_USE_MODULE( FT_Module_Class, psaux_module_class )\n"
+"FT_USE_MODULE( FT_Module_Class, psnames_module_class )\n"
+"FT_USE_MODULE( FT_Module_Class, pshinter_module_class )\n"
+"FT_USE_MODULE( FT_Module_Class, sfnt_module_class )\n"
+"FT_USE_MODULE( FT_Renderer_Class, ft_smooth_renderer_class )\n"
+"FT_USE_MODULE( FT_Renderer_Class, ft_raster1_renderer_class )\n"
+)
 _cmake_build("${_work}/freetype-src" "${_work}/freetype-build"
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
     -DFT_REQUIRE_ZLIB=ON -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON
@@ -241,6 +256,9 @@ endif()
 _remove_glob("${_prefix}/lib/libSDL2*.dylib")
 _cmake_build("${VENDOR_DIR}/sdl2" "${_work}/sdl2-build"
     -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_STATIC_PIC=ON -DSDL2_DISABLE_SDL2MAIN=ON
+    # Disable SDL_DYNAMIC_API jump table in static builds so ld -dead_strip
+    # prunes all unused audio/video/render/blit code from winebus.so.
+    -DHAVE_DLOPEN_IN_LIBC=FALSE -DHAVE_DLOPEN_IN_LIBDL=FALSE
     -DSDL_TEST=OFF -DSDL_TESTS=OFF -DSDL_INSTALL_TESTS=OFF
     -DSDL_AUDIO=OFF -DSDL_VIDEO=OFF -DSDL_RENDER=OFF
     -DSDL_DISKAUDIO=OFF -DSDL_DUMMYAUDIO=OFF -DSDL_LIBSAMPLERATE=OFF
