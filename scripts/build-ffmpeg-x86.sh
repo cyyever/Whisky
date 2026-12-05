@@ -94,7 +94,7 @@ echo "=== Building FFmpeg ==="
 make -j"$(whisky_ncpu)"
 rm -rf "$FFMPEG_PREFIX"
 make install
-rm -rf "$FFMPEG_PREFIX/share"
+rm -rf "$FFMPEG_PREFIX/share" "$BUILD_DIR"
 
 echo "=== Done ==="
 echo "Installed to: $FFMPEG_PREFIX"

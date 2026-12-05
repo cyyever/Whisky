@@ -42,9 +42,9 @@ unset WINEDLLOVERRIDES WINEARCH WINEMSYNC WINEESYNC WINEFSYNC
 cleanup() {
     timeout 15 "$SERVER" -k >/dev/null 2>&1 || true
     if timeout 15 "$SERVER" -w >/dev/null 2>&1; then
-        rm -rf "$WINEPREFIX"
+        rm -rf "$RUN"
     else
-        echo "Keeping $WINEPREFIX: wineserver did not stop."
+        echo "Keeping $RUN: wineserver did not stop."
     fi
 }
 trap cleanup EXIT
