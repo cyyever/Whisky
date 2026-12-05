@@ -245,7 +245,7 @@ main(void)
     }
 
     ULONGLONG t0 = GetTickCount64();
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 2; i++) {
         hr = IDXGISwapChain1_Present(sc_flip, 1, 0);
         if (hr != S_OK) {
             fprintf(stderr, "FAIL: occluded flip Present[%d] returned 0x%08lx (expected S_OK)\n", i, hr);
@@ -253,9 +253,9 @@ main(void)
         }
     }
     ULONGLONG occluded_ms = GetTickCount64() - t0;
-    printf("occluded 4x flip Present(1,0) elapsed=%llums\n", occluded_ms);
-    if (occluded_ms < 250 || occluded_ms > 2000) {
-        fprintf(stderr, "FAIL: occluded flip pacing out of expected range (250..2000ms): %llums\n", occluded_ms);
+    printf("occluded 2x flip Present(1,0) elapsed=%llums\n", occluded_ms);
+    if (occluded_ms < 700 || occluded_ms > 2500) {
+        fprintf(stderr, "FAIL: occluded flip pacing out of expected range (700..2500ms): %llums\n", occluded_ms);
         return 1;
     }
 
