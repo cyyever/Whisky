@@ -97,11 +97,11 @@ else()
     set(_cxx_cmd "${_cxx_base} -std=gnu++26")
 endif()
 
-# Unified Rosetta 2 / x86-64-v3 + C23 auto-var zero-init flags.
-set(_unix_cflags    "-O2 -fno-omit-frame-pointer -ftrivial-auto-var-init=zero ${X86_64_ARCH_FLAGS} -I${X86_DEPS}/include -I${X86_DEPS}/include/freetype2")
-set(_i386_pe_cflags "-g -O2 -ftrivial-auto-var-init=zero ${I386_ARCH_FLAGS}")
-set(_x86_64_pe_cflags "-g -O2 -ftrivial-auto-var-init=zero ${X86_64_ARCH_FLAGS}")
-set(_flags_sig      "tc=clang23+llvm-mingw23|unix=${_unix_cflags}|i386=${_i386_pe_cflags}|x86_64=${_x86_64_pe_cflags}")
+# Unified Rosetta 2 / x86-64-v3 + C23 auto-var zero-init flags driven by BUILD_TYPE.
+set(_unix_cflags      "${WINE_UNIX_OPT_FLAGS} -fno-omit-frame-pointer -ftrivial-auto-var-init=zero ${X86_64_ARCH_FLAGS} -I${X86_DEPS}/include -I${X86_DEPS}/include/freetype2")
+set(_i386_pe_cflags   "${WINE_PE_OPT_FLAGS} -ftrivial-auto-var-init=zero ${I386_ARCH_FLAGS}")
+set(_x86_64_pe_cflags "${WINE_PE_OPT_FLAGS} -ftrivial-auto-var-init=zero ${X86_64_ARCH_FLAGS}")
+set(_flags_sig        "bt=${BUILD_TYPE}|tc=clang23+llvm-mingw23|unix=${_unix_cflags}|i386=${_i386_pe_cflags}|x86_64=${_x86_64_pe_cflags}")
 set(_flags_stamp    "${_build_dir}/.whisky-cflags")
 
 if(EXISTS "${_build_dir}/Makefile")
@@ -307,32 +307,34 @@ if(_wine_static_libs)
 endif()
 file(REMOVE_RECURSE "${_wine_install_root}/share/man")
 
-message(STATUS "=== Stripping PE debug info ===")
-set(_mingw_strip "${LLVM_MINGW_BIN}/llvm-strip")
-file(GLOB_RECURSE _pe_files
-    "${_wine_install_root}/lib/wine/*.dll"
-    "${_wine_install_root}/lib/wine/*.exe"
-    "${_wine_install_root}/lib/wine/*.sys"
-    "${_wine_install_root}/lib/wine/*.cpl"
-    "${_wine_install_root}/lib/wine/*.ocx"
-    "${_wine_install_root}/lib/wine/*.acm"
-    "${_wine_install_root}/lib/wine/*.drv"
-    "${_wine_install_root}/lib/wine/*.ax"
-    "${_wine_install_root}/lib/wine/*.com"
-)
-list(LENGTH _pe_files _pe_total)
-set(_pe_idx 0)
-while(_pe_idx LESS _pe_total)
-    math(EXPR _pe_rem "${_pe_total} - ${_pe_idx}")
-    if(_pe_rem GREATER 200)
-        set(_pe_chunk 200)
-    else()
-        set(_pe_chunk ${_pe_rem})
-    endif()
-    list(SUBLIST _pe_files ${_pe_idx} ${_pe_chunk} _pe_batch)
-    flagon_run(COMMAND "${_mingw_strip}" --strip-unneeded ${_pe_batch})
-    math(EXPR _pe_idx "${_pe_idx} + ${_pe_chunk}")
-endwhile()
+if(STRIP_ARTIFACTS)
+    message(STATUS "=== Stripping PE debug info ===")
+    set(_mingw_strip "${LLVM_MINGW_BIN}/llvm-strip")
+    file(GLOB_RECURSE _pe_files
+        "${_wine_install_root}/lib/wine/*.dll"
+        "${_wine_install_root}/lib/wine/*.exe"
+        "${_wine_install_root}/lib/wine/*.sys"
+        "${_wine_install_root}/lib/wine/*.cpl"
+        "${_wine_install_root}/lib/wine/*.ocx"
+        "${_wine_install_root}/lib/wine/*.acm"
+        "${_wine_install_root}/lib/wine/*.drv"
+        "${_wine_install_root}/lib/wine/*.ax"
+        "${_wine_install_root}/lib/wine/*.com"
+    )
+    list(LENGTH _pe_files _pe_total)
+    set(_pe_idx 0)
+    while(_pe_idx LESS _pe_total)
+        math(EXPR _pe_rem "${_pe_total} - ${_pe_idx}")
+        if(_pe_rem GREATER 200)
+            set(_pe_chunk 200)
+        else()
+            set(_pe_chunk ${_pe_rem})
+        endif()
+        list(SUBLIST _pe_files ${_pe_idx} ${_pe_chunk} _pe_batch)
+        flagon_run(COMMAND "${_mingw_strip}" --strip-unneeded ${_pe_batch})
+        math(EXPR _pe_idx "${_pe_idx} + ${_pe_chunk}")
+    endwhile()
+endif()
 
 file(COPY
     "${_wine_install_root}/bin"
@@ -491,7 +493,8 @@ if(FLAGON_IS_MACOS)
     file(REMOVE_RECURSE "${_ws_obj}")
     file(MAKE_DIRECTORY "${_ws_obj}")
     set(_ws_cc      "${CLANG23_BIN}/clang23-macos-arm64")
-    set(_ws_cflags  -std=gnu23 -O2 -flto=thin -ftrivial-auto-var-init=zero)
+    separate_arguments(_ws_opt_list UNIX_COMMAND "${WINE_UNIX_OPT_FLAGS}")
+    set(_ws_cflags  -std=gnu23 ${_ws_opt_list} -flto=thin -ftrivial-auto-var-init=zero)
     set(_ws_ldflags -flto=thin -Wl,-dead_strip)
     set(_ws_prefix  "")
     if(USE_CCACHE)

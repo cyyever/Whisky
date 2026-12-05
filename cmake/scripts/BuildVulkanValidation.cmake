@@ -28,7 +28,7 @@ function(_cmake_dep src build prefix)
     flagon_run(
         COMMAND "${CMAKE_COMMAND}"
             -S "${src}" -B "${build}" -G Ninja
-            -DCMAKE_BUILD_TYPE=Release
+            "-DCMAKE_BUILD_TYPE=${CMAKE_SUB_BUILD_TYPE}"
             "-DCMAKE_C_COMPILER=${CLANG23_BIN}/clang23-macos-x86_64"
             "-DCMAKE_CXX_COMPILER=${CLANG23_BIN}/clangxx23-macos-x86_64"
             -DCMAKE_OSX_ARCHITECTURES=x86_64

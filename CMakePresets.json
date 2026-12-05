@@ -12,6 +12,7 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/cmake",
       "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
         "FLAGON_BUILD_JOBS": "1"
       }
     }

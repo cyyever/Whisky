@@ -77,7 +77,7 @@ objcpp = '${_arm_cxx}'
 set(_tools_setup
     meson setup "${_tools_build}" "${_mesa_src}"
     --native-file "${_tools_native_file}"
-    -Dbuildtype=release
+    -Dbuildtype=release -Db_ndebug=true
     -Dplatforms=macos -Dvulkan-drivers= -Dgallium-drivers= -Dopengl=false
     -Dmesa-clc=enabled -Dinstall-mesa-clc=true -Dzstd=disabled
     ${_minimal_options}
@@ -157,7 +157,7 @@ endif()
 set(_meson_args
     "${_driver_build}" "${_mesa_src}"
     --cross-file "${_cross_file}"
-    -Dbuildtype=release -Dplatforms=macos
+    "-Dbuildtype=${MESON_BUILDTYPE}" "-Db_ndebug=${MESON_NDEBUG}" -Dplatforms=macos
     -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= -Dopengl=false
     -Dmesa-clc=system -Dllvm=disabled -Dspirv-tools=disabled -Dzstd=disabled
     ${_minimal_options}
@@ -175,7 +175,9 @@ set(_stage_dylib "${_out_dir}/.libvulkan_kosmickrisp.dylib.stage")
 set(_final_dylib "${_out_dir}/libvulkan_kosmickrisp.dylib")
 
 file(COPY_FILE "${_dylib}" "${_stage_dylib}")
-flagon_run(COMMAND /usr/bin/strip -x "${_stage_dylib}")
+if(STRIP_ARTIFACTS)
+    flagon_run(COMMAND /usr/bin/strip -x "${_stage_dylib}")
+endif()
 flagon_run(COMMAND /usr/bin/codesign --force --sign - --timestamp=none "${_stage_dylib}")
 
 set(_changed TRUE)

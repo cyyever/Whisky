@@ -68,8 +68,9 @@ set(_meson_opts
     --cross-file "${_cross64}"
     --native-file "${_native}"
     --prefix "${_stage}"
-    --buildtype release
-    -Dstrip=true
+    --buildtype "${MESON_BUILDTYPE}"
+    "-Db_ndebug=${MESON_NDEBUG}"
+    "-Dstrip=${MESON_STRIP}"
     "-Dnative_llvm_path=${_llvm_prefix}"
     "-Dwine_build_path=${_wine_build}"
     -Dwine_builtin_dll=true
@@ -92,13 +93,15 @@ else()
         file(REMOVE_RECURSE "${_build}")
         flagon_run(COMMAND meson setup ${_meson_opts} "${_build}" WORKING_DIRECTORY "${_src}")
     else()
-        string(FIND "${_cmd_txt}" "strip = true" _has_strip)
+        string(FIND "${_cmd_txt}" "buildtype = ${MESON_BUILDTYPE}" _has_bt)
+        string(FIND "${_cmd_txt}" "b_ndebug = ${MESON_NDEBUG}" _has_ndbg)
+        string(FIND "${_cmd_txt}" "strip = ${MESON_STRIP}" _has_strip)
         string(FIND "${_cmd_txt}" "enable_tests = ${_tests_opt}" _has_tests)
         string(FIND "${_cmd_txt}" "native_llvm_path = ${_llvm_prefix}" _has_llvm)
         string(FIND "${_cmd_txt}" "wine_build_path = ${_wine_build}" _has_wb)
         string(FIND "${_cmd_txt}" "prefix = ${_stage}" _has_pfx)
         string(FIND "${_cmd_txt}" "x86-64-v3" _has_isa)
-        if(_has_strip EQUAL -1 OR _has_tests EQUAL -1 OR _has_llvm EQUAL -1 OR _has_wb EQUAL -1 OR _has_pfx EQUAL -1 OR _has_isa EQUAL -1)
+        if(_has_bt EQUAL -1 OR _has_ndbg EQUAL -1 OR _has_strip EQUAL -1 OR _has_tests EQUAL -1 OR _has_llvm EQUAL -1 OR _has_wb EQUAL -1 OR _has_pfx EQUAL -1 OR _has_isa EQUAL -1)
             flagon_run(COMMAND meson setup --reconfigure ${_meson_opts} "${_build}" WORKING_DIRECTORY "${_src}")
         endif()
     endif()

@@ -6,9 +6,13 @@ set(FLAGON_LLVM_MINGW_STAMP "${FLAGON_VENDOR_DIR}/llvm-mingw23/.built")
 set(FLAGON_X86_DEPS_STAMP   "${FLAGON_X86_DEPS}/.built")
 set(FLAGON_FFMPEG_STAMP     "${FLAGON_FFMPEG_DIR}/lib/libavcodec.a")
 set(_cmake_scripts          "${CMAKE_SOURCE_DIR}/cmake/scripts")
+set(_script_common_args
+    "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+    "-DFLAGON_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+)
 
 add_custom_target(llvm-mingw
-    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_script_common_args}
             -P "${_cmake_scripts}/BuildLlvmMingw.cmake"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     COMMENT "Building LLVM 23 Windows PE cross-toolchain (vendor/llvm-mingw23)"
@@ -16,18 +20,18 @@ add_custom_target(llvm-mingw
 )
 
 add_custom_target(x86-deps
-    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_script_common_args}
             -P "${_cmake_scripts}/BuildX86Deps.cmake"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    COMMENT "Building x86_64 Wine runtime dependencies (vendor/x86-deps)"
+    COMMENT "Building x86_64 Wine runtime dependencies (vendor/x86-deps, ${CMAKE_BUILD_TYPE})"
     USES_TERMINAL
 )
 
 add_custom_target(ffmpeg
-    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_script_common_args}
             -P "${_cmake_scripts}/BuildFfmpeg.cmake"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    COMMENT "Building pruned x86_64 FFmpeg (vendor/ffmpeg-x86)"
+    COMMENT "Building pruned x86_64 FFmpeg (vendor/ffmpeg-x86, ${CMAKE_BUILD_TYPE})"
     USES_TERMINAL
 )
 
@@ -37,34 +41,34 @@ if(FLAGON_IS_MACOS)
     set(FLAGON_VVL_STAMP      "${FLAGON_VENDOR_DIR}/vulkan-validation/.built")
 
     add_custom_target(llvm-x86
-        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_script_common_args}
                 -P "${_cmake_scripts}/BuildLlvmX86.cmake"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        COMMENT "Building LLVM 23 x86_64 static libraries (vendor/llvm23-x86_64)"
+        COMMENT "Building LLVM 23 x86_64 static libraries (vendor/llvm23-x86_64, ${CMAKE_BUILD_TYPE})"
         USES_TERMINAL
     )
 
     add_custom_target(kosmickrisp
-        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_script_common_args}
                 -P "${_cmake_scripts}/BuildKosmicKrisp.cmake"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        COMMENT "Building Mesa KosmicKrisp Vulkan-on-Metal driver"
+        COMMENT "Building Mesa KosmicKrisp Vulkan-on-Metal driver (${CMAKE_BUILD_TYPE})"
         USES_TERMINAL
     )
 
     add_custom_target(vulkan-validation
-        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_script_common_args}
                 -P "${_cmake_scripts}/BuildVulkanValidation.cmake"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        COMMENT "Building x86_64 Khronos Vulkan Validation Layers"
+        COMMENT "Building x86_64 Khronos Vulkan Validation Layers (${CMAKE_BUILD_TYPE})"
         USES_TERMINAL
     )
 
     add_custom_target(proxychains
-        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_script_common_args}
                 -P "${_cmake_scripts}/BuildProxyChains.cmake"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        COMMENT "Building x86_64 proxychains-ng"
+        COMMENT "Building x86_64 proxychains-ng (${CMAKE_BUILD_TYPE})"
         USES_TERMINAL
     )
 endif()

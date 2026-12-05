@@ -30,8 +30,7 @@ set(_swift_flags
     -swift-version 6
     -module-name Flagon
     -parse-as-library
-    -O
-    -whole-module-optimization
+    ${FLAGON_SWIFT_OPT_FLAGS}
     -Xlinker -dead_strip
     -Xlinker -dead_strip_dylibs
     -j "${FLAGON_BUILD_JOBS}"

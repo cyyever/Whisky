@@ -20,7 +20,9 @@ if(NOT IS_DIRECTORY "${_wine_lib}/x86_64-windows" OR NOT IS_DIRECTORY "${_wine_l
 endif()
 
 set(_meson_opts
-    --buildtype release
+    --buildtype "${MESON_BUILDTYPE}"
+    "-Db_ndebug=${MESON_NDEBUG}"
+    "-Dstrip=${MESON_STRIP}"
     -Dcpp_std=c++26
     -Ddxbc-spirv:cpp_std=c++26
     -Ddxbc-spirv:enable_sm5=false

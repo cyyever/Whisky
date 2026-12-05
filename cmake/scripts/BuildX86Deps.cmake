@@ -120,7 +120,7 @@ function(_cmake_build src_dir build_dir)
     flagon_run(
         COMMAND "${CMAKE_COMMAND}"
             -S "${src_dir}" -B "${build_dir}" -G Ninja
-            -DCMAKE_BUILD_TYPE=Release
+            "-DCMAKE_BUILD_TYPE=${CMAKE_SUB_BUILD_TYPE}"
             "-DCMAKE_C_COMPILER=${_x86_cc}"
             "-DCMAKE_CXX_COMPILER=${_x86_cxx}"
             "-DCMAKE_C_FLAGS=${X86_64_ARCH_FLAGS}"
@@ -166,7 +166,7 @@ flagon_unpack_strip("gmp-${GMP_VER}.tar.xz" "${_work}/gmp")
 _remove_glob("${_prefix}/lib/libgmp*.dylib")
 _autotools_build("${_work}/gmp"
     --disable-cxx --enable-static --disable-shared --with-pic
-    "CFLAGS=-O2 -fPIC -fvisibility=hidden"
+    "CFLAGS=${AUTOTOOLS_OPT_FLAGS} -fPIC -fvisibility=hidden"
 )
 flagon_fold_pc_private("${_prefix}/lib/pkgconfig/gmp.pc")
 
@@ -176,7 +176,7 @@ _remove_glob("${_prefix}/lib/libnettle*.dylib" "${_prefix}/lib/libhogweed*.dylib
 _autotools_build("${_work}/nettle"
     --disable-documentation --disable-openssl --disable-tools
     --enable-static --disable-shared --with-pic --disable-gcov --disable-mini-gmp
-    "CFLAGS=-O2 -fPIC -fvisibility=hidden"
+    "CFLAGS=${AUTOTOOLS_OPT_FLAGS} -fPIC -fvisibility=hidden"
 )
 
 message(STATUS "=== libtasn1 ${LIBTASN1_VER} (static, linked into libgnutls) ===")
@@ -184,7 +184,7 @@ flagon_unpack_strip("libtasn1-${LIBTASN1_VER}.tar.gz" "${_work}/libtasn1")
 _remove_glob("${_prefix}/lib/libtasn1*.dylib")
 _autotools_build("${_work}/libtasn1"
     --enable-static --disable-shared --with-pic --disable-doc
-    "CFLAGS=-O2 -fPIC -fvisibility=hidden"
+    "CFLAGS=${AUTOTOOLS_OPT_FLAGS} -fPIC -fvisibility=hidden"
 )
 
 message(STATUS "=== GnuTLS ${GNUTLS_VER} (static, linked into secur32.so + bcrypt.so + crypt32.so) ===")
@@ -192,7 +192,7 @@ flagon_unpack_strip("gnutls-${GNUTLS_VER}.tar.xz" "${_work}/gnutls")
 _remove_glob("${_prefix}/lib/libgnutls*.dylib")
 _autotools_build("${_work}/gnutls"
     --enable-static --disable-shared --with-pic
-    "CFLAGS=-O2 -fPIC -fvisibility=hidden"
+    "CFLAGS=${AUTOTOOLS_OPT_FLAGS} -fPIC -fvisibility=hidden"
     --with-included-unistring
     --without-p11-kit --without-idn --without-tpm --without-tpm2
     --without-brotli --without-zstd --without-zlib --without-leancrypto

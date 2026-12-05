@@ -21,13 +21,13 @@ if(NOT EXISTS "${_src}/llvm/CMakeLists.txt")
 endif()
 
 set(ENV{CCACHE_DISABLE} "1")
-message(STATUS "Configuring LLVM ${_ver} for x86_64 macOS (Clang 23)")
+message(STATUS "Configuring LLVM ${_ver} for x86_64 macOS (Clang 23, ${BUILD_TYPE})")
 flagon_run(
     COMMAND "${CMAKE_COMMAND}"
         -S "${_src}/llvm"
         -B "${_build}"
         -G Ninja
-        -DCMAKE_BUILD_TYPE=Release
+        "-DCMAKE_BUILD_TYPE=${CMAKE_SUB_BUILD_TYPE}"
         "-DCMAKE_C_COMPILER=${CLANG23_BIN}/clang23-macos-x86_64"
         "-DCMAKE_CXX_COMPILER=${CLANG23_BIN}/clangxx23-macos-x86_64"
         -DCMAKE_CXX_STANDARD=26
@@ -43,7 +43,7 @@ flagon_run(
         -DLLVM_DEFAULT_TARGET_TRIPLE=x86_64-apple-darwin
         -DLLVM_TARGETS_TO_BUILD=
         -DLLVM_ENABLE_PROJECTS=
-        -DLLVM_ENABLE_ASSERTIONS=OFF
+        "-DLLVM_ENABLE_ASSERTIONS=${LLVM_ASSERTIONS}"
         -DLLVM_ENABLE_RTTI=OFF
         -DLLVM_ENABLE_ZLIB=OFF
         -DLLVM_ENABLE_ZSTD=OFF
@@ -79,7 +79,7 @@ flagon_run(
 execute_process(COMMAND "${_prefix}/bin/llvm-config" --version OUTPUT_VARIABLE _actual_ver OUTPUT_STRIP_TRAILING_WHITESPACE)
 execute_process(COMMAND "${_prefix}/bin/llvm-config" --host-target OUTPUT_VARIABLE _actual_tgt OUTPUT_STRIP_TRAILING_WHITESPACE)
 execute_process(COMMAND "${_prefix}/bin/llvm-config" --assertion-mode OUTPUT_VARIABLE _asserts OUTPUT_STRIP_TRAILING_WHITESPACE)
-if(NOT "${_actual_ver}" STREQUAL "${_ver}" OR NOT _actual_tgt MATCHES "^x86_64-" OR NOT "${_asserts}" STREQUAL "OFF")
+if(NOT "${_actual_ver}" STREQUAL "${_ver}" OR NOT _actual_tgt MATCHES "^x86_64-" OR NOT "${_asserts}" STREQUAL "${LLVM_ASSERTIONS}")
     message(FATAL_ERROR "LLVM verification failed: version=${_actual_ver} target=${_actual_tgt} assertions=${_asserts}")
 endif()
 

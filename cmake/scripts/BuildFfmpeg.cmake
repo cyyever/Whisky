@@ -75,7 +75,7 @@ string(JOIN "," _dmx_csv ${_demuxers})
 string(JOIN "," _prs_csv ${_parsers})
 string(JOIN "," _bsf_csv ${_bsfs})
 
-message(STATUS "Configuring FFmpeg ${_tag} (x86_64, static, allowlist-pruned)")
+message(STATUS "Configuring FFmpeg ${_tag} (x86_64, static, ${BUILD_TYPE}, allowlist-pruned)")
 flagon_run(
     COMMAND ../configure
         "--prefix=${FFMPEG_DIR}"
@@ -87,7 +87,7 @@ flagon_run(
         --enable-pic
         --disable-programs
         --disable-doc
-        --disable-debug
+        ${FFMPEG_DEBUG_FLAGS}
         --disable-avdevice
         --disable-avfilter
         --disable-network

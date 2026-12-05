@@ -7,7 +7,7 @@ set(FLAGON_X87JIT_HOST_LIB "${_out}/libx87jit-host.a"  PARENT_SCOPE)
 set(FLAGON_X87JIT_I386_LIB "${_out}/libx87jit-i386.a"  PARENT_SCOPE)
 set(FLAGON_X87JIT_DLL      "${_out}/whisky_x87jit.dll" PARENT_SCOPE)
 
-set(_cxx26_host -std=c++26 -O2 -fno-exceptions -fno-rtti -fvisibility=hidden -fvisibility-inlines-hidden -Wall -Wextra -Werror)
+set(_cxx26_host -std=c++26 ${FLAGON_C_OPT_FLAGS} -fno-exceptions -fno-rtti -fvisibility=hidden -fvisibility-inlines-hidden -Wall -Wextra -Werror)
 set(_cxx26_i386 ${_cxx26_host} ${FLAGON_I386_ARCH_FLAGS} -ftrivial-auto-var-init=zero -ffunction-sections -fdata-sections)
 
 # --- Host static library (for native tests/fuzzers) ---
@@ -57,17 +57,22 @@ add_custom_command(
     VERBATIM
 )
 
+set(_x87_strip_cmd "")
+if(FLAGON_STRIP_BINARIES)
+    set(_x87_strip_cmd COMMAND "${FLAGON_LLVM_MINGW_BIN}/llvm-strip" --strip-unneeded "${_out}/whisky_x87jit.dll")
+endif()
+
 add_custom_command(
     OUTPUT "${_out}/whisky_x87jit.dll"
     COMMAND "${FLAGON_LLVM_MINGW_BIN}/i686-w64-mingw32-clang"
-            -shared -O2 -Wl,--kill-at -Wl,--gc-sections
+            -shared ${FLAGON_C_OPT_FLAGS} -Wl,--kill-at -Wl,--gc-sections
             -o "${_out}/whisky_x87jit.dll"
             ${_i386_objs}
             "${CMAKE_CURRENT_SOURCE_DIR}/whisky_x87jit.def"
             -lkernel32
-    COMMAND "${FLAGON_LLVM_MINGW_BIN}/llvm-strip" --strip-unneeded "${_out}/whisky_x87jit.dll"
+    ${_x87_strip_cmd}
     DEPENDS ${_i386_objs} "${CMAKE_CURRENT_SOURCE_DIR}/whisky_x87jit.def"
-    COMMENT "Linking whisky_x87jit.dll (i386 PE C++26)"
+    COMMENT "Linking whisky_x87jit.dll (i386 PE C++26, ${CMAKE_BUILD_TYPE})"
     VERBATIM
 )
 

@@ -3,10 +3,14 @@
 set(FLAGON_WINE_SRC   "${FLAGON_VENDOR_DIR}/proton-wine")
 set(FLAGON_WINE_STAMP "${FLAGON_VENDOR_DIR}/.proton-installed")
 set(_cmake_scripts    "${CMAKE_SOURCE_DIR}/cmake/scripts")
+set(_proton_script_args
+    "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+    "-DFLAGON_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+)
 
 add_custom_command(
     OUTPUT "${FLAGON_WINE_STAMP}"
-    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_proton_script_args}
             -P "${_cmake_scripts}/BuildProton.cmake"
     COMMAND ${CMAKE_COMMAND} -E touch "${FLAGON_WINE_STAMP}"
     DEPENDS
@@ -18,7 +22,7 @@ add_custom_command(
         "${_cmake_scripts}/Common.cmake"
         "${_cmake_scripts}/SignWine.cmake"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    COMMENT "Building and installing Proton x86_64 + wineserver"
+    COMMENT "Building and installing Proton x86_64 + wineserver (${CMAKE_BUILD_TYPE})"
     USES_TERMINAL
 )
 add_custom_target(proton DEPENDS "${FLAGON_WINE_STAMP}")
@@ -30,20 +34,20 @@ add_custom_target(clean-proton
 
 # --- DXVK (D3D8/D3D9 on Vulkan: KosmicKrisp on macOS, native Mesa on FreeBSD) ---
 add_custom_target(dxvk
-    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_proton_script_args}
             -P "${_cmake_scripts}/BuildDxvk.cmake"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    COMMENT "Building and installing DXVK (d3d8/d3d9 win32 + win64)"
+    COMMENT "Building and installing DXVK (d3d8/d3d9 win32 + win64, ${CMAKE_BUILD_TYPE})"
     USES_TERMINAL
 )
 
 # --- Mullion (macOS Metal D3D10/D3D11/D3D12/DXGI backend) ---
 if(FLAGON_IS_MACOS)
     add_custom_target(mullion
-        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_proton_script_args}
                 -P "${_cmake_scripts}/BuildMullion.cmake"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        COMMENT "Building and installing Mullion Direct3D builtins"
+        COMMENT "Building and installing Mullion Direct3D builtins (${CMAKE_BUILD_TYPE})"
         USES_TERMINAL
     )
 endif()
