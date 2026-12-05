@@ -501,6 +501,62 @@ void test_wma2_decoder() {
     std::printf("  PASS (samples=%zu RMS=%.4f)\n", pcm.size(), rms);
 }
 
+/* 7. 6-channel (5.1) audio with unspecified channel_mask=0 -> 5.1 & stereo downmix */
+void test_multichannel_audio_downmix() {
+    std::printf("[TEST] multichannel_audio_downmix (6ch mask=0 -> 2ch stereo)...\n");
+
+    flagon_audio_format in_fmt{};
+    in_fmt.sample_fmt = FLAGON_SAMPLE_FMT_S16;
+    in_fmt.channels = 6;
+    in_fmt.sample_rate = 48000;
+    in_fmt.channel_mask = 0; /* unspecified mask: must resolve via av_channel_layout_default */
+
+    flagon_audio_format out_fmt{};
+    out_fmt.sample_fmt = FLAGON_SAMPLE_FMT_S16;
+    out_fmt.channels = 2;
+    out_fmt.sample_rate = 48000;
+    out_fmt.channel_mask = 0x3; /* stereo FL|FR */
+
+    flagon_audio_resampler_t *rs = nullptr;
+    CHECK(flagon_audio_resampler_create(&in_fmt, &out_fmt, &rs) == FLAGON_OK && rs != nullptr,
+          "6ch->2ch resampler create failed");
+
+    constexpr uint32_t kFrames = 1024;
+    std::vector<int16_t> in_pcm(kFrames * 6, 0);
+    for (uint32_t i = 0; i < kFrames; ++i) {
+        const auto s = static_cast<int16_t>(
+            16000.0 * std::sin(2.0 * 3.141592653589793 * 440.0 * i / 48000.0));
+        in_pcm[i * 6 + 0] = s; /* FL */
+        in_pcm[i * 6 + 1] = s; /* FR */
+        in_pcm[i * 6 + 2] = s; /* FC */
+    }
+
+    std::vector<int16_t> out_pcm(kFrames * 2 * 2, 0);
+    uint32_t out_bytes = 0, remaining = 0;
+    CHECK(flagon_audio_resampler_push(
+              rs, in_pcm.data(), static_cast<uint32_t>(in_pcm.size() * sizeof(int16_t))) == FLAGON_OK,
+          "6ch->2ch resampler push failed");
+    CHECK(flagon_audio_resampler_drain(rs) == FLAGON_OK, "6ch->2ch resampler drain failed");
+    CHECK(flagon_audio_resampler_pull(
+              rs, out_pcm.data(), static_cast<uint32_t>(out_pcm.size() * sizeof(int16_t)),
+              &out_bytes, &remaining) == FLAGON_OK,
+          "6ch->2ch resampler pull failed");
+    CHECK(out_bytes >= kFrames * 2 * sizeof(int16_t) / 2,
+          "unexpectedly small downmix output: %u bytes", out_bytes);
+
+    double sum_sq = 0.0;
+    const size_t n_samples = out_bytes / sizeof(int16_t);
+    for (size_t i = 0; i < n_samples; ++i) {
+        const double v = static_cast<double>(out_pcm[i]) / 32768.0;
+        sum_sq += v * v;
+    }
+    const double rms = std::sqrt(sum_sq / static_cast<double>(n_samples));
+    CHECK(rms > 0.1, "downmixed 6ch->2ch stereo is silent (RMS=%.6f)", rms);
+
+    flagon_audio_resampler_destroy(rs);
+    std::printf("  PASS (out_bytes=%u RMS=%.4f)\n", out_bytes, rms);
+}
+
 } /* namespace */
 
 int main() {
@@ -510,6 +566,7 @@ int main() {
     test_wmv1_decoder();
     test_aac_decoder();
     test_wma2_decoder();
+    test_multichannel_audio_downmix();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "\nFAILED: %d test failure(s)\n", g_failures);

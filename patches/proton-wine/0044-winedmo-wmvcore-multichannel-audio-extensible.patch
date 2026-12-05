@@ -1,0 +1,141 @@
+From: Flagon <flagon@local>
+Subject: [PATCH] winedmo, wmvcore: normalize multichannel audio masks via FFmpeg and always emit WAVEFORMATEXTENSIBLE
+
+When an ASF/WMV (or other container) multichannel audio stream (>2 channels,
+e.g. 5.1 WMA Pro in Street Fighter IV's opening.wmv) lacks an explicit native
+channel mask (AV_CHANNEL_ORDER_UNSPEC), both winedmo/unix_media_type.c and
+wmvcore/sync_reader.c previously fell back to plain WAVEFORMATEX with
+wFormatTag=WAVE_FORMAT_PCM and nChannels>2. DirectSound rejects that format
+with DSERR_INVALIDPARAM (0x80070057), leaving video-only silent playback.
+
+Delegate default multichannel layout resolution to FFmpeg's
+av_channel_layout_default() in winedmo, always emit WAVEFORMATEXTENSIBLE with
+a valid dwChannelMask whenever channels > 2 in both winedmo and wmvcore, and
+expose a 2-channel stereo downmix output format via libswresample for
+multichannel WMV audio streams.
+
+--- a/dlls/winedmo/unix_media_type.c
++++ b/dlls/winedmo/unix_media_type.c
+@@ -185,8 +185,17 @@
+ 
+ #if LIBAVUTIL_VERSION_MAJOR >= 58
+     if (!(channels = params->ch_layout.nb_channels)) channels = 1;
+-    if (params->ch_layout.order != AV_CHANNEL_ORDER_NATIVE) channel_mask = 0;
+-    else channel_mask = params->ch_layout.u.mask;
++    if (params->ch_layout.order == AV_CHANNEL_ORDER_NATIVE && params->ch_layout.u.mask)
++        channel_mask = params->ch_layout.u.mask;
++    else if (channels > 2)
++    {
++        AVChannelLayout def_layout = {};
++        av_channel_layout_default( &def_layout, channels );
++        channel_mask = (def_layout.order == AV_CHANNEL_ORDER_NATIVE) ? def_layout.u.mask : 0;
++        av_channel_layout_uninit( &def_layout );
++    }
++    else
++        channel_mask = 0;
+ #else
+     if (!(channels = params->channels)) channels = 1;
+     channel_mask = params->channel_layout;
+@@ -197,7 +206,7 @@
+     /* Big-endian PCM in native Windows is given the usual WAVE_FORMAT_PCM tag. */
+     else if (params->codec_id == AV_CODEC_ID_PCM_S16BE) format_tag = WAVE_FORMAT_PCM;
+ 
+-    if (format_tag == WAVE_FORMAT_EXTENSIBLE || format_tag >> 16 || (channels > 2 && channel_mask != 0) ||
++    if (format_tag == WAVE_FORMAT_EXTENSIBLE || format_tag >> 16 || channels > 2 ||
+         params->codec_id == AV_CODEC_ID_VORBIS)
+     {
+         GUID subtype = MFAudioFormat_Base;
+--- a/dlls/wmvcore/sync_reader.c
++++ b/dlls/wmvcore/sync_reader.c
+@@ -445,6 +445,23 @@
+     return TRUE;
+ }
+ 
++static DWORD default_audio_channel_mask(WORD channels)
++{
++    switch (channels)
++    {
++    case 1: return SPEAKER_FRONT_CENTER;
++    case 2: return SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
++    case 3: return SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER;
++    case 4: return SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
++    case 5: return SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER |
++                   SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
++    case 6: return KSAUDIO_SPEAKER_5POINT1;
++    case 7: return KSAUDIO_SPEAKER_5POINT1 | SPEAKER_BACK_CENTER;
++    case 8: return KSAUDIO_SPEAKER_7POINT1_SURROUND;
++    default: return channels < 32 ? ((1u << channels) - 1u) : 0;
++    }
++}
++
+ static BOOL build_audio_output_mt(const struct wm_stream *stream, WORD format_tag, WORD channels,
+                                   DWORD sample_rate, WORD bits_per_sample, DWORD channel_mask,
+                                   AM_MEDIA_TYPE *mt)
+@@ -462,12 +479,12 @@
+     mt->lSampleSize = block_align;
+     mt->formattype = FORMAT_WaveFormatEx;
+ 
+-    if (channels > 2 && channel_mask)
++    if (channels > 2)
+     {
+         WAVEFORMATEXTENSIBLE *wfxe;
+         if (!(wfxe = CoTaskMemAlloc(sizeof(*wfxe))))
+             return FALSE;
+-        memset(wfxe, 0, sizeof(*wfxe));
++        *wfxe = (WAVEFORMATEXTENSIBLE){};
+         wfxe->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+         wfxe->Format.nChannels = channels;
+         wfxe->Format.nSamplesPerSec = sample_rate;
+@@ -476,7 +493,7 @@
+         wfxe->Format.wBitsPerSample = bits_per_sample;
+         wfxe->Format.cbSize = sizeof(*wfxe) - sizeof(WAVEFORMATEX);
+         wfxe->Samples.wValidBitsPerSample = bits_per_sample;
+-        wfxe->dwChannelMask = channel_mask;
++        wfxe->dwChannelMask = channel_mask ? channel_mask : default_audio_channel_mask(channels);
+         wfxe->SubFormat = *subtype;
+         mt->cbFormat = sizeof(*wfxe);
+         mt->pbFormat = (BYTE *)wfxe;
+@@ -2613,6 +2630,8 @@
+             }
+ 
+             /* Default uncompressed audio output: PCM S16LE. */
++            if (stream->in_channels > 2 && !stream->in_channel_mask)
++                stream->in_channel_mask = default_audio_channel_mask((WORD)stream->in_channels);
+             stream->out_format_tag = WAVE_FORMAT_PCM;
+             stream->out_channels = (WORD)stream->in_channels;
+             stream->out_sample_rate = stream->in_sample_rate;
+@@ -3114,13 +3133,22 @@
+     }
+     else if (IsEqualGUID(&stream->major_type, &MEDIATYPE_Audio))
+     {
+-        if (index)
++        if (index == 0)
+         {
++            ok = build_audio_output_mt(stream, WAVE_FORMAT_PCM, (WORD)stream->in_channels,
++                                       stream->in_sample_rate, 16, stream->in_channel_mask, &mt);
++        }
++        else if (index == 1 && stream->in_channels > 2)
++        {
++            /* Stereo downmix fallback via FFmpeg libswresample for stereo-only sinks. */
++            ok = build_audio_output_mt(stream, WAVE_FORMAT_PCM, 2,
++                                       stream->in_sample_rate, 16, 0, &mt);
++        }
++        else
++        {
+             LeaveCriticalSection(&reader->cs);
+             return NS_E_INVALID_OUTPUT_FORMAT;
+         }
+-        ok = build_audio_output_mt(stream, WAVE_FORMAT_PCM, (WORD)stream->in_channels,
+-                                   stream->in_sample_rate, 16, stream->in_channel_mask, &mt);
+     }
+     else
+     {
+@@ -3155,6 +3183,8 @@
+ 
+     if (IsEqualGUID(&stream->major_type, &MEDIATYPE_Video))
+         *count = ARRAY_SIZE(video_formats);
++    else if (IsEqualGUID(&stream->major_type, &MEDIATYPE_Audio) && stream->in_channels > 2)
++        *count = 2;
+     else
+         *count = 1;
+ 

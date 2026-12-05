@@ -190,13 +190,15 @@ struct flagon_audio_decoder {
         const auto in_fmt = static_cast<AVSampleFormat>(f->format);
         const int in_rate = f->sample_rate ? f->sample_rate : static_cast<int>(out_rate);
 
-        if (f->ch_layout.nb_channels > 0) {
+        if (f->ch_layout.nb_channels > 0 && f->ch_layout.order != AV_CHANNEL_ORDER_UNSPEC) {
             if (!in_layout.copy_from(f->ch_layout))
                 return FLAGON_ERR_NO_MEMORY;
         } else {
-            const int ch = avctx->ch_layout.nb_channels > 0
-                               ? avctx->ch_layout.nb_channels
-                               : static_cast<int>(out_channels);
+            const int ch = f->ch_layout.nb_channels > 0
+                               ? f->ch_layout.nb_channels
+                               : (avctx->ch_layout.nb_channels > 0
+                                      ? avctx->ch_layout.nb_channels
+                                      : static_cast<int>(out_channels));
             in_layout.init_from_mask_or_default(static_cast<uint32_t>(ch), 0);
         }
 
