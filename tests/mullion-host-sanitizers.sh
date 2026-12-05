@@ -61,6 +61,7 @@ run_cpp_test() {
 
 run_cpp_test "colorspace"          1 ",float-divide-by-zero" "$MULLION/tests/host/colorspace.cpp"
 run_cpp_test "window_placement"    1 ",float-divide-by-zero" "$MULLION/tests/host/window_placement.cpp"
+run_cpp_test "display_cache"       1 ",float-divide-by-zero" "$MULLION/tests/host/display_cache.cpp"
 run_cpp_test "geometry_budget"     1 ",float-divide-by-zero" "$MULLION/tests/host/geometry_budget.cpp"
 run_cpp_test "format"              1 ",float-divide-by-zero" "$MULLION/tests/host/format.cpp" "$MULLION/src/util/util_string.cpp"
 run_cpp_test "rc_self_move"        1 ",float-divide-by-zero" "$MULLION/tests/host/rc.cpp"
