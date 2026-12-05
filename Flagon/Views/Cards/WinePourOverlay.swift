@@ -12,12 +12,10 @@ import SwiftUI
 import os.log
 
 enum WinePourMode: Float {
-    /// Volumetric amber wine pool, crisp waves, caustics, and glossy rising bubbles behind card content.
+    /// Subtle rising amber-gold ambient wine wave behind bottle card content.
     case cardBackground = 0
-    /// Foreground sculpted 3D falling wine teardrops ("酒滴"), pouring lip pinch-off, and impact splashes.
+    /// Foreground tilted gilded-bronze Flagon ("金樽") pouring golden wine into a translucent Crystal-Jade Cup ("琉璃玉杯").
     case cardForeground = 1
-    /// Wide horizontal progress wave + falling wine droplets for status & download banners.
-    case banner = 2
 }
 
 /// Hardware-accelerated Metal fluid shader ("斟酒") driven by real launch/download progress (`0...1`)
@@ -54,7 +52,7 @@ struct WinePourOverlay: View {
             let now = Date.now
             localStartDate = now
             let initial = progress ?? 0
-            fromProgress = mode == .banner ? initial : 0
+            fromProgress = 0
             toProgress = initial
             progressChangedAt = now
         }

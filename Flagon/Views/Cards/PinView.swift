@@ -54,7 +54,8 @@ struct PinView: View {
                             .aspectRatio(contentMode: .fit)
                             .frame(width: 40, height: 40)
                             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .scaleEffect(isLaunching ? 0.94 : 1.0)
+                            .scaleEffect(isLaunching ? 0.92 : 1.0)
+                            .opacity(isLaunching ? 0.78 : 1.0)
                     } else {
                         Image(systemName: "app.dashed")
                             .font(.system(size: 26, weight: .light))

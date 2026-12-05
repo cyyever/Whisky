@@ -26,11 +26,21 @@ struct ContentView: View {
 
     @State private var path = NavigationPath()
     @State private var patchSkew: PatchSeriesSkew?
-    @State private var programLoading: Bool = false
-    @State private var loadingStatus: String?
-    @State private var loadingProgress: Double?
+    @State private var pendingInstall: PendingBottleInstall?
     @State private var installError: String?
     @State private var addCardHovered: Bool = false
+
+    private struct PendingBottleInstall: Equatable {
+        let title: String
+        let symbol: String
+        var status: String
+        var progress: Double?
+        let startedAt: Date
+    }
+
+    private var programLoading: Bool {
+        pendingInstall != nil
+    }
 
     private let gridLayout = [GridItem(.adaptive(minimum: 112, maximum: 124), spacing: 14)]
 
@@ -55,16 +65,23 @@ struct ContentView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        if programLoading, let statusText = loadingStatus {
-                            statusBanner(statusText)
-                        }
-
                         LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 14) {
                             ForEach(standaloneBottles) { bottle in
                                 StandaloneAppCard(bottle: bottle, path: $path)
                             }
+                            if let pending = pendingInstall {
+                                PendingInstallCard(
+                                    title: pending.title,
+                                    symbol: pending.symbol,
+                                    status: pending.status,
+                                    progress: pending.progress,
+                                    startedAt: pending.startedAt
+                                )
+                                .transition(.scale(scale: 0.96).combined(with: .opacity))
+                            }
                             addProgramCard
                         }
+                        .animation(.whiskyDefault, value: pendingInstall?.title)
 
                         ForEach(groupedBottles) { bottle in
                             SharedAppGroupView(bottle: bottle, gridLayout: gridLayout, path: $path)
@@ -145,52 +162,6 @@ struct ContentView: View {
         }
     }
 
-    private func statusBanner(_ statusText: String) -> some View {
-        HStack(spacing: 12) {
-            WineDropletIndicator(size: 22)
-            Text(statusText)
-                .font(FlagonTheme.titleFont(size: 13.5, weight: .medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer()
-            if let progress = loadingProgress {
-                Text("\(Int((progress * 100).rounded()))%")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(gold)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(FlagonTheme.statusFill(for: colorScheme).opacity(0.84))
-                    )
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(FlagonTheme.statusFill(for: colorScheme))
-                WinePourOverlay(
-                    progress: loadingProgress,
-                    colorScheme: colorScheme,
-                    mode: .banner
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(gold.opacity(0.62), lineWidth: 1.15)
-        )
-        .shadow(
-            color: gold.opacity(colorScheme == .dark ? 0.22 : 0.14),
-            radius: 10,
-            y: 3
-        )
-        .transition(.move(edge: .top).combined(with: .opacity))
-    }
-
     private var addProgramCard: some View {
         Menu {
             Section("menu.installPlatform") {
@@ -259,26 +230,26 @@ struct ContentView: View {
     }
 
     private func install(_ platform: GamingPlatform) {
-        programLoading = true
-        loadingProgress = nil
-        loadingStatus = String(
-            format: NSLocalizedString("menu.platformInstalling", comment: ""), platform.name
+        pendingInstall = PendingBottleInstall(
+            title: platform.name,
+            symbol: platform.symbol,
+            status: String(format: NSLocalizedString("menu.platformInstalling", comment: ""), platform.name),
+            progress: nil,
+            startedAt: .now
         )
         Task(priority: .userInitiated) {
             do {
                 let bottle = try await bottleVM.bottleForPlatform(platform)
                 try await GamingPlatformInstaller.install(platform, in: bottle) { status, fraction in
                     Task { @MainActor in
-                        loadingStatus = status
-                        loadingProgress = fraction
+                        pendingInstall?.status = status
+                        pendingInstall?.progress = fraction
                     }
                 }
             } catch {
                 installError = error.localizedDescription
             }
-            programLoading = false
-            loadingStatus = nil
-            loadingProgress = nil
+            pendingInstall = nil
         }
     }
 
@@ -298,21 +269,25 @@ struct ContentView: View {
     }
 
     private func openExternalFile(_ url: URL) {
-        programLoading = true
-        loadingProgress = nil
-        loadingStatus = url.lastPathComponent
+        let name = url.deletingPathExtension().lastPathComponent
+        pendingInstall = PendingBottleInstall(
+            title: name,
+            symbol: "app.dashed",
+            status: String(localized: "launch.startingShort"),
+            progress: nil,
+            startedAt: .now
+        )
         Task(priority: .userInitiated) {
             do {
                 let bottle = try await bottleVM.bottleForExternalFile(url)
                 let program = Program(url: url, bottle: bottle)
                 if !program.pinned { program.pinned = true }
+                pendingInstall = nil
                 await program.launch()
             } catch {
                 installError = error.localizedDescription
+                pendingInstall = nil
             }
-            programLoading = false
-            loadingStatus = nil
-            loadingProgress = nil
         }
     }
 
@@ -345,6 +320,98 @@ struct ContentView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("banner.wineSkew")
+        }
+    }
+}
+
+private struct PendingInstallCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var pulse = false
+
+    let title: String
+    let symbol: String
+    let status: String
+    let progress: Double?
+    let startedAt: Date
+
+    private var gold: Color { FlagonTheme.gold(for: colorScheme) }
+
+    var body: some View {
+        VStack(alignment: .center, spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(gold.opacity(0.85))
+                .frame(width: 48, height: 48)
+                .opacity(0.76)
+
+            VStack(alignment: .center, spacing: 1) {
+                Text(title)
+                    .font(FlagonTheme.titleFont(size: 14, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text(status)
+                    .font(FlagonTheme.captionFont(size: 10.5))
+                    .foregroundStyle(gold)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 104, maxHeight: 104, alignment: .center)
+        .overlay(alignment: .topTrailing) {
+            if let progress {
+                Text("\(Int((progress * 100).rounded()))%")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(gold)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(FlagonTheme.cardFill(for: colorScheme).opacity(0.80))
+                    )
+                    .padding(.top, 6)
+                    .padding(.trailing, 7)
+            }
+        }
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(FlagonTheme.cardFill(for: colorScheme))
+                WinePourOverlay(
+                    progress: progress,
+                    colorScheme: colorScheme,
+                    mode: .cardBackground,
+                    syncedStartDate: startedAt
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        )
+        .overlay {
+            WinePourOverlay(
+                progress: progress,
+                colorScheme: colorScheme,
+                mode: .cardForeground,
+                syncedStartDate: startedAt
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(gold.opacity(pulse ? 0.45 : 0.95), lineWidth: 1.45)
+        )
+        .shadow(
+            color: gold.opacity(colorScheme == .dark ? (pulse ? 0.22 : 0.42) : (pulse ? 0.14 : 0.28)),
+            radius: pulse ? 8 : 14,
+            y: 3
+        )
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
         }
     }
 }

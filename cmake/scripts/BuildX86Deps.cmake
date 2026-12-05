@@ -293,11 +293,14 @@ _cmake_build("${_work}/vulkan-loader-src" "${_work}/vulkan-loader-build"
     ${_vk_wsi_flags}
 )
 
-# Clean up unused x86_64 CLI tools, duplicate Vulkan framework, docs, and static test libs.
+# Clean up unused x86_64 CLI tools, duplicate Vulkan framework, docs/spec XMLs, and static test libs.
 file(REMOVE_RECURSE
     "${_prefix}/bin"
     "${_prefix}/loader"
     "${_prefix}/share/info"
+    "${_prefix}/share/doc"
+    "${_prefix}/share/man"
+    "${_prefix}/share/vulkan"
     "${_prefix}/share/aclocal"
     "${_prefix}/share/licenses"
 )

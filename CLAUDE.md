@@ -29,7 +29,7 @@ Fresh-machine order: ARM brew deps (`autoconf automake bison cmake meson ninja n
 - x86_64 libraries: `vendor/x86-deps/` (gitignored), cross-built by the arm64 clang with `-arch x86_64` — there is no x86_64 Homebrew. Build scripts: `scripts/`.
 
 ## Operational gotchas
-- **Steam diagnostics**: reproduce through the Whisky GUI so bottle settings and launch environment are applied. Check the Whisky launch log and Steam logs separately; a black window does not establish a network failure. Proxy configuration: `docs/steam-networking.md`.
+- **Steam diagnostics**: reproduce through the Flagon GUI so bottle settings and launch environment are applied. Check the Flagon launch log and Steam logs separately; a black window does not establish a network failure.
 - Native ARM64 Wine doesn't work on macOS — x86_64 + Rosetta only; WoW64 (`i386,x86_64`) because Steam is 32-bit.
 - Xbox Bluetooth controllers need `SDL_JOYSTICK_MFI=0`.
 - Rebuild Wine → restart Whisky/Steam (wineserver version mismatch).

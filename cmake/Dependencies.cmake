@@ -1,5 +1,5 @@
 # External / vendored dependency targets.
-# Platform-specific macOS targets (llvm-x86, kosmickrisp, proxychains) are gated
+# Platform-specific macOS targets (llvm-x86, kosmickrisp, vulkan-validation) are gated
 # behind FLAGON_IS_MACOS so FreeBSD builds only what it needs.
 
 set(FLAGON_LLVM_MINGW_STAMP "${FLAGON_VENDOR_DIR}/llvm-mingw23/.built")
@@ -71,14 +71,6 @@ if(FLAGON_IS_MACOS)
                 -P "${_cmake_scripts}/BuildVulkanValidation.cmake"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         COMMENT "Building x86_64 Khronos Vulkan Validation Layers (${CMAKE_BUILD_TYPE})"
-        USES_TERMINAL
-    )
-
-    add_custom_target(proxychains
-        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_script_common_args}
-                -P "${_cmake_scripts}/BuildProxyChains.cmake"
-        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        COMMENT "Building x86_64 proxychains-ng (${CMAKE_BUILD_TYPE})"
         USES_TERMINAL
     )
 endif()

@@ -47,7 +47,7 @@ cmake --build build/cmake --target proton mullion dxvk install-app
 ctest --test-dir build/cmake --output-on-failure
 ```
 
-See [`CLAUDE.md`](CLAUDE.md) and [`docs/`](docs) for architecture details and troubleshooting.
+See [`CLAUDE.md`](CLAUDE.md) for architecture details and troubleshooting.
 
 ## Dependencies & Licenses
 
@@ -76,7 +76,6 @@ Flagon bundles a self-contained runtime with static third-party libraries (zero 
 | **[libtasn1](https://www.gnu.org/software/libtasn1/)** | `4.21.0` | ASN.1 DER/BER parser statically linked for GnuTLS | `LGPL-2.1-or-later` |
 | **[FreeType](https://freetype.org)** | `2.15.0` | Font rasterizer statically linked into Wine `win32u.so` and `dwrite.so` | `FTL OR GPL-2.0-or-later` |
 | **[Vulkan-Headers & Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader)** | `vulkan-sdk-1.4.363.0` | x86_64 Vulkan ICD loader (`libvulkan.1.dylib`) for Wine `winevulkan.so` | `Apache-2.0` |
-| **[ProxyChains-NG](https://github.com/rofl0r/proxychains-ng)** | `v4.17` | Optional x86_64 proxy interposer (`libproxychains4.dylib`) when macOS system proxies are active | `GPL-2.0-or-later` |
 | **[mingw-w64](https://www.mingw-w64.org)** | Host build dep | Windows API headers & UCRT import libraries staged into `llvm-mingw23` (build-time only; GCC runtimes stripped) | `ZPL-2.1` |
 | **[Wine Mono](https://wiki.winehq.org/Mono)** | `10.4.1` | On-demand `.NET` runtime downloaded from WineHQ (SHA-256 verified) only for platforms that require `.NET` (e.g. GOG Galaxy) | `MIT` / `LGPL-2.1` / `GPL-2.0` (upstream bundle) |
 

@@ -208,16 +208,13 @@ private enum NativeHttpBridge {
                             let totalMB = Double(total) / (1024 * 1024)
                             let fraction = min(1.0, max(0.0, Double(downloaded) / Double(total)))
                             onStatus(
-                                String(
-                                    format: "Downloading %@… %.0f / %.0f MB%@",
-                                    ctx.displayName, doneMB, totalMB, speedSuffix
-                                ),
+                                String(format: "%.0f / %.0f MB%@", doneMB, totalMB, speedSuffix),
                                 fraction
                             )
                         } else {
                             let doneMB = Double(downloaded) / (1024 * 1024)
                             onStatus(
-                                String(format: "Downloading %@… %.1f MB%@", ctx.displayName, doneMB, speedSuffix),
+                                String(format: "%.1f MB%@", doneMB, speedSuffix),
                                 nil
                             )
                         }

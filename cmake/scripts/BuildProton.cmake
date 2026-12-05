@@ -165,6 +165,8 @@ flagon_run(
     COMMAND ${_clean_env_prefix}
         "CC=${_cc_cmd}"
         "CXX=${_cxx_cmd}"
+        "OBJC=${_cc_cmd}"
+        "OBJCFLAGS=${_unix_cflags}"
         "PKG_CONFIG=${_pkg_config}"
         "PKG_CONFIG_PATH=${_pkg_cfg_dirs}"
         "PKG_CONFIG_LIBDIR=${_pkg_cfg_dirs}"
@@ -300,6 +302,15 @@ flagon_run(
             --without-vosk
     WORKING_DIRECTORY "${_build_dir}"
 )
+if(FLAGON_IS_MACOS)
+    file(READ "${_build_dir}/include/config.h" _wine_config_h)
+    if(NOT _wine_config_h MATCHES "#define HAVE_MTLDEVICE_REGISTRYID 1")
+        message(FATAL_ERROR
+            "Proton configure failed to detect HAVE_MTLDEVICE_REGISTRYID! "
+            "Check OBJC compiler wrapper in ${_build_dir}/config.log — without Metal GPU "
+            "registry IDs winemac.drv returns 0 adapters and breaks display/DPI queries.")
+    endif()
+endif()
 file(WRITE "${_flags_stamp}" "${_flags_sig}\n")
 
 message(STATUS "=== Building C++26 runtime/media engine & x87-jit via CMake ===")
