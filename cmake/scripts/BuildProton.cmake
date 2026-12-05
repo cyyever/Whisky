@@ -213,10 +213,73 @@ flagon_run(
             --disable-wiaservc
             --disable-printui
             --disable-spoolsv
+            --disable-wineps.drv
+            --disable-localspl
+            --disable-xpsprint
+            --disable-xpssvcs
+            --disable-prntvpt
+            --disable-sti
+            --disable-tapi32
+            --disable-rasapi32
+            --disable-rasdlg
+            --disable-mapi32
+            --disable-winemapi
+            --disable-winscard
+            --disable-scarddlg
+            --disable-ctapi32
             --disable-odbc32
             --disable-odbcbcp
             --disable-odbccp32
             --disable-odbccu32
+            --disable-msado15
+            --disable-oledb32
+            --disable-msdasql
+            --disable-activeds
+            --disable-activeds.tlb
+            --disable-adsldp
+            --disable-adsldpc
+            --disable-winsqlite3
+            --disable-sapi
+            --disable-windows.media.speech
+            --disable-wmp
+            --disable-wmplayer
+            --disable-wscript
+            --disable-cscript
+            --disable-winemenubuilder
+            --disable-dxdiag
+            --disable-klist
+            --disable-cabarc
+            --disable-netstat
+            --disable-msidb
+            --disable-systeminfo
+            --disable-schtasks
+            --disable-wmic
+            --disable-fsutil
+            --disable-ngen
+            --disable-mshtml
+            --disable-mshtml.tlb
+            --disable-npmshtml
+            --disable-jscript
+            --disable-vbscript
+            --disable-scrrun
+            --disable-wshom.ocx
+            --disable-mshta
+            --disable-ieproxy
+            --disable-inetcomm
+            --disable-msvcrtd
+            --disable-crtdll
+            --disable-msvcrt20
+            --disable-msvcrt40
+            --disable-msvcirt
+            --disable-msvcp60
+            --disable-msvcp70
+            --disable-msvcp71
+            --disable-msvcr70
+            --disable-msvcr71
+            --disable-msvcm80
+            --disable-msvcm90
+            --disable-msvcp120_app
+            --disable-msvcr120_app
             --without-opencl
             --without-alsa
             --without-pulse
@@ -428,17 +491,16 @@ if(FLAGON_IS_MACOS AND EXISTS "${_kk_dylib}")
         ${_vk_versioned}
     )
     file(REAL_PATH "${X86_DEPS}/lib/libvulkan.1.dylib" _vk_loader_real)
-    foreach(_name libMoltenVK.dylib libvulkan.1.dylib)
-        file(REMOVE "${_wine_stage}/lib/${_name}")
-        file(COPY_FILE "${_vk_loader_real}" "${_wine_stage}/lib/${_name}")
-        flagon_relocate_to_rpath("${_wine_stage}/lib/${_name}")
-    endforeach()
+    file(REMOVE "${_wine_stage}/lib/libMoltenVK.dylib" "${_wine_stage}/lib/libvulkan.1.dylib")
+    file(COPY_FILE "${_vk_loader_real}" "${_wine_stage}/lib/libvulkan.1.dylib")
+    flagon_relocate_to_rpath("${_wine_stage}/lib/libvulkan.1.dylib")
+    file(CREATE_LINK "libvulkan.1.dylib" "${_wine_stage}/lib/libMoltenVK.dylib" SYMBOLIC)
 
     set(_icd_dir "$ENV{HOME}/.local/share/vulkan/icd.d")
     file(MAKE_DIRECTORY "${_icd_dir}")
     file(COPY_FILE "${VENDOR_DIR}/kosmickrisp/kosmickrisp_icd.x86_64.json"
                    "${_icd_dir}/kosmickrisp_icd.x86_64.json")
-    message(STATUS "KosmicKrisp loader installed as libMoltenVK.dylib + libvulkan.1.dylib")
+    message(STATUS "KosmicKrisp loader installed as libvulkan.1.dylib (+ libMoltenVK.dylib symlink)")
 endif()
 
 # Patch rpaths on Wine x86_64-unix .so modules so dyld finds bundled dylibs in Wine/lib/.

@@ -1,27 +1,20 @@
-# Cross-build LLVM 23 static libraries for Mullion's x86_64 Wine bridge.
-# Replaces scripts/build-llvm-x86.sh.
+# Cross-build LLVM 23 static libraries for Mullion's x86_64 Wine bridge
+# from the vendor/llvm-project submodule (cyyever/llvm-project, branch flagon).
 
 include("${CMAKE_CURRENT_LIST_DIR}/Common.cmake")
 flagon_require_clang23_wrappers()
 
-set(_ver    "23.1.7")
-set(_sha    "dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c")
-set(_file   "llvm-project-${_ver}.src.tar.xz")
-set(_url    "https://github.com/llvm/llvm-project/releases/download/llvmorg-${_ver}/${_file}")
-set(_src    "${VENDOR_DIR}/llvm23-source/llvm-project-${_ver}.src")
+set(_src    "${VENDOR_DIR}/llvm-project")
 set(_build  "${VENDOR_DIR}/llvm23-build-x86_64")
 set(_prefix "${VENDOR_DIR}/llvm23-x86_64")
 
-flagon_download_verified("${_file}" "${_sha}" "${_url}")
-
 if(NOT EXISTS "${_src}/llvm/CMakeLists.txt")
-    file(MAKE_DIRECTORY "${VENDOR_DIR}/llvm23-source")
-    message(STATUS "Extracting ${_file}")
-    file(ARCHIVE_EXTRACT INPUT "${DOWNLOADS_DIR}/${_file}" DESTINATION "${VENDOR_DIR}/llvm23-source")
+    message(FATAL_ERROR "LLVM source missing at ${_src}; run 'git submodule update --init vendor/llvm-project'.")
 endif()
+flagon_check_submodule_pin("vendor/llvm-project" "LLVM")
 
 set(ENV{CCACHE_DISABLE} "1")
-message(STATUS "Configuring LLVM ${_ver} for x86_64 macOS (Clang 23, ${BUILD_TYPE})")
+message(STATUS "Configuring LLVM 23 for x86_64 macOS (Clang 23, C++26, ${BUILD_TYPE})")
 flagon_run(
     COMMAND "${CMAKE_COMMAND}"
         -S "${_src}/llvm"
@@ -51,6 +44,13 @@ flagon_run(
         -DLLVM_ENABLE_TERMINFO=OFF
         -DLLVM_ENABLE_LIBEDIT=OFF
         -DLLVM_ENABLE_CURSES=OFF
+        -DLLVM_ENABLE_CURL=OFF
+        -DLLVM_ENABLE_HTTPLIB=OFF
+        -DLLVM_ENABLE_FFI=OFF
+        -DLLVM_ENABLE_DIA_SDK=OFF
+        -DLLVM_ENABLE_LIBPFM=OFF
+        -DLLVM_ENABLE_Z3_SOLVER=OFF
+        -DLLVM_ENABLE_TELEMETRY=OFF
         -DLLVM_ENABLE_BACKTRACES=OFF
         -DLLVM_ENABLE_CRASH_OVERRIDES=OFF
         -DLLVM_ENABLE_OCAMLDOC=OFF
@@ -58,6 +58,7 @@ flagon_run(
         -DLLVM_ENABLE_PLUGINS=OFF
         -DLLVM_BUILD_LLVM_DYLIB=OFF
         -DLLVM_LINK_LLVM_DYLIB=OFF
+        -DLLVM_BUILD_TOOLS=OFF
         -DLLVM_INCLUDE_TESTS=OFF
         -DLLVM_BUILD_TESTS=OFF
         -DLLVM_INCLUDE_BENCHMARKS=OFF
@@ -70,16 +71,37 @@ flagon_run(
         -DLLVM_OPTIMIZED_TABLEGEN=ON
 )
 
-message(STATUS "Building LLVM ${_ver} static libraries with ${BUILD_JOBS} job(s)")
+# Build and install ONLY the 52 LLVM static libraries linked by Mullion's airconv
+# (`llvm-config --libs bitwriter passes`), skipping all unrelated LLVM subsystems
+# (OrcJIT, MCJIT, LTO, FileCheck, DWARFLinker, MCA, XRay, TableGen, FuzzMutate, etc.).
+set(_mullion_llvm_libs
+    LLVMPasses LLVMIRPrinter LLVMHipStdPar LLVMCoroutines LLVMipo
+    LLVMInstrumentation LLVMVectorize LLVMSandboxIR LLVMLinker LLVMFrontendOpenMP
+    LLVMFrontendDirective LLVMFrontendAtomic LLVMFrontendOffloading LLVMObjectYAML
+    LLVMGlobalISel LLVMSelectionDAG LLVMCodeGen LLVMTarget LLVMScalarOpts
+    LLVMInstCombine LLVMObjCARCOpts LLVMCodeGenTypes LLVMCGData LLVMCFGuard
+    LLVMAggressiveInstCombine LLVMTransformUtils LLVMBitWriter LLVMAnalysis
+    LLVMProfileData LLVMSymbolize LLVMDebugInfoBTF LLVMDebugInfoPDB
+    LLVMDebugInfoMSF LLVMDebugInfoCodeView LLVMDebugInfoGSYM LLVMDebugInfoDWARF
+    LLVMObject LLVMTextAPI LLVMMCParser LLVMIRReader LLVMAsmParser LLVMMC
+    LLVMDebugInfoDWARFLowLevel LLVMBitReader LLVMFrontendHLSL LLVMCore LLVMRemarks
+    LLVMBitstreamReader LLVMBinaryFormat LLVMTargetParser LLVMSupport LLVMDemangle
+)
+set(_install_targets install-llvm-headers install-llvm-config)
+foreach(_lib IN LISTS _mullion_llvm_libs)
+    list(APPEND _install_targets "install-${_lib}")
+endforeach()
+
+message(STATUS "Building Mullion-required LLVM 23 static libraries (52 libs) with ${BUILD_JOBS} job(s)")
+file(REMOVE_RECURSE "${_prefix}")
 flagon_run(
-    COMMAND ninja -C "${_build}" -j "${BUILD_JOBS}"
-            install-llvm-libraries install-llvm-headers install-llvm-config
+    COMMAND ninja -C "${_build}" -j "${BUILD_JOBS}" ${_install_targets}
 )
 
 execute_process(COMMAND "${_prefix}/bin/llvm-config" --version OUTPUT_VARIABLE _actual_ver OUTPUT_STRIP_TRAILING_WHITESPACE)
 execute_process(COMMAND "${_prefix}/bin/llvm-config" --host-target OUTPUT_VARIABLE _actual_tgt OUTPUT_STRIP_TRAILING_WHITESPACE)
 execute_process(COMMAND "${_prefix}/bin/llvm-config" --assertion-mode OUTPUT_VARIABLE _asserts OUTPUT_STRIP_TRAILING_WHITESPACE)
-if(NOT "${_actual_ver}" STREQUAL "${_ver}" OR NOT _actual_tgt MATCHES "^x86_64-" OR NOT "${_asserts}" STREQUAL "${LLVM_ASSERTIONS}")
+if(NOT _actual_ver MATCHES "^23\\." OR NOT _actual_tgt MATCHES "^x86_64-" OR NOT "${_asserts}" STREQUAL "${LLVM_ASSERTIONS}")
     message(FATAL_ERROR "LLVM verification failed: version=${_actual_ver} target=${_actual_tgt} assertions=${_asserts}")
 endif()
 

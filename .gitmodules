@@ -19,3 +19,8 @@
 	path = vendor/proton-wine
 	url = https://github.com/cyyever/proton-wine.git
 	branch = flagon
+[submodule "vendor/llvm-project"]
+	path = vendor/llvm-project
+	url = https://github.com/cyyever/llvm-project.git
+	shallow = true
+	branch = flagon

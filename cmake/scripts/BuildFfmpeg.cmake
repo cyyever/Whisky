@@ -6,10 +6,13 @@ if(FLAGON_IS_MACOS)
     flagon_require_clang23_wrappers()
     set(_cc_base "${CLANG23_BIN}/clang23-macos-x86_64 ${X86_64_ARCH_FLAGS}")
     set(_make_bin "/Library/Developer/CommandLineTools/usr/bin/make")
+    # Rosetta 2 never executes AVX-512, XOP, or FMA4; strip dead x86 SIMD asm.
+    set(_simd_flags --disable-avx512 --disable-avx512icl --disable-xop --disable-fma4)
 else()
     find_program(_cc_prog NAMES clang23 clang cc REQUIRED)
     find_program(_make_bin NAMES gmake make REQUIRED)
     set(_cc_base "${_cc_prog} ${X86_64_ARCH_FLAGS}")
+    set(_simd_flags "")
 endif()
 
 set(_src   "${VENDOR_DIR}/ffmpeg")
@@ -88,6 +91,7 @@ flagon_run(
         --disable-programs
         --disable-doc
         ${FFMPEG_DEBUG_FLAGS}
+        ${_simd_flags}
         --disable-avdevice
         --disable-avfilter
         --disable-network

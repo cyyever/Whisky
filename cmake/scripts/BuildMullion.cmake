@@ -108,8 +108,23 @@ else()
 endif()
 
 message(STATUS "Building Mullion for x86_64 Wine with ${BUILD_JOBS} job(s)")
-flagon_run(COMMAND ninja -C "${_build}" -j "${BUILD_JOBS}")
-flagon_run(COMMAND meson install -C "${_build}" --quiet)
+if(_tests_opt STREQUAL "true")
+    flagon_run(COMMAND ninja -C "${_build}" -j "${BUILD_JOBS}")
+    flagon_run(COMMAND meson install -C "${_build}" --quiet)
+else()
+    # Build only the Wine builtin DLLs and winemetal.so (skip host_texel_forms /
+    # verify_air_build which invokes xcrun under Rosetta x86_64).
+    flagon_run(COMMAND ninja -C "${_build}" -j "${BUILD_JOBS}"
+        src/winemetal/unix/winemetal.so
+        src/winemetal/winemetal.dll
+        src/dxgi/dxgi.dll
+        src/d3d10/d3d10core.dll
+        src/d3d11/d3d11.dll
+        src/d3d12/d3d12.dll
+        src/d3d12/d3d12core.dll
+    )
+    flagon_run(COMMAND meson install -C "${_build}" --no-rebuild --quiet)
+endif()
 
 message(STATUS "Installing Mullion builtins to ${_wine_lib}")
 file(GLOB _stage_dlls "${_stage}/x86_64-windows/*.dll")

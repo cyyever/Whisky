@@ -99,7 +99,6 @@ vendor/mullion-build-x86_64/
 vendor/mullion-install-x86_64/
 vendor/llvm23-x86_64/
 vendor/llvm23-build-x86_64/
-vendor/llvm23-source/
 vendor/llvm-mingw23/
 vendor/llvm-project-23.1.5.src.tar.xz
 tests/d3d12/.build/

@@ -1,7 +1,7 @@
 # Build a 100% pure LLVM 23 Windows PE cross-toolchain into vendor/llvm-mingw23/
 # (zero MinGW GCC / libstdc++ / libgcc dependencies):
 #   - Host compiler & binutils: Homebrew LLVM 23
-#   - Standalone lld 23: built from vendor/llvm23-source
+#   - Standalone lld 23: built from vendor/llvm-project
 #   - UCRT headers & Win32/CRT import libs: staged from Homebrew mingw-w64 (GCC runtimes stripped)
 #   - compiler-rt builtins + static libunwind + libcxxabi + libc++ (Win32 threads, UCRT)
 # Replaces scripts/build-llvm-mingw.sh.
@@ -33,18 +33,11 @@ if(NOT IS_DIRECTORY "${_mingw_root}/toolchain-x86_64/x86_64-w64-mingw32" OR
     message(FATAL_ERROR "mingw-w64 UCRT headers/import libs not found under ${_mingw_root} (brew install mingw-w64).")
 endif()
 
-set(LLVM_VERSION "23.1.7")
-set(LLVM_SHA256  "dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c")
-set(_llvm_file   "llvm-project-${LLVM_VERSION}.src.tar.xz")
-set(_llvm_url    "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/${_llvm_file}")
-set(_llvm_source "${VENDOR_DIR}/llvm23-source/llvm-project-${LLVM_VERSION}.src")
-
+set(_llvm_source "${VENDOR_DIR}/llvm-project")
 if(NOT EXISTS "${_llvm_source}/runtimes/CMakeLists.txt")
-    flagon_download_verified("${_llvm_file}" "${LLVM_SHA256}" "${_llvm_url}")
-    file(MAKE_DIRECTORY "${VENDOR_DIR}/llvm23-source")
-    message(STATUS "Extracting ${_llvm_file}")
-    file(ARCHIVE_EXTRACT INPUT "${DOWNLOADS_DIR}/${_llvm_file}" DESTINATION "${VENDOR_DIR}/llvm23-source")
+    message(FATAL_ERROR "LLVM source missing at ${_llvm_source}; run 'git submodule update --init vendor/llvm-project'.")
 endif()
+flagon_check_submodule_pin("vendor/llvm-project" "LLVM")
 
 set(_prefix     "${LLVM_MINGW_DIR}")
 set(_build_root "${BUILD_ROOT_DIR}/llvm-mingw23-build")
