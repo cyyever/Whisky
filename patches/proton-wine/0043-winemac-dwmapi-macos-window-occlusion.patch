@@ -1,0 +1,189 @@
+From: Flagon <flagon@local>
+Subject: [PATCH] winemac.drv, dwmapi: propagate macOS window occlusion to Win32 DWMWA_CLOAKED and WinEvents
+
+Propagate NSWindowOcclusionStateVisible transitions from Cocoa WineWindow to
+Win32 via a wineserver-backed window property ("__wine_mac_occluded") and
+EVENT_OBJECT_CLOAKED / EVENT_OBJECT_UNCLOAKED WinEvents, and expose that state
+through DwmGetWindowAttribute(DWMWA_CLOAKED). This allows Chromium/CEF,
+Electron, and other Win32 apps to pause background rendering when fully
+occluded by macOS windows, fullscreen games, or other Spaces without faking
+WS_MINIMIZE.
+
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -230,8 +230,7 @@
+         if (size < sizeof(DWORD))
+             return E_INVALIDARG;
+ 
+-        FIXME("DWMWA_CLOAKED: always returning 0.\n");
+-        *(DWORD*)(pv_attribute) = 0;
++        *(DWORD*)(pv_attribute) = GetPropW(hwnd, L"__wine_mac_occluded") ? DWM_CLOAKED_SHELL : 0;
+         hr = S_OK;
+         break;
+ 
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -83,6 +83,7 @@
+     BOOL ignore_windowDeminiaturize;
+     BOOL ignore_windowResize;
+     BOOL fakingClose;
++    BOOL lastOccluded;
+ 
+     CAShapeLayer* contentViewMaskLayer;
+ }
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -1311,7 +1311,21 @@
+         [queue postEvent:event];
+         macdrv_release_event(event);
+     }
++
++    - (void) postOcclusionStateChangedEvent:(BOOL)occluded
++    {
++        macdrv_event* event;
++
++        /* Coalesce events by discarding any previous ones still in the queue. */
++        [queue discardEventsMatchingMask:event_mask_for_type(WINDOW_OCCLUSION_CHANGED)
++                               forWindow:self];
+ 
++        event = macdrv_create_event(WINDOW_OCCLUSION_CHANGED, self);
++        event->window_occlusion_changed.occluded = occluded;
++        [queue postEvent:event];
++        macdrv_release_event(event);
++    }
++
+     - (void) sendResizeStartQuery
+     {
+         macdrv_query* query = macdrv_create_query();
+@@ -1919,6 +1933,11 @@
+         else
+             [self orderOut:nil];
+         [self checkWineDisplayLink];
++        if (lastOccluded)
++        {
++            lastOccluded = NO;
++            [self postOcclusionStateChangedEvent:NO];
++        }
+         [self setBackgroundColor:[NSColor clearColor]];
+         [self setOpaque:NO];
+         drawnSinceShown = NO;
+@@ -3010,6 +3029,12 @@
+         NSEvent* event = [controller lastFlagsChanged];
+         if (event)
+             [self flagsChanged:event];
++
++        if (lastOccluded && (self.occlusionState & NSWindowOcclusionStateVisible))
++        {
++            lastOccluded = NO;
++            [self postOcclusionStateChangedEvent:NO];
++        }
+ 
+         if (causing_becomeKeyWindow == self) return;
+ 
+@@ -3018,7 +3043,16 @@
+ 
+     - (void) windowDidChangeOcclusionState:(NSNotification*)notification
+     {
++        BOOL occluded;
++
+         [self checkWineDisplayLink];
++
++        occluded = !(self.occlusionState & NSWindowOcclusionStateVisible);
++        if (occluded != lastOccluded)
++        {
++            lastOccluded = occluded;
++            [self postOcclusionStateChangedEvent:occluded];
++        }
+     }
+ 
+     - (void) windowDidChangeScreen:(NSNotification*)notification
+--- a/dlls/winemac.drv/event.c
++++ b/dlls/winemac.drv/event.c
+@@ -74,6 +74,7 @@
+         "WINDOW_LOST_FOCUS",
+         "WINDOW_MAXIMIZE_REQUESTED",
+         "WINDOW_MINIMIZE_REQUESTED",
++        "WINDOW_OCCLUSION_CHANGED",
+         "WINDOW_RESIZE_ENDED",
+         "WINDOW_RESTORE_REQUESTED",
+     };
+@@ -129,6 +130,7 @@
+         event_mask |= event_mask_for_type(WINDOW_FRAME_CHANGED);
+         event_mask |= event_mask_for_type(WINDOW_GOT_FOCUS);
+         event_mask |= event_mask_for_type(WINDOW_LOST_FOCUS);
++        event_mask |= event_mask_for_type(WINDOW_OCCLUSION_CHANGED);
+     }
+ 
+     if (mask & QS_SENDMESSAGE)
+@@ -472,6 +474,9 @@
+     case WINDOW_MINIMIZE_REQUESTED:
+         macdrv_window_minimize_requested(hwnd);
+         break;
++    case WINDOW_OCCLUSION_CHANGED:
++        macdrv_window_occlusion_changed(hwnd, event);
++        break;
+     case WINDOW_RESIZE_ENDED:
+         macdrv_window_resize_ended(hwnd);
+         break;
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -229,6 +229,7 @@
+ extern void macdrv_window_minimize_requested(HWND hwnd);
+ extern void macdrv_window_did_minimize(HWND hwnd);
+ extern void macdrv_window_did_unminimize(HWND hwnd);
++extern void macdrv_window_occlusion_changed(HWND hwnd, const macdrv_event *event);
+ extern void macdrv_window_brought_forward(HWND hwnd);
+ extern void macdrv_window_resize_ended(HWND hwnd);
+ extern void macdrv_window_restore_requested(HWND hwnd, const macdrv_event *event);
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -301,6 +301,7 @@
+     WINDOW_LOST_FOCUS,
+     WINDOW_MAXIMIZE_REQUESTED,
+     WINDOW_MINIMIZE_REQUESTED,
++    WINDOW_OCCLUSION_CHANGED,
+     WINDOW_RESIZE_ENDED,
+     WINDOW_RESTORE_REQUESTED,
+     NUM_EVENT_TYPES
+@@ -407,6 +408,9 @@
+             uint64_t        focus_serial;
+             void           *tried_windows;
+         }                                           window_got_focus;
++        struct {
++            bool    occluded;
++        }                                           window_occlusion_changed;
+         struct {
+             bool    keep_frame;
+             CGRect  frame;
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -2055,6 +2055,29 @@
+ 
+ 
+ /***********************************************************************
++ *              macdrv_window_occlusion_changed
++ *
++ * Handler for WINDOW_OCCLUSION_CHANGED events.
++ */
++void macdrv_window_occlusion_changed(HWND hwnd, const macdrv_event *event)
++{
++    static const WCHAR occluded_propW[] =
++        {'_','_','w','i','n','e','_','m','a','c','_','o','c','c','l','u','d','e','d',0};
++    BOOL occluded = event->window_occlusion_changed.occluded;
++
++    TRACE("win %p occluded %d\n", hwnd, occluded);
++
++    if (occluded)
++        NtUserSetProp(hwnd, occluded_propW, (HANDLE)(INT_PTR)1);
++    else
++        NtUserRemoveProp(hwnd, occluded_propW);
++
++    NtUserNotifyWinEvent(occluded ? EVENT_OBJECT_CLOAKED : EVENT_OBJECT_UNCLOAKED,
++                         hwnd, OBJID_WINDOW, CHILDID_SELF);
++}
++
++
++/***********************************************************************
+  *              macdrv_window_brought_forward
+  *
+  * Handler for WINDOW_BROUGHT_FORWARD events.
