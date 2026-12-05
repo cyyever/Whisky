@@ -30,6 +30,10 @@ struct ProgramView: View {
         bottle.isLaunching(program.url)
     }
 
+    private var isRunning: Bool {
+        !isLaunching && bottle.isRunning(program.url)
+    }
+
     var body: some View {
         Form {
             Section("program.config", isExpanded: $configSectionExpanded) {
@@ -70,6 +74,13 @@ struct ProgramView: View {
                             .foregroundStyle(FlagonTheme.gold(for: colorScheme))
                     }
                     .padding(.horizontal, 6)
+                } else if isRunning {
+                    Button(role: .destructive) {
+                        try? Wine.killBottle(bottle: bottle)
+                        bottle.updateRunningPrograms([])
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                    }
                 } else {
                     Button {
                         program.run()

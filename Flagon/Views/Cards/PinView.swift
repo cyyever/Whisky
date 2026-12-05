@@ -46,7 +46,7 @@ struct PinView: View {
 
     var body: some View {
         Button {
-            guard !isLaunching else { return }
+            guard !isLaunching && !isRunning else { return }
             program.run()
         } label: {
             VStack(alignment: .center, spacing: 8) {
@@ -171,7 +171,7 @@ struct PinView: View {
                             .strokeBorder(gold.opacity(pulse ? 0.45 : 0.95), lineWidth: 1.45)
                     } else if isRunning {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(gold.opacity(isHovered ? 0.92 : 0.72), lineWidth: 1.25)
+                            .strokeBorder(gold.opacity(0.75), lineWidth: 1.25)
                     } else if isHovered {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(gold.opacity(0.60), lineWidth: 1.15)
@@ -205,7 +205,7 @@ struct PinView: View {
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
-        .scaleEffect(isHovered || isDropTargeted ? 1.01 : 1.0)
+        .scaleEffect((!isLaunching && !isRunning && isHovered) || isDropTargeted ? 1.01 : 1.0)
         .animation(.easeOut(duration: 0.16), value: isHovered)
         .animation(.easeOut(duration: 0.16), value: isDropTargeted)
         .animation(.whiskyDefault, value: isLaunching)
@@ -229,6 +229,16 @@ struct PinView: View {
             }
         }
         .contextMenu {
+            if isRunning {
+                Button("Stop \(name)", systemImage: "stop.fill", role: .destructive) {
+                    try? Wine.killBottle(bottle: bottle)
+                    bottle.updateRunningPrograms([])
+                }
+                .labelStyle(.titleAndIcon)
+
+                Divider()
+            }
+
             ProgramMenuView(program: program, path: $path)
 
             Divider()
@@ -254,6 +264,7 @@ struct PinView: View {
         .accessibilityLabel(name)
         .accessibilityIdentifier("pin." + (pin.url?.lastPathComponent ?? pin.name))
         .accessibilityAction {
+            guard !isLaunching && !isRunning else { return }
             program.run()
         }
         .accessibilityAction(named: Text("button.rename")) {
