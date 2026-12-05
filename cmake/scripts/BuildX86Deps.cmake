@@ -258,7 +258,15 @@ _cmake_build("${VENDOR_DIR}/sdl2" "${_work}/sdl2-build"
     -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_STATIC_PIC=ON -DSDL2_DISABLE_SDL2MAIN=ON
     # Disable SDL_DYNAMIC_API jump table in static builds so ld -dead_strip
     # prunes all unused audio/video/render/blit code from winebus.so.
+    # DYNAPI_NEEDS_DLOPEN + !HAVE_DLOPEN trips SDL_dynapi.h's official
+    # SDL_DYNAMIC_API=0 branch cleanly without patching vendor/sdl2.
+    # Also disable HAVE_PTHREAD_SETNAME_NP because SDL_systhread.c only uses
+    # the 1-arg macOS pthread_setname_np via dlopen and falls back to Linux's
+    # 2-arg signature when HAVE_DLOPEN is unset.
+    "-DCMAKE_C_FLAGS=${X86_64_ARCH_FLAGS} -DDYNAPI_NEEDS_DLOPEN=1"
+    "-DCMAKE_OBJC_FLAGS=${X86_64_ARCH_FLAGS} -DDYNAPI_NEEDS_DLOPEN=1"
     -DHAVE_DLOPEN_IN_LIBC=FALSE -DHAVE_DLOPEN_IN_LIBDL=FALSE
+    -DHAVE_PTHREAD_SETNAME_NP=FALSE
     -DSDL_TEST=OFF -DSDL_TESTS=OFF -DSDL_INSTALL_TESTS=OFF
     -DSDL_AUDIO=OFF -DSDL_VIDEO=OFF -DSDL_RENDER=OFF
     -DSDL_DISKAUDIO=OFF -DSDL_DUMMYAUDIO=OFF -DSDL_LIBSAMPLERATE=OFF
