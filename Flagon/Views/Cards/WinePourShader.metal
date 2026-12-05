@@ -227,10 +227,10 @@ static inline float sdCupInnerBowl(float2 q, float S) {
     return d * S;
 }
 
-// Returns the world-space Y coordinate of the wine surface inside the cup for fill fraction `p`.
+// Returns the world-space Y coordinate of the wine surface inside the cup for exact fill fraction `p` in [0, 1].
+// Calibrated 1:1 to the inner bowl cavity: 0% = empty bottom (+0.18), 50% = exact mid-bowl (-0.35), 100% = brimming rim (-0.88).
 static inline float cupWineSurfaceY(float2 cupPos, float cupS, float p) {
-    // Bottom of inner bowl is u = +0.16, brimming full is u = -0.80
-    float uLevel = mix(0.12f, -0.80f, clamp(p, 0.0f, 1.0f));
+    float uLevel = mix(0.18f, -0.88f, clamp(p, 0.0f, 1.0f));
     return cupPos.y + uLevel * cupS;
 }
 
@@ -317,19 +317,24 @@ static inline void drawCrystalCupWine(
         return;
     }
 
+    float fillVisible = smoothstep(0.0f, 0.025f, p);
+    if (fillVisible <= 0.001f) {
+        return;
+    }
+
     float surfaceY = cupWineSurfaceY(cupPos, S, p);
     float calm = smoothstep(0.95f, 1.0f, p);
-    float waveAmp = mix(0.032f, 0.008f, calm) * S;
+    float waveAmp = mix(0.018f, 0.005f, calm) * S * fillVisible;
     float wave = sin(q.x / max(S, 1e-4f) * 8.5f - time * 6.5f) * waveAmp
-               + sin(q.x / max(S, 1e-4f) * 16.0f + time * 9.0f) * waveAmp * 0.4f;
+               + sin(q.x / max(S, 1e-4f) * 16.0f + time * 9.0f) * waveAmp * 0.35f;
     float localSurfaceY = surfaceY + wave;
 
-    float3 deepWine   = darkMode > 0.5f ? float3(0.66f, 0.30f, 0.04f) : float3(0.68f, 0.32f, 0.04f);
-    float3 midWine    = darkMode > 0.5f ? float3(0.95f, 0.62f, 0.14f) : float3(0.92f, 0.56f, 0.10f);
-    float3 brightGold = darkMode > 0.5f ? float3(1.00f, 0.87f, 0.42f) : float3(1.00f, 0.81f, 0.30f);
-    float3 specWhite  = float3(1.00f, 0.97f, 0.86f);
+    float3 deepWine   = darkMode > 0.5f ? float3(0.64f, 0.28f, 0.03f) : float3(0.66f, 0.30f, 0.03f);
+    float3 midWine    = darkMode > 0.5f ? float3(0.95f, 0.60f, 0.12f) : float3(0.92f, 0.54f, 0.09f);
+    float3 brightGold = darkMode > 0.5f ? float3(1.00f, 0.87f, 0.40f) : float3(1.00f, 0.80f, 0.28f);
+    float3 specWhite  = float3(1.00f, 0.98f, 0.88f);
 
-    // 1. Liquid body below the undulating surface
+    // 1. Liquid body below the exact progress level
     float liqMask = smoothstep(localSurfaceY - aa, localSurfaceY + aa, pAspect.y) * innerMask;
     if (liqMask > 0.001f) {
         float depth = clamp((pAspect.y - localSurfaceY) / max(cupPos.y + 0.18f * S - localSurfaceY, 0.02f), 0.0f, 1.0f);
@@ -352,9 +357,9 @@ static inline void drawCrystalCupWine(
             float fb = float(b);
             float bPhase = fract(time * (0.48f + 0.22f * hash11(fb * 7.1f)) + hash11(fb * 13.3f));
             float bx = (hash11(fb * 5.3f + 1.7f) - 0.5f) * 0.62f * S + sin(time * 4.0f + fb * 2.1f) * 0.03f * S;
-            float by = mix(cupPos.y + 0.12f * S, localSurfaceY + 0.04f * S, bPhase);
-            float r = S * (0.042f + 0.024f * hash11(fb * 3.9f));
-            if (by > localSurfaceY + r * 1.2f) {
+            float by = mix(cupPos.y + 0.14f * S, localSurfaceY + 0.04f * S, bPhase);
+            float r = S * (0.036f + 0.020f * hash11(fb * 3.9f));
+            if (by > localSurfaceY + r * 1.4f) {
                 float2 bLoc = pAspect - float2(cupPos.x + bx, by);
                 float bm = smoothstep(aa, -aa, length(bLoc) - r);
                 if (bm > 0.01f) {
@@ -365,20 +370,26 @@ static inline void drawCrystalCupWine(
             }
         }
 
-        compositeOver(accRGB, accA, wineCol, liqMask * 0.90f * alphaScale);
+        compositeOver(accRGB, accA, wineCol, liqMask * 0.94f * fillVisible * alphaScale);
     }
 
-    // 2. 3D elliptical top liquid surface meniscus inside the crystal bowl!
-    float uSurf = clamp((surfaceY - cupPos.y) / S, -0.90f, 0.16f);
+    // 2. Crisp 3D elliptical liquid surface meniscus right at exact `surfaceY`
+    float uSurf = clamp((surfaceY - cupPos.y) / S, -0.90f, 0.17f);
     float rxSurf = max(cupBowlHalfWidth(uSurf) - 0.078f, 0.05f) * S;
-    float rySurf = rxSurf * 0.23f;
-    float2 surfLocal = (pAspect - float2(cupPos.x, surfaceY + wave * 0.45f)) / float2(rxSurf, max(rySurf, 1e-4f));
+    float rySurf = rxSurf * 0.16f;
+    float2 surfLocal = (pAspect - float2(cupPos.x, surfaceY + wave * 0.35f)) / float2(rxSurf, max(rySurf, 1e-4f));
     float surfMask = smoothstep(1.0f + aa / max(rySurf, 1e-4f), 1.0f - aa / max(rySurf, 1e-4f), length(surfLocal)) * innerMask;
     if (surfMask > 0.001f) {
         float radial = clamp(length(surfLocal), 0.0f, 1.0f);
         float ripple = 0.5f + 0.5f * sin(radial * 14.0f - time * 12.0f);
-        float3 topCol = mix(brightGold, specWhite, 0.32f + 0.35f * ripple + smoothstep(0.72f, 1.0f, radial) * 0.45f);
-        compositeOver(accRGB, accA, topCol, surfMask * 0.88f * alphaScale);
+        float3 topCol = mix(brightGold, specWhite, 0.36f + 0.34f * ripple + smoothstep(0.68f, 1.0f, radial) * 0.48f);
+        compositeOver(accRGB, accA, topCol, surfMask * 0.92f * fillVisible * alphaScale);
+    }
+
+    // Crisp bright horizontal meniscus rim line marking the exact progress height
+    float rimLine = smoothstep(aa * 1.6f, 0.0f, abs(pAspect.y - localSurfaceY)) * innerMask;
+    if (rimLine > 0.005f) {
+        compositeOver(accRGB, accA, specWhite, rimLine * 0.78f * fillVisible * alphaScale);
     }
 }
 
@@ -594,7 +605,7 @@ static inline void drawTargetedPourArc(
 }
 
 // ============================================================================
-// Mode 0: Card Background — Subtle Warm Golden Wine Glow & Gentle Wave
+// Mode 0: Card Background — Subtle Warm Golden Ambient Glow (No Competing Level)
 // ============================================================================
 static inline half4 renderCardBackground(
     float2 position,
@@ -604,45 +615,27 @@ static inline half4 renderCardBackground(
     float darkMode
 ) {
     float2 uv = position / size;
-    float aa = 1.4f / min(size.x, size.y);
+    float aspect = size.x / size.y;
+    float2 pAspect = float2(uv.x * aspect, uv.y);
+
     bool indeterminate = progress < 0.0f;
-    float p = indeterminate ? (0.30f + 0.52f * (0.5f - 0.5f * cos(time * 1.35f))) : clamp(progress, 0.0f, 1.0f);
+    float p = indeterminate ? (0.14f + 0.68f * (1.0f - exp(-time * 0.14f))) : clamp(progress, 0.0f, 1.0f);
 
-    float level = mix(0.08f, 0.94f, p);
-    float waveY = (1.0f - level)
-        + sin(uv.x * 6.5f + time * 2.6f) * 0.016f
-        + sin(uv.x * 13.0f - time * 4.1f) * 0.008f;
+    // Soft radial golden glow centered behind the Crystal-Jade Cup so ONLY the wine inside
+    // the cup represents progress — zero competing background water level!
+    float2 glowCenter = float2(0.74f * aspect, 0.52f);
+    float dist = length((pAspect - glowCenter) / float2(0.55f * aspect, 0.55f));
+    float radial = exp(-dist * dist * 2.2f);
+    float shimmer = 0.90f + 0.10f * sin(time * 2.4f);
 
-    float3 deepWine = darkMode > 0.5f ? float3(0.66f, 0.35f, 0.07f) : float3(0.72f, 0.38f, 0.06f);
-    float3 midWine  = darkMode > 0.5f ? float3(0.92f, 0.62f, 0.18f) : float3(0.92f, 0.58f, 0.14f);
-    float3 specGold = darkMode > 0.5f ? float3(1.00f, 0.92f, 0.66f) : float3(0.88f, 0.62f, 0.16f);
+    float3 warmGold = darkMode > 0.5f ? float3(0.95f, 0.68f, 0.22f) : float3(0.94f, 0.66f, 0.18f);
+    float alpha = radial * shimmer * mix(0.07f, darkMode > 0.5f ? 0.24f : 0.16f, p);
 
-    float3 accRGB = float3(0.0f);
-    float accA = 0.0f;
-
-    float mask = smoothstep(waveY - aa, waveY + aa, uv.y);
-    if (mask > 0.001f) {
-        float depth = clamp((uv.y - waveY) / max(level, 0.10f), 0.0f, 1.0f);
-        float c1 = sin(uv.x * 12.0f + uv.y * 8.0f - time * 2.2f);
-        float c2 = sin(uv.x * 8.5f - uv.y * 11.0f + time * 1.6f);
-        float caustic = pow(clamp(0.5f + 0.5f * sin(c1 + c2), 0.0f, 1.0f), 3.0f);
-
-        float3 col = mix(midWine, deepWine, depth) + specGold * caustic * 0.16f;
-        // Soft ambient wash so the foreground 金樽 & 琉璃玉杯 stand out crystal-clear!
-        float a = (darkMode > 0.5f ? mix(0.18f, 0.32f, depth) : mix(0.12f, 0.24f, depth)) * mask;
-        compositeOver(accRGB, accA, col, a);
-    }
-
-    float crest = smoothstep(aa * 1.6f, 0.0f, abs(uv.y - waveY));
-    if (crest > 0.005f) {
-        compositeOver(accRGB, accA, specGold, crest * (darkMode > 0.5f ? 0.55f : 0.48f));
-    }
-
-    return half4(half3(accRGB), half(accA));
+    return half4(half3(warmGold * alpha), half(alpha));
 }
 
 // ============================================================================
-// Mode 1: Card Foreground — Tilted 金樽 Pouring Golden Wine into 琉璃玉杯
+// Mode 1: Card Foreground — Tilted 金樽 Pouring Golden Wine into Hero 琉璃玉杯
 // ============================================================================
 static inline half4 renderCardForeground(
     float2 position,
@@ -657,19 +650,21 @@ static inline half4 renderCardForeground(
     float aa = 1.4f / min(size.x, size.y);
 
     bool indeterminate = progress < 0.0f;
-    float p = indeterminate ? (0.30f + 0.56f * (0.5f - 0.5f * cos(time * 1.35f))) : clamp(progress, 0.0f, 1.0f);
-    float levelUp = indeterminate ? 0.0f : smoothstep(0.88f, 1.0f, p);
-    float pourFade = indeterminate ? 1.0f : (1.0f - smoothstep(0.93f, 0.995f, p));
+    // Determinate: 1:1 exact fill level (0% empty -> 100% brimming rim).
+    // Indeterminate (installer running): gentle monotonic asymptotic fill, never jumping backward.
+    float p = indeterminate ? (0.14f + 0.68f * (1.0f - exp(-time * 0.14f))) : clamp(progress, 0.0f, 1.0f);
+    float levelUp = indeterminate ? 0.0f : smoothstep(0.92f, 1.0f, p);
+    float pourFade = indeterminate ? 1.0f : (1.0f - smoothstep(0.96f, 0.998f, p));
 
-    // Top-left: Gilded-bronze Flagon ("金樽") tilted gracefully to pour
-    float zunScale = 0.152f;
-    float2 zunPos = float2(0.165f * aspect, mix(0.220f, 0.190f, levelUp));
-    float theta = mix(1.06f, 0.44f, levelUp) + sin(time * 2.4f) * 0.032f * (1.0f - levelUp);
+    // Top-left: Sculpted Gilded-Bronze Flagon ("金樽") tilted to pour
+    float zunScale = 0.165f;
+    float2 zunPos = float2(0.185f * aspect, mix(0.215f, 0.185f, levelUp));
+    float theta = mix(1.06f, 0.42f, levelUp) + sin(time * 2.4f) * 0.028f * (1.0f - levelUp);
     float2 spoutPos = zunSpoutWorld(zunPos, zunScale, theta);
 
-    // Middle-right: Translucent Crystal-Jade Goblet ("琉璃玉杯") catching the pour cleanly above card caption
-    float cupScale = 0.192f;
-    float2 cupPos = float2(0.815f * aspect, 0.615f);
+    // Right-center: Hero-sized Translucent Crystal-Jade Goblet ("琉璃玉杯") — the exact progress gauge!
+    float cupScale = 0.285f;
+    float2 cupPos = float2(0.745f * aspect, 0.545f);
     float wineSurfY = cupWineSurfaceY(cupPos, cupScale, p);
     float2 targetPos = float2(cupPos.x - 0.03f * cupScale, wineSurfY);
 
@@ -680,23 +675,23 @@ static inline half4 renderCardForeground(
     //   1. Back glass wall & back gilded rim of the Crystal-Jade Cup
     drawCrystalCupBack(accRGB, accA, pAspect, cupPos, cupScale, aa, 1.0f, darkMode);
 
-    //   2. Rising golden amber wine + caustics + rising bubbles + elliptical surface INSIDE the cup
+    //   2. Exact progress-calibrated golden amber wine INSIDE the crystal bowl
     drawCrystalCupWine(accRGB, accA, pAspect, cupPos, cupScale, p, time, aa, 1.0f, darkMode);
 
-    //   3. Parabolic golden wine pour arc + impact splashes entering the cup
+    //   3. Parabolic golden wine pour arc + impact splashes plunging to exact `wineSurfY`
     drawTargetedPourArc(
         accRGB, accA,
         pAspect,
         spoutPos,
         targetPos,
-        0.022f,
+        0.023f,
         time,
         pourFade,
         aa,
         darkMode
     );
 
-    //   4. Front crystal specular reflections + gilded rim of the Crystal-Jade Cup (in front of wine & stream!)
+    //   4. Front crystal specular reflections + gilded rim of the Crystal-Jade Cup
     drawCrystalCupFront(accRGB, accA, pAspect, cupPos, cupScale, p, time, aa, 1.0f, darkMode);
 
     //   5. Sculpted antique Gilded-Bronze Flagon ("金樽") at top-left
