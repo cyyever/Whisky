@@ -58,8 +58,25 @@ if(IS_DIRECTORY "/Library/Developer/CommandLineTools")
     set(ENV{DEVELOPER_DIR} "/Library/Developer/CommandLineTools")
 endif()
 
+if(FLAGON_IS_MACOS)
+    find_program(_flagon_brew_exe NAMES brew PATHS /opt/homebrew/bin /usr/local/bin)
+    if(_flagon_brew_exe)
+        execute_process(
+            COMMAND "${_flagon_brew_exe}" --prefix
+            OUTPUT_VARIABLE BREW_PREFIX
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+    elseif(IS_DIRECTORY "/opt/homebrew")
+        set(BREW_PREFIX "/opt/homebrew")
+    else()
+        set(BREW_PREFIX "/usr/local")
+    endif()
+else()
+    set(BREW_PREFIX "/usr/local")
+endif()
+
 function(flagon_run)
-    cmake_parse_arguments(ARG "" "WORKING_DIRECTORY;ERROR_MSG" "COMMAND" ${ARGN})
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "" "WORKING_DIRECTORY;ERROR_MSG" "COMMAND")
     set(_opts "")
     if(ARG_WORKING_DIRECTORY)
         list(APPEND _opts WORKING_DIRECTORY "${ARG_WORKING_DIRECTORY}")
@@ -142,17 +159,19 @@ function(flagon_download_verified filename sha256)
         file(REMOVE "${_dst}")
     endif()
     foreach(_url IN LISTS ARGN)
-        message(STATUS "Downloading ${filename} from ${_url}")
-        file(DOWNLOAD "${_url}" "${_dst}"
-            EXPECTED_HASH "SHA256=${sha256}"
-            STATUS _dl_status
-            TLS_VERIFY ON
-        )
-        list(GET _dl_status 0 _dl_code)
-        if(_dl_code EQUAL 0)
-            return()
-        endif()
-        file(REMOVE "${_dst}")
+        foreach(_try RANGE 1 3)
+            message(STATUS "Downloading ${filename} from ${_url} (try ${_try})")
+            file(DOWNLOAD "${_url}" "${_dst}"
+                EXPECTED_HASH "SHA256=${sha256}"
+                STATUS _dl_status
+                TLS_VERIFY ON
+            )
+            list(GET _dl_status 0 _dl_code)
+            if(_dl_code EQUAL 0)
+                return()
+            endif()
+            file(REMOVE "${_dst}")
+        endforeach()
     endforeach()
     message(FATAL_ERROR "Failed to download ${filename} (sha256=${sha256})")
 endfunction()
@@ -251,5 +270,250 @@ function(flagon_clear_cross_env)
                CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH
                PKG_CONFIG_PATH LDFLAGS CPPFLAGS CFLAGS CXXFLAGS OBJCFLAGS)
         unset(ENV{${_v}})
+    endforeach()
+endfunction()
+
+function(flagon_require_tools)
+    foreach(_tool IN LISTS ARGN)
+        unset(_found_tool CACHE)
+        find_program(_found_tool NAMES "${_tool}" NO_CACHE)
+        if(NOT _found_tool)
+            message(FATAL_ERROR "${_tool} not found on PATH ($ENV{PATH})")
+        endif()
+    endforeach()
+endfunction()
+
+# Fail fast when the active DEVELOPER_DIR / CLT SDK cannot link with Clang 23.
+function(flagon_link_probe)
+    if(NOT FLAGON_IS_MACOS)
+        return()
+    endif()
+    flagon_require_clang23_wrappers()
+    set(_cc "${CLANG23_BIN}/clang23-macos-x86_64")
+    set(_tmp "${BUILD_ROOT_DIR}/.link-probe")
+    file(REMOVE_RECURSE "${_tmp}")
+    file(MAKE_DIRECTORY "${_tmp}")
+    file(WRITE "${_tmp}/probe.c" "int main(void){return 0;}\n")
+    execute_process(
+        COMMAND "${_cc}" -x c "${_tmp}/probe.c" -o "${_tmp}/probe"
+        RESULT_VARIABLE _rc
+        ERROR_VARIABLE _err
+        OUTPUT_QUIET
+    )
+    file(REMOVE_RECURSE "${_tmp}")
+    if(NOT _rc EQUAL 0)
+        message(FATAL_ERROR
+            "Homebrew Clang 23 (${_cc}) cannot link against the installed SDK ($ENV{DEVELOPER_DIR}).\n"
+            "The compiler said:\n${_err}\n"
+            "If this is tapi \"malformed file\"/\"unknown architecture\" on a TBD, update CommandLineTools/Xcode to match."
+        )
+    endif()
+endfunction()
+
+# Append Libs.private into Libs for static-only archives so consumers calling
+# `pkg-config --libs` without `--static` (such as Wine's configure) receive
+# the required system libraries and Apple frameworks.
+function(flagon_fold_pc_private pc_file)
+    if(NOT EXISTS "${pc_file}")
+        return()
+    endif()
+    file(READ "${pc_file}" _content)
+    if(NOT _content MATCHES "(^|\n)Libs\\.private:[ \t]*([^\r\n]+)")
+        return()
+    endif()
+    string(STRIP "${CMAKE_MATCH_2}" _priv)
+    if("${_priv}" STREQUAL "")
+        return()
+    endif()
+    string(REPLACE "\\" "\\\\" _priv_esc "${_priv}")
+    string(REGEX REPLACE "(^|\n)(Libs:[^\r\n]*)" "\\1\\2 ${_priv_esc}" _content "${_content}")
+    string(REGEX REPLACE "(^|\n)Libs\\.private:[^\r\n]*" "\\1Libs.private:" _content "${_content}")
+    file(WRITE "${pc_file}" "${_content}")
+endfunction()
+
+# Check whether a Mach-O binary references our bundled x86-deps build prefix.
+function(flagon_has_bundled_ref macho_file out_var)
+    if(NOT FLAGON_IS_MACOS OR NOT EXISTS "${macho_file}")
+        set(${out_var} FALSE PARENT_SCOPE)
+        return()
+    endif()
+    execute_process(
+        COMMAND /usr/bin/otool -l "${macho_file}"
+        OUTPUT_VARIABLE _otool_out
+        ERROR_QUIET
+    )
+    string(FIND "${_otool_out}" "${X86_DEPS}/" _pos)
+    if(NOT _pos EQUAL -1)
+        set(${out_var} TRUE PARENT_SCOPE)
+    else()
+        set(${out_var} FALSE PARENT_SCOPE)
+    endif()
+endfunction()
+
+# Relocate a Mach-O binary's LC_ID_DYLIB, LC_LOAD_DYLIB, and LC_RPATH entries
+# pointing into vendor/x86-deps/ to @rpath/<leaf> (and strip build-tree rpaths).
+function(flagon_relocate_to_rpath macho_file)
+    if(NOT FLAGON_IS_MACOS OR NOT EXISTS "${macho_file}")
+        return()
+    endif()
+    set(_prefix "${X86_DEPS}/")
+    string(LENGTH "${_prefix}" _plen)
+
+    # 1. LC_ID_DYLIB
+    execute_process(
+        COMMAND /usr/bin/otool -D "${macho_file}"
+        OUTPUT_VARIABLE _id_out
+        ERROR_QUIET
+    )
+    string(REPLACE ";" "__FLAGON_SEMI__" _id_safe "${_id_out}")
+    string(REPLACE "\n" ";" _id_lines "${_id_safe}")
+    list(LENGTH _id_lines _id_n)
+    if(_id_n GREATER 1)
+        list(GET _id_lines 1 _id_line)
+        string(REPLACE "__FLAGON_SEMI__" ";" _id_line "${_id_line}")
+        string(STRIP "${_id_line}" _id_line)
+        string(LENGTH "${_id_line}" _ilen)
+        if(_ilen GREATER_EQUAL _plen)
+            string(SUBSTRING "${_id_line}" 0 ${_plen} _id_head)
+            if("${_id_head}" STREQUAL "${_prefix}")
+                get_filename_component(_leaf "${_id_line}" NAME)
+                execute_process(
+                    COMMAND /usr/bin/install_name_tool -id "@rpath/${_leaf}" "${macho_file}"
+                    OUTPUT_QUIET ERROR_QUIET
+                )
+            endif()
+        endif()
+    endif()
+
+    # 2. LC_LOAD_DYLIB
+    execute_process(
+        COMMAND /usr/bin/otool -L "${macho_file}"
+        OUTPUT_VARIABLE _deps_out
+        ERROR_QUIET
+    )
+    string(REPLACE ";" "__FLAGON_SEMI__" _deps_safe "${_deps_out}")
+    string(REPLACE "\n" ";" _deps_lines "${_deps_safe}")
+    list(LENGTH _deps_lines _deps_n)
+    if(_deps_n GREATER 1)
+        list(SUBLIST _deps_lines 1 -1 _deps_tail)
+        foreach(_line IN LISTS _deps_tail)
+            string(REPLACE "__FLAGON_SEMI__" ";" _line "${_line}")
+            if(_line MATCHES "^\t(.*) \\(compatibility")
+                set(_dep "${CMAKE_MATCH_1}")
+                string(LENGTH "${_dep}" _dlen)
+                if(_dlen GREATER_EQUAL _plen)
+                    string(SUBSTRING "${_dep}" 0 ${_plen} _dep_head)
+                    if("${_dep_head}" STREQUAL "${_prefix}")
+                        get_filename_component(_leaf "${_dep}" NAME)
+                        execute_process(
+                            COMMAND /usr/bin/install_name_tool -change "${_dep}" "@rpath/${_leaf}" "${macho_file}"
+                            OUTPUT_QUIET ERROR_QUIET
+                        )
+                    endif()
+                endif()
+            endif()
+        endforeach()
+    endif()
+
+    # 3. LC_RPATH
+    execute_process(
+        COMMAND /usr/bin/otool -l "${macho_file}"
+        OUTPUT_VARIABLE _lc_out
+        ERROR_QUIET
+    )
+    string(REPLACE ";" "__FLAGON_SEMI__" _lc_safe "${_lc_out}")
+    string(REPLACE "\n" ";" _lc_lines "${_lc_safe}")
+    foreach(_line IN LISTS _lc_lines)
+        string(REPLACE "__FLAGON_SEMI__" ";" _line "${_line}")
+        if(_line MATCHES "^ *path (.*) \\(offset")
+            set(_rp "${CMAKE_MATCH_1}")
+            string(LENGTH "${_rp}" _rlen)
+            if(_rlen GREATER_EQUAL _plen)
+                string(SUBSTRING "${_rp}" 0 ${_plen} _rp_head)
+                if("${_rp_head}" STREQUAL "${_prefix}")
+                    execute_process(
+                        COMMAND /usr/bin/install_name_tool -delete_rpath "${_rp}" "${macho_file}"
+                        OUTPUT_QUIET ERROR_QUIET
+                    )
+                endif()
+            endif()
+        endif()
+    endforeach()
+endfunction()
+
+# Construct clean PATH for x86_64 Wine configure + make.
+function(flagon_wine_clean_path out_var)
+    flagon_require_llvm_mingw()
+    if(FLAGON_IS_MACOS)
+        set(_clt_bin "")
+        if(IS_DIRECTORY "/Library/Developer/CommandLineTools/usr/bin")
+            set(_clt_bin "/Library/Developer/CommandLineTools/usr/bin:")
+        endif()
+        set(${out_var} "${LLVM_MINGW_BIN}:${BREW_PREFIX}/opt/bison/bin:${BREW_PREFIX}/bin:${_clt_bin}/usr/bin:/bin:/usr/sbin:/sbin" PARENT_SCOPE)
+    else()
+        set(${out_var} "${LLVM_MINGW_BIN}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" PARENT_SCOPE)
+    endif()
+endfunction()
+
+# Idempotently apply patch_dir/*.patch to a git worktree (e.g., vendor/mesa).
+function(flagon_apply_patches src_dir patch_dir label)
+    if(NOT IS_DIRECTORY "${patch_dir}")
+        return()
+    endif()
+    set(_reset FALSE)
+    if(ARGC GREATER 3 AND NOT "${ARGV3}" STREQUAL "")
+        set(_reset TRUE)
+    endif()
+
+    execute_process(
+        COMMAND git -C "${src_dir}" rev-parse --abbrev-ref HEAD
+        OUTPUT_VARIABLE _branch
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+    if("${_branch}" STREQUAL "whisky/patches")
+        execute_process(
+            COMMAND git -C "${src_dir}" rev-list --count "whisky/base..HEAD"
+            OUTPUT_VARIABLE _ncommits
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+        )
+        if("${_ncommits}" STREQUAL "")
+            set(_ncommits "?")
+        endif()
+        get_filename_component(_pbase "${patch_dir}" NAME)
+        message(STATUS "${label}: branch-maintained (whisky/patches, ${_ncommits} commits); not applying ${_pbase}/")
+        return()
+    endif()
+
+    if(_reset)
+        flagon_run(COMMAND git -C "${src_dir}" checkout -- .)
+        flagon_run(COMMAND git -C "${src_dir}" clean -fdq -e build/)
+    endif()
+
+    file(GLOB _patches LIST_DIRECTORIES FALSE "${patch_dir}/*.patch")
+    list(SORT _patches)
+    foreach(_patch IN LISTS _patches)
+        get_filename_component(_pname "${_patch}" NAME)
+        execute_process(
+            COMMAND git -C "${src_dir}" apply --reverse --check "${_patch}"
+            RESULT_VARIABLE _rev_rc
+            OUTPUT_QUIET ERROR_QUIET
+        )
+        if(_rev_rc EQUAL 0)
+            message(STATUS "${label} patch already applied: ${_pname}")
+        else()
+            execute_process(
+                COMMAND git -C "${src_dir}" apply --check "${_patch}"
+                RESULT_VARIABLE _chk_rc
+                OUTPUT_QUIET ERROR_QUIET
+            )
+            if(_chk_rc EQUAL 0)
+                message(STATUS "Applying ${label} patch: ${_pname}")
+                flagon_run(COMMAND git -C "${src_dir}" apply "${_patch}")
+            else()
+                message(FATAL_ERROR "Cannot apply ${_pname} (conflict or partial apply)")
+            endif()
+        endif()
     endforeach()
 endfunction()

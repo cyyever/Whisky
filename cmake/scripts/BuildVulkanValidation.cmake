@@ -33,6 +33,9 @@ function(_cmake_dep src build prefix)
             "-DCMAKE_CXX_COMPILER=${CLANG23_BIN}/clangxx23-macos-x86_64"
             -DCMAKE_OSX_ARCHITECTURES=x86_64
             "-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_DEPLOYMENT_TARGET}"
+            -DCMAKE_C_VISIBILITY_PRESET=hidden
+            -DCMAKE_CXX_VISIBILITY_PRESET=hidden
+            -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON
             "-DCMAKE_C_FLAGS=${X86_64_ARCH_FLAGS}"
             "-DCMAKE_CXX_FLAGS=${X86_64_ARCH_FLAGS}"
             "-DCMAKE_INSTALL_PREFIX=${prefix}"
@@ -77,7 +80,7 @@ flagon_unpack_strip("Vulkan-ValidationLayers-${_ver}.tar.gz" "${_work}/vvl-src")
 file(REMOVE_RECURSE "${_stage}")
 file(MAKE_DIRECTORY "${_stage}")
 _cmake_dep("${_work}/vvl-src" "${_work}/vvl-build" "${_stage}"
-    -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-headerpad_max_install_names
+    "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-headerpad_max_install_names -Wl,-dead_strip -Wl,-dead_strip_dylibs"
     -DUPDATE_DEPS=OFF -DBUILD_TESTS=OFF -DBUILD_WERROR=OFF -DUSE_MIMALLOC=OFF -DVVL_CODEGEN=OFF)
 
 file(GLOB_RECURSE _dylib_candidates "${_stage}/*libVkLayer_khronos_validation.dylib")

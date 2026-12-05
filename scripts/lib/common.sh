@@ -18,7 +18,7 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INSTALL_DIR="$HOME/Library/Application Support/dev.cyyever.Flagon/Libraries"
 
 # The x86_64 libraries linked into x86_64 Wine (freetype, gnutls, SDL2, the
-# Vulkan loader), cross-built by build-x86-deps.sh. Build tools come from the
+# Vulkan loader), cross-built by cmake/scripts/BuildX86Deps.cmake. Build tools come from the
 # ARM64 brew; there is no x86_64 Homebrew.
 X86_DEPS="$PROJECT_DIR/vendor/x86-deps"
 
@@ -222,7 +222,7 @@ require_tools() {
 # NOT a system-wide switch — scoped to one build invocation.
 #
 # whisky_ccache_on: true when ccache should wrap the compiler. gcc-wrapper builds
-# (build-proton-x86.sh, which uses `env -i` so the CCACHE_DISABLE env can't reach
+# (cmake/scripts/BuildProton.cmake, which uses `env -i` so the CCACHE_DISABLE env can't reach
 # the compiler) branch on this to pick `ccache gcc` vs plain `gcc`.
 whisky_ccache_on() {
     [ "${WHISKY_CCACHE:-1}" != "0" ] && command -v ccache >/dev/null 2>&1
@@ -325,20 +325,20 @@ EOF
 
 # whisky_llvm_mingw_dir — return the bin directory of our pure LLVM 23 Windows
 # PE cross-toolchain (Clang 23 + LLD 23 + compiler-rt + libunwind + libc++,
-# UCRT, Win32 threads) built by scripts/build-llvm-mingw.sh into
+# UCRT, Win32 threads) built by cmake/scripts/BuildLlvmMingw.cmake into
 # vendor/llvm-mingw23/.
 whisky_llvm_mingw_dir() {
     local prefix="$PROJECT_DIR/vendor/llvm-mingw23"
     if [ ! -f "$prefix/.built" ] || [ ! -x "$prefix/bin/x86_64-w64-mingw32-clang" ] || [ ! -x "$prefix/bin/i686-w64-mingw32-clang" ]; then
         echo "ERROR: pure LLVM 23 Windows PE toolchain not built at $prefix." >&2
-        echo "       Run 'make llvm-mingw' (or scripts/build-llvm-mingw.sh) first." >&2
+        echo "       Run 'cmake --build build/cmake --target llvm-mingw' first." >&2
         return 1
     fi
     printf '%s\n' "$prefix/bin"
 }
 
 # --- x86_64 Wine configure/toolchain (shared by the two Wine builds) ----------
-# build-proton-x86.sh (the shipping Proton build) and build-msync-tests.sh (the
+# cmake/scripts/BuildProton.cmake (the shipping Proton build) and build-msync-tests.sh (the
 # msync test-PE build) reconfigure the SAME vendor/proton-wine/build tree with an
 # identical env/toolchain clean room and an identical configure flag list — the
 # ONLY difference is that proton passes --disable-tests and the test build does
@@ -413,6 +413,7 @@ wine_configure() {
         echo "=== Using ccache (WHISKY_CCACHE=0 to disable) ==="
     fi
     local darwin_without_flags=()
+    local unix_ldflags="-L$X86_DEPS/lib"
     if [ "$(uname -s)" = "Darwin" ]; then
         # macOS uses CoreAudio, winemac.drv, CoreText, IOKit, and libSystem unwind.
         # Kept enabled on FreeBSD (which needs OSS, Wayland/X11, Fontconfig, devd/udev, libunwind).
@@ -425,6 +426,10 @@ wine_configure() {
             --without-udev
             --without-unwind
         )
+        unix_ldflags="$unix_ldflags -Wl,-dead_strip -Wl,-dead_strip_dylibs"
+    else
+        unix_cflags="$unix_cflags -ffunction-sections -fdata-sections"
+        unix_ldflags="$unix_ldflags -Wl,--gc-sections"
     fi
     cd "$build_dir" || return 1
     arch -x86_64 env -i \
@@ -439,11 +444,9 @@ wine_configure() {
         PKG_CONFIG="$arm_prefix/bin/pkg-config" \
         PKG_CONFIG_PATH="$X86_DEPS/lib/pkgconfig:$X86_DEPS/share/pkgconfig:$PROJECT_DIR/vendor/ffmpeg-x86/lib/pkgconfig" \
         PKG_CONFIG_LIBDIR="$X86_DEPS/lib/pkgconfig:$X86_DEPS/share/pkgconfig:$PROJECT_DIR/vendor/ffmpeg-x86/lib/pkgconfig" \
-        SDL2_CFLAGS="-I$X86_DEPS/include/SDL2 -D_THREAD_SAFE" \
-        SDL2_LIBS="-L$X86_DEPS/lib -lSDL2" \
-        LDFLAGS="-L$X86_DEPS/lib" \
+        LDFLAGS="$unix_ldflags" \
         CFLAGS="$unix_cflags" \
-        CXXFLAGS="$unix_cflags" \
+        CXXFLAGS="$unix_cflags -fvisibility-inlines-hidden" \
         i386_CFLAGS="$i386_pe_cflags" \
         x86_64_CFLAGS="$x86_64_pe_cflags" \
         CPPFLAGS="-I$X86_DEPS/include -I$X86_DEPS/include/freetype2" \
@@ -521,7 +524,7 @@ wine_configure() {
 # everything under the home directory, including the brew keg this scope exists
 # to exclude. That is the breakage above, reintroduced by a quoting bug.
 bundled_prefixes() {
-    printf '%s\n' "$PROJECT_DIR/vendor/ffmpeg-x86/" "$X86_DEPS/"
+    printf '%s\n' "$X86_DEPS/"
 }
 
 # Point one Mach-O at the copies bundled in Wine/lib instead of the build tree:

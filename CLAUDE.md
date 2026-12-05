@@ -21,7 +21,7 @@ make proton           # Proton plus Mullion D3D10/11/12 + DXGI builtins
 make dxvk             # DXVK d3d9/d3d8 builtins
 make app / make run   # build / run the app
 ```
-Fresh-machine order: ARM brew deps (`autoconf automake bison cmake meson ninja nasm glslang pkg-config mingw-w64 ccache llvm libclc spirv-llvm-translator spirv-tools`, plus `mako pyyaml` for brew's python3) → Rosetta 2 → `git submodule update --init --recursive vendor/mullion` → `make llvm-x86` → `vendor/proton-wine` at the base hash in `scripts/build-proton-x86.sh` → `make x86-deps` → `make kosmickrisp` → `make proton` (builds `ffmpeg` + `gstreamer` first — Wine is configured `--with-gstreamer` and configure hard-errors without it) → `make dxvk`. Set `WHISKY_MULLION_LLVM` for a different LLVM prefix.
+Fresh-machine order: ARM brew deps (`autoconf automake bison cmake meson ninja nasm glslang pkg-config mingw-w64 ccache llvm libclc spirv-llvm-translator spirv-tools`, plus `mako pyyaml` for brew's python3) → Rosetta 2 → `git submodule update --init --recursive vendor/mullion` → `make llvm-x86` → `vendor/proton-wine` (built by `cmake/scripts/BuildProton.cmake`) → `make x86-deps` → `make kosmickrisp` → `make proton` → `make dxvk`. Set `WHISKY_MULLION_LLVM` for a different LLVM prefix.
 
 ## Key paths
 - Wine install: `~/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/`

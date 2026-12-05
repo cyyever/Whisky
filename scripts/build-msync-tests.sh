@@ -13,7 +13,7 @@ set -e
 # conformance tests under WINEMSYNC=1 vs WINEMSYNC=0. `scripts/test-msync.sh`
 # does the running/diffing; this script just produces the PEs.
 #
-# The shipping build (scripts/build-proton-x86.sh) configures with
+# The shipping build (cmake/scripts/BuildProton.cmake) configures with
 # --disable-tests, so the test dirs are in DISABLED_SUBDIRS and no
 # *_test.exe rule exists in the build graph. This script RE-CONFIGURES the
 # EXISTING, already-compiled build tree (vendor/proton-wine/build) WITHOUT
@@ -26,7 +26,7 @@ set -e
 #
 # Env/toolchain (env -i clean room, CLEAN_PATH, X86_DEPS, PKG_CONFIG_PATH,
 # SDL2/LDFLAGS/CFLAGS, arch -x86_64) is the SAME as the shipping
-# build-proton-x86.sh, MINUS --disable-tests. That shared block lives in
+# BuildProton.cmake, MINUS --disable-tests. That shared block lives in
 # wine_configure (lib/common.sh) so the two can never drift; the ONLY divergence
 # is the extra flag (proton passes --disable-tests, this script passes none), and
 # it never mutates the shipping build's tree — this script reuses build/ read-only
@@ -55,7 +55,7 @@ CLEAN_PATH="$(wine_clean_path)"
 
 # Reconfigure the existing build tree with tests ENABLED. wine_configure
 # (lib/common.sh) runs the SAME env/toolchain + configure flags as the shipping
-# build-proton-x86.sh, MINUS --disable-tests (that script's only extra flag), so
+# BuildProton.cmake, MINUS --disable-tests (that script's only extra flag), so
 # this only flips the test dirs from DISABLED_SUBDIRS into real subdirs (adding
 # the *_test.exe rules) — it does not change any main-build object. The first run
 # after a --disable-tests build re-runs configure once (a minute or two); the

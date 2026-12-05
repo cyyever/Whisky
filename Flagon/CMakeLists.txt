@@ -32,6 +32,8 @@ set(_swift_flags
     -parse-as-library
     -O
     -whole-module-optimization
+    -Xlinker -dead_strip
+    -Xlinker -dead_strip_dylibs
     -j "${FLAGON_BUILD_JOBS}"
     -framework AppKit
     -framework SwiftUI
@@ -39,9 +41,7 @@ set(_swift_flags
     -framework MetalKit
     -framework CoreText
     -framework UniformTypeIdentifiers
-    -framework Security
     -framework OSLog
-    -framework Carbon
 )
 
 add_custom_command(

@@ -4,18 +4,20 @@
 
 set(FLAGON_LLVM_MINGW_STAMP "${FLAGON_VENDOR_DIR}/llvm-mingw23/.built")
 set(FLAGON_X86_DEPS_STAMP   "${FLAGON_X86_DEPS}/.built")
-set(FLAGON_FFMPEG_STAMP     "${FLAGON_FFMPEG_DIR}/lib/libavcodec.dylib")
+set(FLAGON_FFMPEG_STAMP     "${FLAGON_FFMPEG_DIR}/lib/libavcodec.a")
 set(_cmake_scripts          "${CMAKE_SOURCE_DIR}/cmake/scripts")
 
 add_custom_target(llvm-mingw
-    COMMAND ${FLAGON_BUILD_ENV} "${FLAGON_SCRIPTS_DIR}/build-llvm-mingw.sh"
+    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+            -P "${_cmake_scripts}/BuildLlvmMingw.cmake"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     COMMENT "Building LLVM 23 Windows PE cross-toolchain (vendor/llvm-mingw23)"
     USES_TERMINAL
 )
 
 add_custom_target(x86-deps
-    COMMAND ${FLAGON_BUILD_ENV} "${FLAGON_SCRIPTS_DIR}/build-x86-deps.sh"
+    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+            -P "${_cmake_scripts}/BuildX86Deps.cmake"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     COMMENT "Building x86_64 Wine runtime dependencies (vendor/x86-deps)"
     USES_TERMINAL
@@ -43,7 +45,8 @@ if(FLAGON_IS_MACOS)
     )
 
     add_custom_target(kosmickrisp
-        COMMAND ${FLAGON_BUILD_ENV} "${FLAGON_SCRIPTS_DIR}/build-kosmickrisp-x86.sh"
+        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+                -P "${_cmake_scripts}/BuildKosmicKrisp.cmake"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         COMMENT "Building Mesa KosmicKrisp Vulkan-on-Metal driver"
         USES_TERMINAL

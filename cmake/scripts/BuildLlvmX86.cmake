@@ -4,8 +4,8 @@
 include("${CMAKE_CURRENT_LIST_DIR}/Common.cmake")
 flagon_require_clang23_wrappers()
 
-set(_ver    "23.1.5")
-set(_sha    "fb50b1eac93ddeb3aa8dab4cfe324dff74f4a9c2bdee6160c9e36188f8d06a6e")
+set(_ver    "23.1.7")
+set(_sha    "dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c")
 set(_file   "llvm-project-${_ver}.src.tar.xz")
 set(_url    "https://github.com/llvm/llvm-project/releases/download/llvmorg-${_ver}/${_file}")
 set(_src    "${VENDOR_DIR}/llvm23-source/llvm-project-${_ver}.src")
@@ -31,6 +31,9 @@ flagon_run(
         "-DCMAKE_C_COMPILER=${CLANG23_BIN}/clang23-macos-x86_64"
         "-DCMAKE_CXX_COMPILER=${CLANG23_BIN}/clangxx23-macos-x86_64"
         -DCMAKE_CXX_STANDARD=26
+        -DCMAKE_C_VISIBILITY_PRESET=hidden
+        -DCMAKE_CXX_VISIBILITY_PRESET=hidden
+        -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON
         "-DCMAKE_INSTALL_PREFIX=${_prefix}"
         -DCMAKE_OSX_ARCHITECTURES=x86_64
         "-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_DEPLOYMENT_TARGET}"

@@ -13,7 +13,7 @@ else()
 endif()
 
 set(_src   "${VENDOR_DIR}/ffmpeg")
-set(_tag   "n9.0.2")
+set(_tag   "n9.1")
 set(_build "${_src}/build-x86_64")
 
 if(NOT IS_DIRECTORY "${_src}")
@@ -75,14 +75,16 @@ string(JOIN "," _dmx_csv ${_demuxers})
 string(JOIN "," _prs_csv ${_parsers})
 string(JOIN "," _bsf_csv ${_bsfs})
 
-message(STATUS "Configuring FFmpeg ${_tag} (x86_64, allowlist-pruned)")
+message(STATUS "Configuring FFmpeg ${_tag} (x86_64, static, allowlist-pruned)")
 flagon_run(
     COMMAND ../configure
         "--prefix=${FFMPEG_DIR}"
         --arch=x86_64
         "--cc=${_cc}"
-        --enable-shared
-        --disable-static
+        --extra-cflags=-fvisibility=hidden
+        --enable-static
+        --disable-shared
+        --enable-pic
         --disable-programs
         --disable-doc
         --disable-debug

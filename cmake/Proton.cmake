@@ -4,20 +4,19 @@ set(FLAGON_WINE_SRC   "${FLAGON_VENDOR_DIR}/proton-wine")
 set(FLAGON_WINE_STAMP "${FLAGON_VENDOR_DIR}/.proton-installed")
 set(_cmake_scripts    "${CMAKE_SOURCE_DIR}/cmake/scripts")
 
-file(GLOB _proton_patches CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/patches/proton-wine/*.patch")
-
 add_custom_command(
     OUTPUT "${FLAGON_WINE_STAMP}"
-    COMMAND ${FLAGON_BUILD_ENV} "${FLAGON_SCRIPTS_DIR}/build-proton-x86.sh"
+    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+            -P "${_cmake_scripts}/BuildProton.cmake"
     COMMAND ${CMAKE_COMMAND} -E touch "${FLAGON_WINE_STAMP}"
     DEPENDS
         "${FLAGON_MEDIA_LIB}"
         "${FLAGON_WMQUEUE_I386_LIB}"
         "${FLAGON_WMQUEUE_X86_64_LIB}"
         "${FLAGON_X87JIT_DLL}"
-        "${FLAGON_SCRIPTS_DIR}/build-proton-x86.sh"
+        "${_cmake_scripts}/BuildProton.cmake"
+        "${_cmake_scripts}/Common.cmake"
         "${_cmake_scripts}/SignWine.cmake"
-        ${_proton_patches}
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     COMMENT "Building and installing Proton x86_64 + wineserver"
     USES_TERMINAL

@@ -142,5 +142,5 @@ VK_DRIVER_FILES=vendor/kosmickrisp/kosmickrisp_icd.x86_64.json \
     DYLD_LIBRARY_PATH=$X/lib arch -x86_64 /tmp/vk_triangle
 ```
 
-Needs the x86_64 KosmicKrisp driver built (`scripts/build-kosmickrisp-x86.sh`)
+Needs the x86_64 KosmicKrisp driver built (`cmake/scripts/BuildKosmicKrisp.cmake`)
 and the x86_64 Vulkan headers/loader (`make x86-deps`).

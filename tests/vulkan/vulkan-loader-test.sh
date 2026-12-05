@@ -6,7 +6,7 @@
 #
 # WHY. SSFIV exited 3 on every launch. The cause was DXVK failing to create a
 # Vulkan instance, and behind it a missing HOME: the loader reads
-# `$HOME/.local/share/vulkan/icd.d/*.json`, where build-kosmickrisp-x86.sh
+# `$HOME/.local/share/vulkan/icd.d/*.json`, where BuildKosmicKrisp.cmake/BuildProton.cmake
 # installs the KosmicKrisp manifest. Without it, 3 loader-only extensions, no
 # VK_KHR_surface, VK_ERROR_INCOMPATIBLE_DRIVER. Nothing in that chain warns.
 #
@@ -68,7 +68,7 @@ if [ "$rc_with" -eq 0 ]; then
 else
     fail "no usable Vulkan driver even with HOME set ($rc_with failed check(s) in the probe)"
     echo "      Look at: is the KosmicKrisp ICD manifest still in"
-    echo "      \$HOME/.local/share/vulkan/icd.d/ ? (scripts/build-kosmickrisp-x86.sh writes it)"
+    echo "      \$HOME/.local/share/vulkan/icd.d/ ? (cmake --build build/cmake --target kosmickrisp writes it)"
 fi
 
 echo

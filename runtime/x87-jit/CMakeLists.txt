@@ -7,8 +7,8 @@ set(FLAGON_X87JIT_HOST_LIB "${_out}/libx87jit-host.a"  PARENT_SCOPE)
 set(FLAGON_X87JIT_I386_LIB "${_out}/libx87jit-i386.a"  PARENT_SCOPE)
 set(FLAGON_X87JIT_DLL      "${_out}/whisky_x87jit.dll" PARENT_SCOPE)
 
-set(_cxx26_host -std=c++26 -O2 -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
-set(_cxx26_i386 ${_cxx26_host} ${FLAGON_I386_ARCH_FLAGS} -ftrivial-auto-var-init=zero)
+set(_cxx26_host -std=c++26 -O2 -fno-exceptions -fno-rtti -fvisibility=hidden -fvisibility-inlines-hidden -Wall -Wextra -Werror)
+set(_cxx26_i386 ${_cxx26_host} ${FLAGON_I386_ARCH_FLAGS} -ftrivial-auto-var-init=zero -ffunction-sections -fdata-sections)
 
 # --- Host static library (for native tests/fuzzers) ---
 foreach(_src decode block scan)
@@ -60,7 +60,7 @@ add_custom_command(
 add_custom_command(
     OUTPUT "${_out}/whisky_x87jit.dll"
     COMMAND "${FLAGON_LLVM_MINGW_BIN}/i686-w64-mingw32-clang"
-            -shared -O2 -Wl,--kill-at
+            -shared -O2 -Wl,--kill-at -Wl,--gc-sections
             -o "${_out}/whisky_x87jit.dll"
             ${_i386_objs}
             "${CMAKE_CURRENT_SOURCE_DIR}/whisky_x87jit.def"

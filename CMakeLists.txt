@@ -13,6 +13,9 @@ else()
 endif()
 
 # === Global Options ===
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(FLAGON_BUILD_JOBS "1" CACHE STRING "Default parallelism for sub-builds and Swift/Wine compilation")
 if(FLAGON_IS_MACOS)
     set(FLAGON_MACOS_DEPLOYMENT_TARGET "27.0" CACHE STRING "Minimum macOS deployment target")

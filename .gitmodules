@@ -15,3 +15,7 @@
 	path = vendor/mullion
 	url = https://github.com/cyyever/mullion.git
 	branch = main
+[submodule "vendor/proton-wine"]
+	path = vendor/proton-wine
+	url = https://github.com/cyyever/proton-wine.git
+	branch = flagon

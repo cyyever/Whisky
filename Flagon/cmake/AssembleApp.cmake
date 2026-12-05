@@ -142,22 +142,12 @@ endif()
 
 string(TIMESTAMP _stamp "%Y-%m-%dT%H:%M:%SZ" UTC)
 
-file(GLOB _patches "${REPO_ROOT}/patches/proton-wine/*.patch")
-list(SORT _patches)
-set(_patch_concat "${_tmp_dir}/patches.cat")
-file(WRITE "${_patch_concat}" "")
-foreach(_p IN LISTS _patches)
-    file(READ "${_p}" _p_hex HEX)
-    file(APPEND "${_tmp_dir}/patches.hex" "${_p_hex}")
-endforeach()
-set(_digest "")
-if(EXISTS "${_tmp_dir}/patches.hex")
-    execute_process(COMMAND /usr/bin/xxd -r -p "${_tmp_dir}/patches.hex" "${_patch_concat}" RESULT_VARIABLE _rc)
-    if(_rc EQUAL 0)
-        file(SHA256 "${_patch_concat}" _full_sha)
-        string(SUBSTRING "${_full_sha}" 0 16 _digest)
-    endif()
-endif()
+execute_process(
+    COMMAND git -C "${REPO_ROOT}/vendor/proton-wine" rev-parse --short=16 HEAD
+    OUTPUT_VARIABLE _digest
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
 
 function(_set_plist_str key val)
     execute_process(

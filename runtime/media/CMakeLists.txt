@@ -12,16 +12,18 @@ set(FLAGON_MEDIA_TEST_BIN     "${_out}/test_media"               PARENT_SCOPE)
 set(FLAGON_WMQUEUE_TEST_BIN   "${_out}/test_wm_queue"            PARENT_SCOPE)
 
 set(_cxx26_common -std=c++26 -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
-set(_lib_flags ${_cxx26_common} -O2 -fPIC ${FLAGON_X86_64_ARCH_FLAGS} -fvisibility=hidden)
+set(_lib_flags ${_cxx26_common} -O2 -fPIC ${FLAGON_X86_64_ARCH_FLAGS} -fvisibility=hidden -fvisibility-inlines-hidden)
 set(_san_flags ${_cxx26_common} -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer)
-set(_pe_i386_flags   ${_cxx26_common} -O2 ${FLAGON_I386_ARCH_FLAGS} -ftrivial-auto-var-init=zero)
-set(_pe_x86_64_flags ${_cxx26_common} -O2 ${FLAGON_X86_64_ARCH_FLAGS} -ftrivial-auto-var-init=zero)
+set(_pe_i386_flags   ${_cxx26_common} -O2 ${FLAGON_I386_ARCH_FLAGS} -ftrivial-auto-var-init=zero -ffunction-sections -fdata-sections)
+set(_pe_x86_64_flags ${_cxx26_common} -O2 ${FLAGON_X86_64_ARCH_FLAGS} -ftrivial-auto-var-init=zero -ffunction-sections -fdata-sections)
 
 set(_ffmpeg_inc "-I${FLAGON_FFMPEG_DIR}/include")
 set(_ffmpeg_link
-    "-L${FLAGON_FFMPEG_DIR}/lib"
-    "-Wl,-rpath,${FLAGON_FFMPEG_DIR}/lib"
-    -lavcodec -lswscale -lswresample -lavutil
+    "${FLAGON_FFMPEG_DIR}/lib/libavcodec.a"
+    "${FLAGON_FFMPEG_DIR}/lib/libswscale.a"
+    "${FLAGON_FFMPEG_DIR}/lib/libswresample.a"
+    "${FLAGON_FFMPEG_DIR}/lib/libavutil.a"
+    -lz -lm -lpthread
 )
 
 # --- Unix x86_64 static library for winedmo.so ---

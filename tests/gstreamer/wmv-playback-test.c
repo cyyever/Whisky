@@ -11,7 +11,7 @@
  * creating the object builds no pipeline, so it passes on a GStreamer with no
  * demuxer and no decoder. This one opens a real file and pulls samples, which
  * needs asfdemux for the container and libav for WMV3/VC-1 -- the plugins the
- * build enables and build-proton-x86.sh bundles.
+ * build enables and cmake/scripts/BuildProton.cmake bundles.
  *
  * Reading one sample would only prove the header parsed. It reads several, so a
  * decoder that dies after the first frame is caught too.

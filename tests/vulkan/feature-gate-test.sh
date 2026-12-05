@@ -27,7 +27,7 @@ VKL="$X86/lib"
 
 [ -f "$VKH/vulkan/vulkan.h" ] || { echo "SKIP: no x86 vulkan-headers (make x86-deps)"; exit 0; }
 ICD=$(find "$PROJECT_DIR/vendor/kosmickrisp" -name '*icd*.json' 2>/dev/null | head -1)
-[ -n "$ICD" ] || { echo "SKIP: no KosmicKrisp ICD (scripts/build-kosmickrisp-x86.sh)"; exit 0; }
+[ -n "$ICD" ] || { echo "SKIP: no KosmicKrisp ICD (cmake --build build/cmake --target kosmickrisp)"; exit 0; }
 
 if [ ! -x "$PROBE" ] || [ "$SRC" -nt "$PROBE" ]; then
     SDK="$(xcrun --show-sdk-path)"

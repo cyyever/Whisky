@@ -31,7 +31,7 @@ SRC="$PROJECT_DIR/tests/vulkan/vk-present-probe.m"
 EXE="$PROJECT_DIR/tests/vulkan/vk-present-probe"
 
 [ -f "$VKH/vulkan/vulkan.h" ] || { echo "SKIP: no x86 vulkan-headers (make x86-deps)"; exit 0; }
-[ -f "$ICD" ] || { echo "SKIP: no KosmicKrisp ICD (scripts/build-kosmickrisp-x86.sh)"; exit 0; }
+[ -f "$ICD" ] || { echo "SKIP: no KosmicKrisp ICD (cmake --build build/cmake --target kosmickrisp)"; exit 0; }
 
 if [ ! -x "$EXE" ] || [ "$SRC" -nt "$EXE" ]; then
     SDK="$(xcrun --show-sdk-path)"
