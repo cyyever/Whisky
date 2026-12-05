@@ -8,7 +8,7 @@ add_test(
 )
 add_test(
     NAME flagon_wm_queue_unit
-    COMMAND /usr/bin/arch -x86_64 "${FLAGON_WMQUEUE_TEST_BIN}"
+    COMMAND "${FLAGON_WMQUEUE_TEST_BIN}"
 )
 add_test(
     NAME mullion_host_sanitizers

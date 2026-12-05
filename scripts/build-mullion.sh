@@ -67,7 +67,7 @@ for _mt in /private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsse
         break
     fi
 done
-export PATH="${METAL_TOOLCHAIN_BIN}/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="${METAL_TOOLCHAIN_BIN}/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:/usr/bin:/bin"
 STRIP_OPT=true
 TESTS_OPT="${WHISKY_MULLION_TESTS:-false}"
 

@@ -186,7 +186,7 @@ echo "=== nettle $NETTLE_VER ==="
 unpack "nettle-$NETTLE_VER.tar.gz" "$WORK_DIR/nettle"
 # nettle's x86_64 build is "fat" by default: AES-NI/SHA-NI paths are chosen by
 # cpuid at run time, so they follow whatever Rosetta reports.
-autotools_build "$WORK_DIR/nettle" --disable-documentation --disable-openssl
+autotools_build "$WORK_DIR/nettle" --disable-documentation --disable-openssl --disable-tools
 
 echo "=== GnuTLS $GNUTLS_VER ==="
 unpack "gnutls-$GNUTLS_VER.tar.xz" "$WORK_DIR/gnutls"
@@ -230,9 +230,10 @@ unpack "Vulkan-Loader-$VULKAN_VER.tar.gz" "$WORK_DIR/vulkan-loader-src"
 cmake_build "$WORK_DIR/vulkan-loader-src" "$WORK_DIR/vulkan-loader-build" \
     -DVULKAN_HEADERS_INSTALL_DIR="$PREFIX" -DBUILD_TESTS=OFF
 
-# Clean up any legacy SPIRV-Tools artifacts from older x86-deps runs so
-# build-proton-x86.sh never bundles a stray libSPIRV-Tools-shared.dylib.
-rm -f "$PREFIX"/lib/libSPIRV-Tools* "$PREFIX"/lib/pkgconfig/SPIRV-Tools*
+# Clean up unused x86_64 CLI tools, duplicate Vulkan framework, docs, and static test libs.
+rm -rf "$PREFIX/bin" "$PREFIX/loader" "$PREFIX/share/info" "$PREFIX/share/aclocal" "$PREFIX/share/licenses"
+rm -f "$PREFIX"/lib/libSPIRV-Tools* "$PREFIX"/lib/pkgconfig/SPIRV-Tools* \
+      "$PREFIX"/lib/libSDL2_test.a "$PREFIX"/lib/libSDL2main.a "$PREFIX"/lib/*.la
 
 rm -rf "$WORK_DIR"
 touch "$PREFIX/.built"   # written only once everything is installed

@@ -21,12 +21,10 @@ mullion_llvm_prefix() {
     if [ -n "${WHISKY_MULLION_LLVM:-}" ]; then
         candidate="$WHISKY_MULLION_LLVM"
     else
-        for candidate in "$PROJECT_DIR/vendor/llvm23-x86_64" /usr/local/opt/llvm@23 /usr/local/opt/llvm /opt/homebrew/opt/llvm@23 /opt/homebrew/opt/llvm; do
-            [ -x "$candidate/bin/llvm-config" ] && break
-        done
+        candidate="$PROJECT_DIR/vendor/llvm23-x86_64"
     fi
     if [ ! -x "$candidate/bin/llvm-config" ]; then
-        echo "ERROR: Mullion needs LLVM 23 for x86_64. Set WHISKY_MULLION_LLVM to its prefix." >&2
+        echo "ERROR: Mullion needs LLVM 23 for x86_64. Run 'cmake --build build/cmake --target llvm-x86' or set WHISKY_MULLION_LLVM." >&2
         return 1
     fi
     local version target
@@ -34,11 +32,11 @@ mullion_llvm_prefix() {
     target=$("$candidate/bin/llvm-config" --host-target)
     if [ "${version%%.*}" != 23 ] || [[ "$target" != x86_64-* ]]; then
         echo "ERROR: Mullion needs x86_64 LLVM 23; $candidate reports $version ($target)." >&2
-        echo "       Install the x86_64 LLVM 23 build and set WHISKY_MULLION_LLVM to its prefix." >&2
+        echo "       Run 'cmake --build build/cmake --target llvm-x86' or set WHISKY_MULLION_LLVM." >&2
         return 1
     fi
     if [ "$("$candidate/bin/llvm-config" --assertion-mode)" != ON ]; then
-        echo "ERROR: Mullion needs LLVM assertions enabled; rebuild with 'make llvm-x86'." >&2
+        echo "ERROR: Mullion needs LLVM assertions enabled; rebuild with 'cmake --build build/cmake --target llvm-x86'." >&2
         return 1
     fi
     printf '%s\n' "$candidate"
