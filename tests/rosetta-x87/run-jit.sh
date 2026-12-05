@@ -36,16 +36,17 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 "$out/block-host-test"
 
 # Standalone C++26 i386 static library linked into pure C Wine tests
-make -C "$jit" OUT="$out/lib" win32
+cmake --build "$root/build/cmake" --target x87-jit -j 1
+x87_lib="$root/build/cmake/runtime/x87-jit/libx87jit-i386.a"
 "$mingw_cc" -std=c23 -O2 -Wall -Wextra -Werror -msse2 -mfpmath=sse \
     -I"$jit" "${extra[@]}" "$src/jit-test.c" "$src/jit-patterns.S" "$src/abi.S" \
-    "$out/lib/libx87jit-i386.a" -o "$out/jit-test.exe"
+    "$x87_lib" -o "$out/jit-test.exe"
 "$mingw_cc" -std=c23 -O2 -Wall -Wextra -Werror -msse2 -mfpmath=sse \
     -I"$jit" "$src/block-test.c" "$src/block-patterns.S" \
-    "$out/lib/libx87jit-i386.a" -o "$out/block-test.exe"
+    "$x87_lib" -o "$out/block-test.exe"
 "$mingw_cc" -std=c23 -O2 -Wall -Wextra -Werror -msse2 -mfpmath=sse \
     -I"$jit" "$src/auto-test.c" "$src/block-patterns.S" \
-    "$out/lib/libx87jit-i386.a" -o "$out/auto-test.exe"
+    "$x87_lib" -o "$out/auto-test.exe"
 
 eval "$(bottle_shellenv "${bottles[0]}")"
 WINEDEBUG=-all wine "$out/jit-test.exe" | tee "$out/results.log"
@@ -55,7 +56,7 @@ WINEDEBUG=-all wine "$out/auto-test.exe" | tee "$out/auto-results.log"
 if [ "${#extra[@]}" -gt 0 ]; then
     "$mingw_cc" -std=c23 -O2 -Wall -Wextra -Werror -msse2 -mfpmath=sse \
         -I"$jit" "${extra[@]}" "$src/live-test.c" "$src/jit-patterns.S" \
-        "$src/jit-transparent.S" "$out/lib/libx87jit-i386.a" \
+        "$src/jit-transparent.S" "$x87_lib" \
         -o "$out/live-test.exe"
     WINEDEBUG=-all wine "$out/live-test.exe" --selftest | tee "$out/live-results.log"
 fi

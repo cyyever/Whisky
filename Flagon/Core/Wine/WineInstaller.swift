@@ -17,7 +17,6 @@
 //
 
 import Foundation
-import SemanticVersion
 
 public class WhiskyWineInstaller {
     /// The Whisky application folder

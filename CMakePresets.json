@@ -1,0 +1,59 @@
+{
+  "version": 8,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 30,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "default",
+      "displayName": "Flagon Release (Ninja, 1 job)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cmake",
+      "cacheVariables": {
+        "FLAGON_BUILD_JOBS": "1"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "default",
+      "configurePreset": "default",
+      "jobs": 1
+    },
+    {
+      "name": "app",
+      "configurePreset": "default",
+      "targets": ["install-app"],
+      "jobs": 1
+    },
+    {
+      "name": "proton",
+      "configurePreset": "default",
+      "targets": ["proton", "mullion"],
+      "jobs": 1
+    },
+    {
+      "name": "mullion",
+      "configurePreset": "default",
+      "targets": ["mullion"],
+      "jobs": 1
+    },
+    {
+      "name": "media",
+      "configurePreset": "default",
+      "targets": ["flagon-media", "flagon-wmqueue", "flagon-media-tests"],
+      "jobs": 1
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "default",
+      "configurePreset": "default",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

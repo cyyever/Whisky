@@ -65,7 +65,3 @@ struct SettingsView: View {
         .frame(width: ViewWidth.small)
     }
 }
-
-#Preview {
-    SettingsView()
-}

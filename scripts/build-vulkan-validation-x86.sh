@@ -179,6 +179,7 @@ codesign --force --sign - "$DYLIB_OUT"
 
 jq --arg lib "$DYLIB_OUT" '.layer.library_path = $lib' "$JSON_SRC" > "$JSON_OUT"
 
+rm -rf "$WORK_DIR"
 touch "$OUT_DIR/.built"
 echo "=== Done: $OUT_DIR ==="
 file "$DYLIB_OUT"

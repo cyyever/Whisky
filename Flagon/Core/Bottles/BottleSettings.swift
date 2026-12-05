@@ -18,7 +18,6 @@
 
 import Foundation
 import OSLog
-import SemanticVersion
 
 /// Decode-time resilience for the bottle-settings structs below.
 ///

@@ -60,11 +60,15 @@ WINE_LIB="$INSTALL_DIR/Wine/lib/wine"
     exit 1
 }
 
-export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+METAL_TOOLCHAIN_BIN=""
+for _mt in /private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-*/Metal.xctoolchain/usr/metal/current/bin; do
+    if [ -x "$_mt/metal" ]; then
+        METAL_TOOLCHAIN_BIN="$_mt:"
+        break
+    fi
+done
+export PATH="${METAL_TOOLCHAIN_BIN}/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 STRIP_OPT=true
-if [ "${WHISKY_WINE_BUILD:-release}" = debug ]; then
-    STRIP_OPT=false
-fi
 TESTS_OPT="${WHISKY_MULLION_TESTS:-false}"
 
 MESON_OPTIONS=(

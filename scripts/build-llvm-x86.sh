@@ -5,7 +5,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 require_tools cmake ninja curl tar xcrun lipo shasum
 
 LLVM_VERSION=23.1.5
-LLVM_ARCHIVE="$PROJECT_DIR/vendor/llvm-project-$LLVM_VERSION.src.tar.xz"
+LLVM_ARCHIVE="$PROJECT_DIR/build/downloads/llvm-project-$LLVM_VERSION.src.tar.xz"
 LLVM_SOURCE="$PROJECT_DIR/vendor/llvm23-source/llvm-project-$LLVM_VERSION.src"
 LLVM_BUILD="$PROJECT_DIR/vendor/llvm23-build-x86_64"
 LLVM_PREFIX="$PROJECT_DIR/vendor/llvm23-x86_64"

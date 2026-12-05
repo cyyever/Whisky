@@ -40,22 +40,14 @@ export MACOSX_DEPLOYMENT_TARGET="$WHISKY_MACOS_DEPLOYMENT_TARGET"
 WHISKY_PATCH_BRANCH="whisky/patches"
 WHISKY_PATCH_BASE="whisky/base"
 
-# Every compile here runs under Rosetta, and the cc driver shells out to xcrun,
-# which dlopens libxcrun from the *active* developer dir. A Command Line Tools
-# install ships an arm64-only one, so x86_64 xcrun dies there with "missing
-# compatible architecture" and configure fails at "C compiler cannot create
-# executables". Xcode.app's copy is fat, so prefer it -- through the environment,
-# since `xcode-select -s` needs sudo and would change the machine globally.
-#
-# Always resolved to a concrete path, never left unset: the builds run configure
-# and make inside `env -i` clean rooms that pass an explicit allowlist, and a
-# conditionally-absent variable cannot be expanded into one safely.
+# Use Command Line Tools directly — all macOS compilation uses native arm64
+# Homebrew Clang 23 with an explicit -isysroot to the CLT MacOSX.sdk, so
+# Xcode.app is never required.
 if [ -z "${DEVELOPER_DIR:-}" ]; then
-    DEVELOPER_DIR="$(xcode-select -p 2>/dev/null)"
-    if ! lipo -archs "$DEVELOPER_DIR/usr/lib/libxcrun.dylib" 2>/dev/null | grep -q x86_64 &&
-       [ -d /Applications/Xcode.app/Contents/Developer ]
-    then
-        DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+    if [ -d /Library/Developer/CommandLineTools ]; then
+        DEVELOPER_DIR=/Library/Developer/CommandLineTools
+    else
+        DEVELOPER_DIR="$(xcode-select -p 2>/dev/null)"
     fi
 fi
 export DEVELOPER_DIR
@@ -301,7 +293,13 @@ whisky_clang23_macos_dir() {
         echo "ERROR: Homebrew LLVM 23 clang not found at $llvm_bin (brew install llvm)." >&2
         return 1
     }
-    sdk="$(xcrun --show-sdk-path)"
+    if [ -n "${SDKROOT:-}" ] && [ -d "$SDKROOT/usr/include" ]; then
+        sdk="$SDKROOT"
+    elif [ -d "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include" ]; then
+        sdk="$(cd "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk" && pwd -P)"
+    else
+        sdk="$(xcrun --show-sdk-path)"
+    fi
     [ -d "$sdk/usr/include" ] || {
         echo "ERROR: macOS SDK headers not found under $sdk." >&2
         return 1
@@ -362,10 +360,16 @@ whisky_llvm_mingw_dir() {
 # bison is keg-only (macOS ships an old one) so its keg bin follows; build tools
 # otherwise come from the ARM64 brew, then the system dirs.
 wine_clean_path() {
-    local arm_prefix llvm_mingw_bin
+    local arm_prefix llvm_mingw_bin clt_bin=""
     arm_prefix="$(brew --prefix)"
     llvm_mingw_bin="$(whisky_llvm_mingw_dir)"
-    echo "$llvm_mingw_bin:$arm_prefix/opt/bison/bin:$arm_prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    # Put CommandLineTools/usr/bin ahead of /usr/bin so make/ld/ar/ranlib/nm/strip
+    # resolve directly to native arm64 binaries instead of /usr/bin xcrun shims
+    # (which fail under arch -x86_64 because CLT's libxcrun.dylib is arm64-only).
+    if [ -d /Library/Developer/CommandLineTools/usr/bin ]; then
+        clt_bin="/Library/Developer/CommandLineTools/usr/bin:"
+    fi
+    echo "$llvm_mingw_bin:$arm_prefix/opt/bison/bin:$arm_prefix/bin:${clt_bin}/usr/bin:/bin:/usr/sbin:/sbin"
 }
 
 # wine_cc_cmd / wine_cxx_cmd — echo the C/C++ compiler command for the x86_64
@@ -405,11 +409,6 @@ wine_configure() {
     unix_cflags="-O2 -fno-omit-frame-pointer -ftrivial-auto-var-init=zero $WHISKY_X86_64_ARCH_FLAGS -I$X86_DEPS/include -I$X86_DEPS/include/freetype2"
     i386_pe_cflags="-g -O2 -ftrivial-auto-var-init=zero $WHISKY_I386_ARCH_FLAGS"
     x86_64_pe_cflags="-g -O2 -ftrivial-auto-var-init=zero $WHISKY_X86_64_ARCH_FLAGS"
-    if [ "${WHISKY_WINE_UBSAN_TRAP:-0}" = "1" ]; then
-        unix_cflags="$unix_cflags -fsanitize=undefined -fsanitize-trap=undefined"
-        i386_pe_cflags="$i386_pe_cflags -fsanitize=undefined -fsanitize-trap=undefined"
-        x86_64_pe_cflags="$x86_64_pe_cflags -fsanitize=undefined -fsanitize-trap=undefined"
-    fi
     flags_sig="tc=clang23+llvm-mingw23|unix=${unix_cflags}|i386=${i386_pe_cflags}|x86_64=${x86_64_pe_cflags}"
     flags_stamp="$build_dir/.whisky-cflags"
     if [ -f "$build_dir/Makefile" ] && [ "$(cat "$flags_stamp" 2>/dev/null || true)" != "$flags_sig" ]; then

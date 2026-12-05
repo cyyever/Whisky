@@ -16,6 +16,8 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+import Metal
+import MetalKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -279,6 +281,8 @@ struct PinView: View {
 }
 
 /// Hardware-accelerated Metal fluid shader ("斟酒") driven by real launch progress (0...1).
+/// Compiles `WinePourShader.metal` at runtime via `MTLDevice.makeLibrary(source:)` so the app
+/// requires no offline Xcode Metal toolchain at build time.
 private struct WinePourOverlay: View {
     let progress: Double
     let colorScheme: ColorScheme
@@ -289,29 +293,13 @@ private struct WinePourOverlay: View {
     @State private var progressChangedAt: Date = .now
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            let now = timeline.date
-            let elapsed = Float(now.timeIntervalSince(startDate))
-            let t = min(1.0, max(0.0, now.timeIntervalSince(progressChangedAt) / 0.55))
-            let eased = 1.0 - pow(1.0 - t, 3.0)
-            let currentProgress = fromProgress + (toProgress - fromProgress) * eased
-
-            GeometryReader { geo in
-                let size = geo.size
-                // Must use an opaque shape (not Color.clear) so SwiftUI rasterizes pixels
-                // and invokes the Metal .colorEffect shader on every frame.
-                Rectangle()
-                    .fill(.white)
-                    .colorEffect(
-                        ShaderLibrary.winePour(
-                            .float2(size),
-                            .float(elapsed),
-                            .float(Float(currentProgress)),
-                            .float(colorScheme == .dark ? 1.0 : 0.0)
-                        )
-                    )
-            }
-        }
+        WinePourMetalView(
+            startDate: startDate,
+            fromProgress: fromProgress,
+            toProgress: toProgress,
+            progressChangedAt: progressChangedAt,
+            darkMode: colorScheme == .dark
+        )
         .onAppear {
             let now = Date.now
             startDate = now
@@ -328,5 +316,116 @@ private struct WinePourOverlay: View {
             progressChangedAt = now
         }
         .allowsHitTesting(false)
+    }
+}
+
+private struct WinePourUniforms {
+    var size: SIMD2<Float>
+    var time: Float
+    var progress: Float
+    var darkMode: Float
+    var pad: Float = 0
+}
+
+@MainActor
+private enum WinePourMetalResources {
+    static let device: MTLDevice? = MTLCreateSystemDefaultDevice()
+    static let commandQueue: MTLCommandQueue? = device?.makeCommandQueue()
+    static let pipelineState: MTLRenderPipelineState? = {
+        guard
+            let device,
+            let url = Bundle.main.url(forResource: "WinePourShader", withExtension: "metal"),
+            let source = try? String(contentsOf: url, encoding: .utf8),
+            let library = try? device.makeLibrary(source: source, options: nil),
+            let vertexFn = library.makeFunction(name: "winePourVertex"),
+            let fragmentFn = library.makeFunction(name: "winePourFragment")
+        else {
+            return nil
+        }
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = vertexFn
+        desc.fragmentFunction = fragmentFn
+        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+        return try? device.makeRenderPipelineState(descriptor: desc)
+    }()
+}
+
+private struct WinePourMetalView: NSViewRepresentable {
+    let startDate: Date
+    let fromProgress: Double
+    let toProgress: Double
+    let progressChangedAt: Date
+    let darkMode: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: WinePourMetalResources.device)
+        view.colorPixelFormat = .bgra8Unorm
+        view.clearColor = MTLClearColorMake(0, 0, 0, 0)
+        view.layer?.isOpaque = false
+        view.preferredFramesPerSecond = 60
+        view.enableSetNeedsDisplay = false
+        view.isPaused = false
+        view.delegate = context.coordinator
+        updateCoordinator(context.coordinator)
+        return view
+    }
+
+    func updateNSView(_ nsView: MTKView, context: Context) {
+        updateCoordinator(context.coordinator)
+    }
+
+    private func updateCoordinator(_ coordinator: Coordinator) {
+        coordinator.startDate = startDate
+        coordinator.fromProgress = fromProgress
+        coordinator.toProgress = toProgress
+        coordinator.progressChangedAt = progressChangedAt
+        coordinator.darkMode = darkMode
+    }
+
+    final class Coordinator: NSObject, MTKViewDelegate {
+        var startDate: Date = .now
+        var fromProgress: Double = 0
+        var toProgress: Double = 0
+        var progressChangedAt: Date = .now
+        var darkMode: Bool = false
+
+        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+        func draw(in view: MTKView) {
+            guard
+                let pipeline = WinePourMetalResources.pipelineState,
+                let queue = WinePourMetalResources.commandQueue,
+                let pass = view.currentRenderPassDescriptor,
+                let drawable = view.currentDrawable,
+                let cmd = queue.makeCommandBuffer(),
+                let enc = cmd.makeRenderCommandEncoder(descriptor: pass)
+            else {
+                return
+            }
+
+            let now = Date.now
+            let elapsed = Float(now.timeIntervalSince(startDate))
+            let t = min(1.0, max(0.0, now.timeIntervalSince(progressChangedAt) / 0.55))
+            let eased = 1.0 - pow(1.0 - t, 3.0)
+            let currentProgress = Float(fromProgress + (toProgress - fromProgress) * eased)
+            let size = view.drawableSize
+
+            var uniforms = WinePourUniforms(
+                size: SIMD2<Float>(Float(size.width), Float(size.height)),
+                time: elapsed,
+                progress: currentProgress,
+                darkMode: darkMode ? 1.0 : 0.0
+            )
+            enc.setRenderPipelineState(pipeline)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<WinePourUniforms>.stride, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+            cmd.present(drawable)
+            cmd.commit()
+        }
     }
 }

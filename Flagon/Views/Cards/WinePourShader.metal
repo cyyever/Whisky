@@ -32,7 +32,7 @@ static inline float waveHeight(float x, float t, float progress) {
     return (w1 + w2 + w3 + ripple) * ampScale;
 }
 
-[[ stitchable ]] half4 winePour(
+static inline half4 winePour(
     float2 position,
     half4 color,
     float2 size,
@@ -148,6 +148,36 @@ static inline float waveHeight(float x, float t, float progress) {
         }
     }
 
-    // Premultiplied alpha output for SwiftUI .colorEffect
+    // Premultiplied alpha output
     return half4(half3(outRGB * outA), half(outA));
+}
+
+struct WinePourUniforms {
+    float2 size;
+    float time;
+    float progress;
+    float darkMode;
+    float _pad;
+};
+
+struct WinePourVertexOut {
+    float4 position [[position]];
+};
+
+vertex WinePourVertexOut winePourVertex(uint vid [[vertex_id]]) {
+    constexpr float2 positions[3] = {
+        float2(-1.0f, -1.0f),
+        float2( 3.0f, -1.0f),
+        float2(-1.0f,  3.0f),
+    };
+    WinePourVertexOut out;
+    out.position = float4(positions[vid], 0.0f, 1.0f);
+    return out;
+}
+
+fragment half4 winePourFragment(
+    WinePourVertexOut in [[stage_in]],
+    constant WinePourUniforms &u [[buffer(0)]]
+) {
+    return winePour(in.position.xy, half4(1.0h), u.size, u.time, u.progress, u.darkMode);
 }

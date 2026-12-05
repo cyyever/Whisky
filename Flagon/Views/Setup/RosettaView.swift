@@ -110,7 +110,3 @@ struct RosettaView: View {
         showSetup = false
     }
 }
-
-#Preview {
-    RosettaView(showSetup: .constant(true))
-}

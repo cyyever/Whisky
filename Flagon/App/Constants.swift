@@ -33,7 +33,11 @@ enum FlagonTheme {
     /// Cached CoreText descriptor for the bundled Zhongshan Seal Script subset (JFZSKSealScript, SIL OFL 1.1).
     @MainActor
     private static let sealFontDescriptor: CTFontDescriptor? = {
-        guard let data = NSDataAsset(name: "FlagonSeal")?.data else { return nil }
+        let data: Data? =
+            Bundle.main.url(forResource: "FlagonSeal", withExtension: "ttf")
+            .flatMap { try? Data(contentsOf: $0) }
+            ?? NSDataAsset(name: "FlagonSeal")?.data
+        guard let data else { return nil }
         return CTFontManagerCreateFontDescriptorFromData(data as CFData)
     }()
 

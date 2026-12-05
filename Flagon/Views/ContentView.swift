@@ -378,8 +378,3 @@ private struct SharedAppGroupView: View {
         }
     }
 }
-
-#Preview {
-    ContentView(showSetup: .constant(false))
-        .environmentObject(BottleVM.shared)
-}

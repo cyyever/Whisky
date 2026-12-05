@@ -17,7 +17,6 @@
 //
 
 import Foundation
-import SemanticVersion
 
 // swiftlint:disable:next todo
 // TODO: Don't use unchecked!

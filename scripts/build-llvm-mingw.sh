@@ -41,7 +41,7 @@ MINGW_ROOT="$ARM_BREW_PREFIX/opt/mingw-w64"
 }
 
 LLVM_VERSION=23.1.5
-LLVM_ARCHIVE="$PROJECT_DIR/vendor/llvm-project-$LLVM_VERSION.src.tar.xz"
+LLVM_ARCHIVE="$PROJECT_DIR/build/downloads/llvm-project-$LLVM_VERSION.src.tar.xz"
 LLVM_SOURCE="$PROJECT_DIR/vendor/llvm23-source/llvm-project-$LLVM_VERSION.src"
 LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/llvm-project-$LLVM_VERSION.src.tar.xz"
 LLVM_SHA256=fb50b1eac93ddeb3aa8dab4cfe324dff74f4a9c2bdee6160c9e36188f8d06a6e
@@ -367,5 +367,6 @@ for pair in "x86_64-w64-mingw32:$WHISKY_X86_64_ARCH_FLAGS" "i686-w64-mingw32:$WH
     fi
 done
 
+rm -rf "$BUILD_ROOT"
 touch "$STAMP"
 echo "=== Pure LLVM 23 Windows PE toolchain ready at $PREFIX ==="

@@ -8,8 +8,6 @@ mullion_llvm_prefix >/dev/null  # catch a missing/wrong-architecture LLVM before
 whisky_link_probe   # fail fast if DEVELOPER_DIR cannot link the installed SDK
 WINE_SRC="$PROJECT_DIR/vendor/proton-wine"
 BUILD_DIR="$WINE_SRC/build"
-# Release strips PE debug info at install time. make proton-debug keeps it for winedbg.
-WINE_BUILD="${WHISKY_WINE_BUILD:-release}"
 
 echo "=== Building Proton (proton-wine) x86_64 from $WINE_SRC ==="
 
@@ -68,15 +66,29 @@ echo "=== Configuring Wine (x86_64) ==="
 # Drop Wine's generic USB passthrough and camera-capture backends. Xbox and
 # other SDL controllers stay enabled through winebus.sys; they do not use
 # libusb/wineusb.sys.
-PROTON_EXTRA_FLAGS=(--disable-tests --without-usb --without-v4l2 --without-gphoto)
-if [ "$WINE_BUILD" = "release" ]; then
-    PROTON_EXTRA_FLAGS+=(--disable-winedbg)
-fi
+PROTON_EXTRA_FLAGS=(--disable-tests --disable-winedbg --without-usb --without-v4l2 --without-gphoto)
 wine_configure "$BUILD_DIR" "${PROTON_EXTRA_FLAGS[@]}"
 
 NCPU=$(whisky_ncpu)
-echo "=== Building C++26 runtime/media engine (libflagon_media.a + libflagon_wmqueue) ==="
-make -C "$PROJECT_DIR/runtime/media" -j"$NCPU" lib wmqueue
+echo "=== Building C++26 runtime/media engine & x87-jit via CMake ==="
+CMAKE_BUILD_DIR="$PROJECT_DIR/build/cmake"
+if [ ! -f "$CMAKE_BUILD_DIR/build.ninja" ]; then
+    cmake --preset default -S "$PROJECT_DIR"
+fi
+cmake --build "$CMAKE_BUILD_DIR" --target flagon-media flagon-wmqueue x87-jit -j "$NCPU"
+
+# Wine's makedep does not track UNIX_LIBS or EXTRADLLFLAGS static archives as
+# prerequisites; invalidate winedmo.so / wmvcore.dll whenever our C++26 .a
+# libraries are newer so incremental Wine builds never silently ship stale code.
+MEDIA_LIB="$PROJECT_DIR/runtime/media/build/libflagon_media.a"
+FFMPEG_LIB="$PROJECT_DIR/vendor/ffmpeg-x86/lib/libavcodec.dylib"
+WMQ_32="$PROJECT_DIR/runtime/media/build/libflagon_wmqueue-i386.a"
+WMQ_64="$PROJECT_DIR/runtime/media/build/libflagon_wmqueue-x86_64.a"
+if [ "$MEDIA_LIB" -nt "$BUILD_DIR/dlls/winedmo/winedmo.so" ] || [ "$FFMPEG_LIB" -nt "$BUILD_DIR/dlls/winedmo/winedmo.so" ]; then
+    rm -f "$BUILD_DIR/dlls/winedmo/winedmo.so"
+fi
+[ "$WMQ_32" -nt "$BUILD_DIR/dlls/wmvcore/i386-windows/wmvcore.dll" ] && rm -f "$BUILD_DIR/dlls/wmvcore/i386-windows/wmvcore.dll"
+[ "$WMQ_64" -nt "$BUILD_DIR/dlls/wmvcore/x86_64-windows/wmvcore.dll" ] && rm -f "$BUILD_DIR/dlls/wmvcore/x86_64-windows/wmvcore.dll"
 
 echo "=== Building Wine (x86_64) with $NCPU cores ==="
 arch -x86_64 env -i \
@@ -108,17 +120,15 @@ arch -x86_64 env \
 WINE_INSTALL_BIN=$(find "$TMPINSTALL" -name "wine" -type f | head -1)
 WINE_INSTALL_ROOT=$(dirname "$(dirname "$WINE_INSTALL_BIN")")
 
-# Trim development files and strip PE debug sections in release builds.
+# Trim development files and strip PE debug sections.
 find "$WINE_INSTALL_ROOT/lib/wine" -name '*.a' -delete
 rm -rf "$WINE_INSTALL_ROOT/share/man"
-if [ "$WINE_BUILD" = "release" ]; then
-    echo "=== Stripping PE debug info (release install) ==="
-    MINGW_STRIP="$(whisky_llvm_mingw_dir)/llvm-strip"
-    find "$WINE_INSTALL_ROOT/lib/wine" \( -name '*.dll' -o -name '*.exe' \
-        -o -name '*.sys' -o -name '*.cpl' -o -name '*.ocx' -o -name '*.acm' \
-        -o -name '*.drv' -o -name '*.ax' -o -name '*.com' \) \
-        -exec "$MINGW_STRIP" --strip-unneeded {} +
-fi
+echo "=== Stripping PE debug info ==="
+MINGW_STRIP="$(whisky_llvm_mingw_dir)/llvm-strip"
+find "$WINE_INSTALL_ROOT/lib/wine" \( -name '*.dll' -o -name '*.exe' \
+    -o -name '*.sys' -o -name '*.cpl' -o -name '*.ocx' -o -name '*.acm' \
+    -o -name '*.drv' -o -name '*.ax' -o -name '*.com' \) \
+    -exec "$MINGW_STRIP" --strip-unneeded {} +
 
 cp -R "$WINE_INSTALL_ROOT/bin" "$WINE_STAGE/"
 cp -R "$WINE_INSTALL_ROOT/lib" "$WINE_STAGE/"
@@ -241,11 +251,6 @@ rm -rf "$WS_OBJ" && mkdir -p "$WS_OBJ"
 WS_CC="$(whisky_clang23_macos_dir)/clang23-macos-arm64"
 WS_CFLAGS="-std=gnu23 -O2 -flto=thin -ftrivial-auto-var-init=zero"
 WS_LDFLAGS="-flto=thin"
-if [ "${WHISKY_WINE_ASAN:-0}" = "1" ]; then
-    echo "=== Enabling ASan + UBSan + LSan (Clang 23) on arm64 wineserver ==="
-    WS_CFLAGS="-std=gnu23 -O1 -g -fno-omit-frame-pointer -ftrivial-auto-var-init=zero -fsanitize=address,undefined -fno-sanitize-recover=undefined"
-    WS_LDFLAGS="-fsanitize=address,undefined"
-fi
 WS_PREFIX=()
 if whisky_ccache_on; then WS_PREFIX=(ccache); fi
 for f in "$WINE_SRC"/server/*.c; do
@@ -267,10 +272,8 @@ rm -f "$WINE_STAGE/bin/"{widl,winebuild,winecpp,winedump,wineg++,winegcc,winemak
 cd "$WINE_STAGE/bin"
 [ ! -f wine64 ] && ln -s wine wine64
 
-# Build and install standalone C++26 x87-to-SSE2 runtime accelerator DLL (i386)
-echo "=== Building whisky_x87jit.dll (C++26) ==="
-make -C "$PROJECT_DIR/runtime/x87-jit" OUT="$WINE_SRC/build/whisky-x87-jit" dll
-cp "$WINE_SRC/build/whisky-x87-jit/whisky_x87jit.dll" "$WINE_STAGE/lib/wine/i386-windows/whisky_x87jit.dll"
+# Install standalone C++26 x87-to-SSE2 runtime accelerator DLL (i386, built by CMake above)
+cp "$CMAKE_BUILD_DIR/runtime/x87-jit/whisky_x87jit.dll" "$WINE_STAGE/lib/wine/i386-windows/whisky_x87jit.dll"
 
 # Create a minimal Game.app bundle around the Wine loader so macOS gamepolicyd
 # automatically enables Game Mode when games launched via Steam/platforms enter

@@ -234,7 +234,8 @@ cmake_build "$WORK_DIR/vulkan-loader-src" "$WORK_DIR/vulkan-loader-build" \
 # build-proton-x86.sh never bundles a stray libSPIRV-Tools-shared.dylib.
 rm -f "$PREFIX"/lib/libSPIRV-Tools* "$PREFIX"/lib/pkgconfig/SPIRV-Tools*
 
-touch "$PREFIX/.built"   # the Makefile's stamp: written only once everything is in
+rm -rf "$WORK_DIR"
+touch "$PREFIX/.built"   # written only once everything is installed
 echo "=== Done: $PREFIX ==="
 for lib in libgnutls.30 libfreetype.6 libSDL2-2.0.0 libvulkan.1; do
     file "$PREFIX/lib/$lib.dylib"

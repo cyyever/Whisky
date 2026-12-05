@@ -17,7 +17,6 @@
 //
 
 import Foundation
-import SemanticVersion
 
 /// This data structure should be considered the heading of a table,
 /// because the table actually consists of directory entries
