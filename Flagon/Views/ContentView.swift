@@ -28,6 +28,7 @@ struct ContentView: View {
     @State private var patchSkew: PatchSeriesSkew?
     @State private var programLoading: Bool = false
     @State private var loadingStatus: String?
+    @State private var loadingProgress: Double?
     @State private var installError: String?
     @State private var addCardHovered: Bool = false
 
@@ -145,22 +146,47 @@ struct ContentView: View {
     }
 
     private func statusBanner(_ statusText: String) -> some View {
-        HStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
+        HStack(spacing: 12) {
+            WineDropletIndicator(size: 22)
             Text(statusText)
                 .font(FlagonTheme.titleFont(size: 13.5, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
             Spacer()
+            if let progress = loadingProgress {
+                Text("\(Int((progress * 100).rounded()))%")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(gold)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(FlagonTheme.statusFill(for: colorScheme).opacity(0.84))
+                    )
+            }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
-            FlagonTheme.statusFill(for: colorScheme),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
+        .padding(.vertical, 12)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(FlagonTheme.statusFill(for: colorScheme))
+                WinePourOverlay(
+                    progress: loadingProgress,
+                    colorScheme: colorScheme,
+                    mode: .banner
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(gold.opacity(0.45), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(gold.opacity(0.62), lineWidth: 1.15)
+        )
+        .shadow(
+            color: gold.opacity(colorScheme == .dark ? 0.22 : 0.14),
+            radius: 10,
+            y: 3
         )
         .transition(.move(edge: .top).combined(with: .opacity))
     }
@@ -234,15 +260,17 @@ struct ContentView: View {
 
     private func install(_ platform: GamingPlatform) {
         programLoading = true
+        loadingProgress = nil
         loadingStatus = String(
             format: NSLocalizedString("menu.platformInstalling", comment: ""), platform.name
         )
         Task(priority: .userInitiated) {
             do {
                 let bottle = try await bottleVM.bottleForPlatform(platform)
-                try await GamingPlatformInstaller.install(platform, in: bottle) { status in
+                try await GamingPlatformInstaller.install(platform, in: bottle) { status, fraction in
                     Task { @MainActor in
                         loadingStatus = status
+                        loadingProgress = fraction
                     }
                 }
             } catch {
@@ -250,6 +278,7 @@ struct ContentView: View {
             }
             programLoading = false
             loadingStatus = nil
+            loadingProgress = nil
         }
     }
 
@@ -270,6 +299,7 @@ struct ContentView: View {
 
     private func openExternalFile(_ url: URL) {
         programLoading = true
+        loadingProgress = nil
         loadingStatus = url.lastPathComponent
         Task(priority: .userInitiated) {
             do {
@@ -282,6 +312,7 @@ struct ContentView: View {
             }
             programLoading = false
             loadingStatus = nil
+            loadingProgress = nil
         }
     }
 

@@ -63,8 +63,13 @@ struct ProgramView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 if isLaunching {
-                    ProgressView()
-                        .controlSize(.small)
+                    HStack(spacing: 5) {
+                        WineDropletIndicator(size: 18)
+                        Text("\(Int((bottle.launchingProgress * 100).rounded()))%")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(FlagonTheme.gold(for: colorScheme))
+                    }
+                    .padding(.horizontal, 6)
                 } else {
                     Button {
                         program.run()

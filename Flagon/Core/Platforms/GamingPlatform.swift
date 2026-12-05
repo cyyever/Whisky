@@ -131,12 +131,19 @@ public struct GamingPlatform: Identifiable, Hashable, Sendable {
 /// Thin Swift bridge to `runtime/http` (`libflagon_http.a`). Keeps all HTTP
 /// transport, Range chunking, retries, and `.part`/`.resume` persistence in C++.
 private enum NativeHttpBridge {
+    private struct SpeedTracker {
+        var lastTime: Double = CFAbsoluteTimeGetCurrent()
+        var lastBytes: Int64 = 0
+        var emaBytesPerSec: Double = 0
+    }
+
     private final class CallbackBox: @unchecked Sendable {
         let displayName: String
-        let onStatus: (@Sendable (String) -> Void)?
+        let onStatus: (@Sendable (String, Double?) -> Void)?
         let cancelled = Mutex<Bool>(false)
+        let speed = Mutex<SpeedTracker>(SpeedTracker())
 
-        init(displayName: String, onStatus: (@Sendable (String) -> Void)?) {
+        init(displayName: String, onStatus: (@Sendable (String, Double?) -> Void)?) {
             self.displayName = displayName
             self.onStatus = onStatus
         }
@@ -148,13 +155,35 @@ private enum NativeHttpBridge {
         func isCancelled() -> Bool {
             cancelled.withLock { $0 }
         }
+
+        func formattedSpeed(downloaded: Int64) -> String? {
+            let rate: Double = speed.withLock { state in
+                let now = CFAbsoluteTimeGetCurrent()
+                let dt = now - state.lastTime
+                if dt >= 0.25 && downloaded >= state.lastBytes {
+                    let instant = Double(downloaded - state.lastBytes) / dt
+                    state.emaBytesPerSec =
+                        state.emaBytesPerSec > 0
+                        ? state.emaBytesPerSec * 0.65 + instant * 0.35
+                        : instant
+                    state.lastTime = now
+                    state.lastBytes = downloaded
+                }
+                return state.emaBytesPerSec
+            }
+            guard rate >= 1024 else { return nil }
+            if rate >= 1024 * 1024 {
+                return String(format: "%.1f MB/s", rate / (1024 * 1024))
+            }
+            return String(format: "%.0f KB/s", rate / 1024)
+        }
     }
 
     static func download(
         from url: URL,
         to dest: URL,
         displayName: String,
-        onStatus: (@Sendable (String) -> Void)? = nil
+        onStatus: (@Sendable (String, Double?) -> Void)? = nil
     ) async throws {
         let box = CallbackBox(displayName: displayName, onStatus: onStatus)
         let urlString = url.absoluteString
@@ -173,19 +202,24 @@ private enum NativeHttpBridge {
                         guard let userData else { return }
                         let ctx = Unmanaged<CallbackBox>.fromOpaque(userData).takeUnretainedValue()
                         guard let onStatus = ctx.onStatus else { return }
+                        let speedSuffix = ctx.formattedSpeed(downloaded: downloaded).map { " · \($0)" } ?? ""
                         if total > 0 {
                             let doneMB = Double(downloaded) / (1024 * 1024)
                             let totalMB = Double(total) / (1024 * 1024)
-                            let pct = min(100, Int((Double(downloaded) * 100.0 / Double(total)).rounded()))
+                            let fraction = min(1.0, max(0.0, Double(downloaded) / Double(total)))
                             onStatus(
                                 String(
-                                    format: "Downloading %@… %.0f / %.0f MB (%d%%)",
-                                    ctx.displayName, doneMB, totalMB, pct
-                                )
+                                    format: "Downloading %@… %.0f / %.0f MB%@",
+                                    ctx.displayName, doneMB, totalMB, speedSuffix
+                                ),
+                                fraction
                             )
                         } else {
                             let doneMB = Double(downloaded) / (1024 * 1024)
-                            onStatus(String(format: "Downloading %@… %.1f MB", ctx.displayName, doneMB))
+                            onStatus(
+                                String(format: "Downloading %@… %.1f MB%@", ctx.displayName, doneMB, speedSuffix),
+                                nil
+                            )
                         }
                     }
                     opts.is_cancelled = { userData in
@@ -229,14 +263,15 @@ public enum GamingPlatformInstaller {
     /// second platform doesn't re-fetch) and launch it inside `bottle`.
     public static func install(
         _ platform: GamingPlatform, in bottle: Bottle,
-        onStatus: (@Sendable (String) -> Void)? = nil
+        onStatus: (@Sendable (String, Double?) -> Void)? = nil
     ) async throws {
         if platform.requiresDotNet {
-            try await WineMonoInstaller.ensureInstalled(in: bottle)
+            try await WineMonoInstaller.ensureInstalled(in: bottle, onStatus: onStatus)
         }
         let installer = try await download(platform, in: bottle, onStatus: onStatus)
         onStatus?(
-            String(format: NSLocalizedString("menu.platformInstalling", comment: ""), platform.name)
+            String(format: NSLocalizedString("menu.platformInstalling", comment: ""), platform.name),
+            nil
         )
         try await Wine.runProgram(
             at: installer, args: platform.installerArgs, bottle: bottle, waitForExit: true
@@ -272,7 +307,7 @@ public enum GamingPlatformInstaller {
 
     private static func download(
         _ platform: GamingPlatform, in bottle: Bottle,
-        onStatus: (@Sendable (String) -> Void)? = nil
+        onStatus: (@Sendable (String, Double?) -> Void)? = nil
     ) async throws -> URL {
         let dir = cacheDirectory(for: bottle)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -349,18 +384,24 @@ public enum WineMonoInstaller {
         return FileManager.default.fileExists(atPath: monoDir.path(percentEncoded: false))
     }
 
-    public static func ensureInstalled(in bottle: Bottle) async throws {
+    public static func ensureInstalled(
+        in bottle: Bottle,
+        onStatus: (@Sendable (String, Double?) -> Void)? = nil
+    ) async throws {
         if isInstalled(in: bottle) {
             Logger.wineKit.info("Wine Mono already installed in bottle \(bottle.settings.name)")
             return
         }
-        let msiURL = try await cachedMSI()
+        let msiURL = try await cachedMSI(onStatus: onStatus)
+        onStatus?("Installing Wine Mono \(version)…", nil)
         let winPath = "Z:" + msiURL.path(percentEncoded: false).replacingOccurrences(of: "/", with: "\\")
         Logger.wineKit.info("Installing Wine Mono \(version) silently into \(bottle.settings.name)")
         _ = try await Wine.runWine(["msiexec", "/i", winPath, "/qn"], bottle: bottle)
     }
 
-    private static func cachedMSI() async throws -> URL {
+    private static func cachedMSI(
+        onStatus: (@Sendable (String, Double?) -> Void)? = nil
+    ) async throws -> URL {
         let cacheDir = WhiskyWineInstaller.libraryFolder.appending(path: "Cache", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         let dest = cacheDir.appending(path: filename)
@@ -375,7 +416,7 @@ public enum WineMonoInstaller {
 
         Logger.wineKit.info("Downloading Wine Mono \(version) from \(downloadURL)")
         try await NativeHttpBridge.download(
-            from: downloadURL, to: dest, displayName: "Wine Mono \(version)"
+            from: downloadURL, to: dest, displayName: "Wine Mono \(version)", onStatus: onStatus
         )
         guard matchesSHA256(dest, expectedHex: sha256Hex) else {
             try? FileManager.default.removeItem(at: dest)

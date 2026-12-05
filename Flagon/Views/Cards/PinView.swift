@@ -16,8 +16,6 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
-import Metal
-import MetalKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -32,6 +30,7 @@ struct PinView: View {
     @State private var showRenameSheet = false
     @State private var name: String = ""
     @State private var pulse = false
+    @State private var launchStartDate: Date = .now
     @State private var isHovered = false
     @State private var isDropTargeted = false
 
@@ -92,10 +91,16 @@ struct PinView: View {
             .overlay(alignment: .topTrailing) {
                 if isLaunching {
                     Text("\(Int((bottle.launchingProgress * 100).rounded()))%")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(gold.opacity(0.85))
-                        .padding(.top, 8)
-                        .padding(.trailing, 9)
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(gold)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(FlagonTheme.cardFill(for: colorScheme).opacity(0.78))
+                        )
+                        .padding(.top, 6)
+                        .padding(.trailing, 7)
                 }
             }
             .background(
@@ -105,13 +110,27 @@ struct PinView: View {
                     if isLaunching {
                         WinePourOverlay(
                             progress: bottle.launchingProgress,
-                            colorScheme: colorScheme
+                            colorScheme: colorScheme,
+                            mode: .cardBackground,
+                            syncedStartDate: launchStartDate
                         )
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .transition(.opacity)
                     }
                 }
             )
+            .overlay {
+                if isLaunching {
+                    WinePourOverlay(
+                        progress: bottle.launchingProgress,
+                        colorScheme: colorScheme,
+                        mode: .cardForeground,
+                        syncedStartDate: launchStartDate
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .transition(.opacity)
+                }
+            }
             .overlay(
                 Group {
                     if isDropTargeted {
@@ -119,7 +138,7 @@ struct PinView: View {
                             .strokeBorder(gold, lineWidth: 2)
                     } else if isLaunching {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(gold.opacity(pulse ? 0.35 : 0.88), lineWidth: 1.35)
+                            .strokeBorder(gold.opacity(pulse ? 0.45 : 0.95), lineWidth: 1.45)
                     } else if isHovered {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(gold.opacity(0.60), lineWidth: 1.15)
@@ -142,11 +161,13 @@ struct PinView: View {
                 }
             }
             .shadow(
-                color: Color(red: 0.06, green: 0.04, blue: 0.02).opacity(
-                    isHovered ? (colorScheme == .dark ? 0.36 : 0.14) : (colorScheme == .dark ? 0.22 : 0.06)
-                ),
-                radius: isHovered ? 12 : 4,
-                y: isHovered ? 5 : 2
+                color: isLaunching
+                    ? gold.opacity(colorScheme == .dark ? (pulse ? 0.22 : 0.42) : (pulse ? 0.14 : 0.28))
+                    : Color(red: 0.06, green: 0.04, blue: 0.02).opacity(
+                        isHovered ? (colorScheme == .dark ? 0.36 : 0.14) : (colorScheme == .dark ? 0.22 : 0.06)
+                    ),
+                radius: isLaunching ? (pulse ? 8 : 14) : (isHovered ? 12 : 4),
+                y: isLaunching ? 3 : (isHovered ? 5 : 2)
             )
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
@@ -163,6 +184,7 @@ struct PinView: View {
         }
         .onChange(of: isLaunching, initial: true) { _, launching in
             if launching {
+                launchStartDate = .now
                 withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
                     pulse = true
                 }
@@ -277,155 +299,5 @@ struct PinView: View {
         let lower = url.deletingPathExtension().lastPathComponent.lowercased()
         let transientTokens = ["setup", "install", "patch", "update", "unins"]
         return !transientTokens.contains { lower.contains($0) }
-    }
-}
-
-/// Hardware-accelerated Metal fluid shader ("斟酒") driven by real launch progress (0...1).
-/// Compiles `WinePourShader.metal` at runtime via `MTLDevice.makeLibrary(source:)` so the app
-/// requires no offline Xcode Metal toolchain at build time.
-private struct WinePourOverlay: View {
-    let progress: Double
-    let colorScheme: ColorScheme
-
-    @State private var startDate: Date = .now
-    @State private var fromProgress: Double = 0
-    @State private var toProgress: Double = 0
-    @State private var progressChangedAt: Date = .now
-
-    var body: some View {
-        WinePourMetalView(
-            startDate: startDate,
-            fromProgress: fromProgress,
-            toProgress: toProgress,
-            progressChangedAt: progressChangedAt,
-            darkMode: colorScheme == .dark
-        )
-        .onAppear {
-            let now = Date.now
-            startDate = now
-            fromProgress = 0
-            toProgress = progress
-            progressChangedAt = now
-        }
-        .onChange(of: progress) { _, newValue in
-            let now = Date.now
-            let t = min(1.0, max(0.0, now.timeIntervalSince(progressChangedAt) / 0.55))
-            let eased = 1.0 - pow(1.0 - t, 3.0)
-            fromProgress = fromProgress + (toProgress - fromProgress) * eased
-            toProgress = newValue
-            progressChangedAt = now
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-private struct WinePourUniforms {
-    var size: SIMD2<Float>
-    var time: Float
-    var progress: Float
-    var darkMode: Float
-    var pad: Float = 0
-}
-
-@MainActor
-private enum WinePourMetalResources {
-    static let device: MTLDevice? = MTLCreateSystemDefaultDevice()
-    static let commandQueue: MTLCommandQueue? = device?.makeCommandQueue()
-    static let pipelineState: MTLRenderPipelineState? = {
-        guard
-            let device,
-            let url = Bundle.main.url(forResource: "WinePourShader", withExtension: "metal"),
-            let source = try? String(contentsOf: url, encoding: .utf8),
-            let library = try? device.makeLibrary(source: source, options: nil),
-            let vertexFn = library.makeFunction(name: "winePourVertex"),
-            let fragmentFn = library.makeFunction(name: "winePourFragment")
-        else {
-            return nil
-        }
-        let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = vertexFn
-        desc.fragmentFunction = fragmentFn
-        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        return try? device.makeRenderPipelineState(descriptor: desc)
-    }()
-}
-
-private struct WinePourMetalView: NSViewRepresentable {
-    let startDate: Date
-    let fromProgress: Double
-    let toProgress: Double
-    let progressChangedAt: Date
-    let darkMode: Bool
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    func makeNSView(context: Context) -> MTKView {
-        let view = MTKView(frame: .zero, device: WinePourMetalResources.device)
-        view.colorPixelFormat = .bgra8Unorm
-        view.clearColor = MTLClearColorMake(0, 0, 0, 0)
-        view.layer?.isOpaque = false
-        view.preferredFramesPerSecond = 60
-        view.enableSetNeedsDisplay = false
-        view.isPaused = false
-        view.delegate = context.coordinator
-        updateCoordinator(context.coordinator)
-        return view
-    }
-
-    func updateNSView(_ nsView: MTKView, context: Context) {
-        updateCoordinator(context.coordinator)
-    }
-
-    private func updateCoordinator(_ coordinator: Coordinator) {
-        coordinator.startDate = startDate
-        coordinator.fromProgress = fromProgress
-        coordinator.toProgress = toProgress
-        coordinator.progressChangedAt = progressChangedAt
-        coordinator.darkMode = darkMode
-    }
-
-    final class Coordinator: NSObject, MTKViewDelegate {
-        var startDate: Date = .now
-        var fromProgress: Double = 0
-        var toProgress: Double = 0
-        var progressChangedAt: Date = .now
-        var darkMode: Bool = false
-
-        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
-
-        func draw(in view: MTKView) {
-            guard
-                let pipeline = WinePourMetalResources.pipelineState,
-                let queue = WinePourMetalResources.commandQueue,
-                let pass = view.currentRenderPassDescriptor,
-                let drawable = view.currentDrawable,
-                let cmd = queue.makeCommandBuffer(),
-                let enc = cmd.makeRenderCommandEncoder(descriptor: pass)
-            else {
-                return
-            }
-
-            let now = Date.now
-            let elapsed = Float(now.timeIntervalSince(startDate))
-            let t = min(1.0, max(0.0, now.timeIntervalSince(progressChangedAt) / 0.55))
-            let eased = 1.0 - pow(1.0 - t, 3.0)
-            let currentProgress = Float(fromProgress + (toProgress - fromProgress) * eased)
-            let size = view.drawableSize
-
-            var uniforms = WinePourUniforms(
-                size: SIMD2<Float>(Float(size.width), Float(size.height)),
-                time: elapsed,
-                progress: currentProgress,
-                darkMode: darkMode ? 1.0 : 0.0
-            )
-            enc.setRenderPipelineState(pipeline)
-            enc.setFragmentBytes(&uniforms, length: MemoryLayout<WinePourUniforms>.stride, index: 0)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            enc.endEncoding()
-            cmd.present(drawable)
-            cmd.commit()
-        }
     }
 }
