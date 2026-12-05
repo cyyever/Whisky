@@ -43,7 +43,7 @@ flagon_run(
         -DLLVM_DEFAULT_TARGET_TRIPLE=x86_64-apple-darwin
         -DLLVM_TARGETS_TO_BUILD=
         -DLLVM_ENABLE_PROJECTS=
-        -DLLVM_ENABLE_ASSERTIONS=ON
+        -DLLVM_ENABLE_ASSERTIONS=OFF
         -DLLVM_ENABLE_RTTI=OFF
         -DLLVM_ENABLE_ZLIB=OFF
         -DLLVM_ENABLE_ZSTD=OFF
@@ -79,7 +79,7 @@ flagon_run(
 execute_process(COMMAND "${_prefix}/bin/llvm-config" --version OUTPUT_VARIABLE _actual_ver OUTPUT_STRIP_TRAILING_WHITESPACE)
 execute_process(COMMAND "${_prefix}/bin/llvm-config" --host-target OUTPUT_VARIABLE _actual_tgt OUTPUT_STRIP_TRAILING_WHITESPACE)
 execute_process(COMMAND "${_prefix}/bin/llvm-config" --assertion-mode OUTPUT_VARIABLE _asserts OUTPUT_STRIP_TRAILING_WHITESPACE)
-if(NOT "${_actual_ver}" STREQUAL "${_ver}" OR NOT _actual_tgt MATCHES "^x86_64-" OR NOT "${_asserts}" STREQUAL "ON")
+if(NOT "${_actual_ver}" STREQUAL "${_ver}" OR NOT _actual_tgt MATCHES "^x86_64-" OR NOT "${_asserts}" STREQUAL "OFF")
     message(FATAL_ERROR "LLVM verification failed: version=${_actual_ver} target=${_actual_tgt} assertions=${_asserts}")
 endif()
 
