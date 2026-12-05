@@ -78,6 +78,36 @@ enum FlagonTheme {
             : Color.white
     }
 
+    /// Warm gilded-amber surface tint distinguishing a running app card from idle cards.
+    static func runningCardFill(for scheme: ColorScheme) -> LinearGradient {
+        if scheme == .dark {
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.72, green: 0.50, blue: 0.16).opacity(0.28),
+                    Color(red: 0.34, green: 0.22, blue: 0.07).opacity(0.22),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        } else {
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.99, green: 0.95, blue: 0.85),
+                    Color(red: 0.95, green: 0.87, blue: 0.69),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+    }
+
+    /// Distinct luminous icon platter background shown behind the app icon while running.
+    static func runningIconFill(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.88, green: 0.66, blue: 0.24).opacity(0.28)
+            : Color(red: 0.84, green: 0.60, blue: 0.16).opacity(0.22)
+    }
+
     static func cardBorder(for scheme: ColorScheme) -> LinearGradient {
         if scheme == .dark {
             return LinearGradient(

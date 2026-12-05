@@ -33,6 +33,52 @@ import Foundation
 /// in a *different* bottle, and the caller then skips cleanup that the bottle in
 /// front of it needed.
 enum WineProcesses {
+    /// Returns the standardized URLs of `bottle.settings.pins` whose executable is currently
+    /// running inside `bottle` (matched by `argv` filename + either `cwd` or `WINEPREFIX`
+    /// belonging to `bottle`). Uses a single `proc_listpids` pass across all supplied bottles.
+    static func runningPinnedURLs(for bottles: [Bottle]) -> [URL: Set<URL>] {
+        let targets: [(bottle: Bottle, prefixLower: String, pins: [(url: URL, exeLower: String)])] =
+            bottles.compactMap { bottle in
+                let pins: [(URL, String)] = bottle.settings.pins.compactMap { pin in
+                    guard let url = pin.url else { return nil }
+                    return (url.standardizedFileURL, url.lastPathComponent.lowercased())
+                }
+                guard !pins.isEmpty else { return nil }
+                return (bottle, bottle.url.path(percentEncoded: false).lowercased(), pins)
+            }
+        guard !targets.isEmpty else { return [:] }
+
+        var results: [URL: Set<URL>] = [:]
+        for entry in targets {
+            results[entry.bottle.url] = []
+        }
+
+        let pids = all()
+        for pid in pids {
+            guard let info = argvAndEnv(pid) else { continue }
+            let argvLower = info.argv.lowercased()
+            // Fast pre-filter: only inspect processes whose argv mentions at least one pinned exe.
+            guard targets.contains(where: { $0.pins.contains { argvLower.contains($0.exeLower) } }) else {
+                continue
+            }
+            let envLower = info.env.lowercased()
+            let cwdLower = workingDirectory(pid)?.lowercased()
+
+            for entry in targets {
+                let prefixWithSlash = entry.prefixLower.hasSuffix("/") ? entry.prefixLower : entry.prefixLower + "/"
+                let belongsToBottle =
+                    envLower.contains("wineprefix=\(entry.prefixLower)")
+                    || (cwdLower.map { $0 == entry.prefixLower || $0.hasPrefix(prefixWithSlash) } ?? false)
+                guard belongsToBottle else { continue }
+
+                for pin in entry.pins where argvLower.contains(pin.exeLower) {
+                    results[entry.bottle.url, default: []].insert(pin.url)
+                }
+            }
+        }
+        return results
+    }
+
     /// PIDs whose argv contains any of `patterns` (case-insensitive).
     static func matching(patterns: [String]) -> [pid_t] {
         let needles = patterns.map { $0.lowercased() }

@@ -156,6 +156,16 @@ struct ContentView: View {
                 }
             }
             patchSkew = WhiskyWineInstaller.installedPatchSeriesSkew()
+            while !Task.isCancelled {
+                let bottles = bottleVM.bottles
+                let snapshot = await Task.detached(priority: .utility) {
+                    WineProcesses.runningPinnedURLs(for: bottles)
+                }.value
+                for bottle in bottles {
+                    bottle.updateRunningPrograms(snapshot[bottle.url] ?? [])
+                }
+                try? await Task.sleep(for: .seconds(2.5))
+            }
         }
         .onChange(of: showSetup) {
             patchSkew = WhiskyWineInstaller.installedPatchSeriesSkew()

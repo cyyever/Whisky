@@ -31,6 +31,7 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
     @Published public var inFlight: Bool = false
     @Published public var isAvailable: Bool = false
     @Published public var launchingPrograms: Set<URL> = []
+    @Published public var runningPrograms: Set<URL> = []
     @Published public var launchingStatus: String?
     @Published public var launchingProgress: Double = 0
 
@@ -38,6 +39,19 @@ public final class Bottle: ObservableObject, Equatable, Hashable, Identifiable, 
         let target = programURL.standardizedFileURL.path(percentEncoded: false)
         return launchingPrograms.contains {
             $0.standardizedFileURL.path(percentEncoded: false) == target
+        }
+    }
+
+    @MainActor public func isRunning(_ programURL: URL) -> Bool {
+        let target = programURL.standardizedFileURL.path(percentEncoded: false)
+        return runningPrograms.contains {
+            $0.standardizedFileURL.path(percentEncoded: false) == target
+        }
+    }
+
+    @MainActor public func updateRunningPrograms(_ running: Set<URL>) {
+        if runningPrograms != running {
+            runningPrograms = running
         }
     }
 

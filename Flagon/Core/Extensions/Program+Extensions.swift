@@ -100,6 +100,11 @@ extension Program {
             return
         }
         await bottle.endLaunching(url)
+        let targetBottle = bottle
+        let snapshot = await Task.detached(priority: .utility) {
+            WineProcesses.runningPinnedURLs(for: [targetBottle])[targetBottle.url] ?? []
+        }.value
+        await bottle.updateRunningPrograms(snapshot)
     }
 
     @MainActor private func showRunError(message: String) {

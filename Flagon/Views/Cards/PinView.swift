@@ -40,6 +40,10 @@ struct PinView: View {
         bottle.isLaunching(program.url)
     }
 
+    private var isRunning: Bool {
+        !isLaunching && bottle.isRunning(program.url)
+    }
+
     var body: some View {
         Button {
             guard !isLaunching else { return }
@@ -47,6 +51,19 @@ struct PinView: View {
         } label: {
             VStack(alignment: .center, spacing: 6) {
                 ZStack {
+                    if isRunning {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(FlagonTheme.runningIconFill(for: colorScheme))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(gold.opacity(0.65), lineWidth: 1)
+                            )
+                            .shadow(
+                                color: gold.opacity(colorScheme == .dark ? 0.38 : 0.22),
+                                radius: 6,
+                                y: 1
+                            )
+                    }
                     if let image {
                         image
                             .resizable()
@@ -59,7 +76,7 @@ struct PinView: View {
                     } else {
                         Image(systemName: "app.dashed")
                             .font(.system(size: 26, weight: .light))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(isRunning ? gold : .secondary)
                             .frame(width: 40, height: 40)
                     }
                 }
@@ -102,12 +119,24 @@ struct PinView: View {
                         )
                         .padding(.top, 6)
                         .padding(.trailing, 7)
+                } else if isRunning {
+                    Circle()
+                        .fill(Color(red: 0.30, green: 0.82, blue: 0.52))
+                        .frame(width: 7, height: 7)
+                        .shadow(color: Color(red: 0.30, green: 0.82, blue: 0.52).opacity(0.7), radius: 3)
+                        .padding(.top, 9)
+                        .padding(.trailing, 9)
                 }
             }
             .background(
                 ZStack {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(FlagonTheme.cardFill(for: colorScheme))
+                    if isRunning {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(FlagonTheme.runningCardFill(for: colorScheme))
+                            .transition(.opacity)
+                    }
                     if isLaunching {
                         WinePourOverlay(
                             progress: bottle.launchingProgress,
@@ -140,6 +169,9 @@ struct PinView: View {
                     } else if isLaunching {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(gold.opacity(pulse ? 0.45 : 0.95), lineWidth: 1.45)
+                    } else if isRunning {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(gold.opacity(isHovered ? 0.92 : 0.72), lineWidth: 1.25)
                     } else if isHovered {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(gold.opacity(0.60), lineWidth: 1.15)
@@ -177,6 +209,7 @@ struct PinView: View {
         .animation(.easeOut(duration: 0.16), value: isHovered)
         .animation(.easeOut(duration: 0.16), value: isDropTargeted)
         .animation(.whiskyDefault, value: isLaunching)
+        .animation(.whiskyDefault, value: isRunning)
         .onHover { hovering in
             isHovered = hovering
         }
