@@ -297,6 +297,8 @@ if [ -x "$WINE" ]; then
             run_pe "ws2_32-fd-write-rearm" "tests/ws2_32-fd-write-rearm-test.c" "-lws2_32" "WINEMSYNC=1"
         run_case "rawinput-active-window" \
             run_pe "rawinput-active-window" "tests/rawinput-active-window-test.c" "-luser32" "WINEMSYNC=1"
+        run_case "macos-window-occlusion" \
+            run_pe "macos-window-occlusion" "tests/macos-window-occlusion-test.c" "-ld3d11 -ldxgi -ldxguid -ldwmapi -luser32 -lgdi32" "WINEMSYNC=1"
         run_case "macos-sleep-qos-and-avrt" \
             run_pe "macos-sleep-qos-and-avrt" "tests/macos-sleep-qos-and-avrt-test.c" "-lws2_32" "WINEMSYNC=1"
         run_case "bcrypt-ecdh-rsa" \
