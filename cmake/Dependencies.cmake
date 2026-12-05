@@ -5,10 +5,20 @@
 set(FLAGON_LLVM_MINGW_STAMP "${FLAGON_VENDOR_DIR}/llvm-mingw23/.built")
 set(FLAGON_X86_DEPS_STAMP   "${FLAGON_X86_DEPS}/.built")
 set(FLAGON_FFMPEG_STAMP     "${FLAGON_FFMPEG_DIR}/lib/libavcodec.a")
+set(FLAGON_HOST_CURL_DIR    "${FLAGON_VENDOR_DIR}/host-curl")
+set(FLAGON_HOST_CURL_STAMP  "${FLAGON_HOST_CURL_DIR}/.built")
 set(_cmake_scripts          "${CMAKE_SOURCE_DIR}/cmake/scripts")
 set(_script_common_args
     "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
     "-DFLAGON_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+)
+
+add_custom_target(host-curl
+    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" ${_script_common_args}
+            -P "${_cmake_scripts}/BuildHostCurl.cmake"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    COMMENT "Building host static libcurl + GnuTLS (vendor/host-curl, ${CMAKE_BUILD_TYPE})"
+    USES_TERMINAL
 )
 
 add_custom_target(llvm-mingw

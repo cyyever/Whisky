@@ -91,6 +91,8 @@ fastlane/test_output
 
 iOSInjectionProject/
 vendor/x86-deps/
+vendor/host-curl/
+runtime/http/build/
 vendor/ffmpeg/
 vendor/ffmpeg-x86/
 vendor/kosmickrisp/

@@ -24,3 +24,7 @@
 	url = https://github.com/cyyever/llvm-project.git
 	shallow = true
 	branch = flagon
+[submodule "vendor/curl"]
+	path = vendor/curl
+	url = https://github.com/curl/curl.git
+	shallow = true

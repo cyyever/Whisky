@@ -36,6 +36,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(Toolchain)
 include(Dependencies)
 
+add_subdirectory(runtime/http)
 if(FLAGON_IS_MACOS)
     add_subdirectory(Flagon)
 endif()

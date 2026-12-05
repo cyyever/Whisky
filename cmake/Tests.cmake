@@ -17,6 +17,10 @@ add_test(
     NAME flagon_wm_queue_unit
     COMMAND "${FLAGON_WMQUEUE_TEST_BIN}"
 )
+add_test(
+    NAME flagon_http_unit
+    COMMAND "${FLAGON_HTTP_TEST_BIN}"
+)
 if(FLAGON_IS_MACOS)
     add_test(
         NAME mullion_host_sanitizers

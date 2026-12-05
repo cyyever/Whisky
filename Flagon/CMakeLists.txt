@@ -41,12 +41,14 @@ set(_swift_flags
     -framework CoreText
     -framework UniformTypeIdentifiers
     -framework OSLog
+    -import-objc-header "${FLAGON_HTTP_INCLUDE_DIR}/flagon_http.h"
+    ${FLAGON_HTTP_LINK_FLAGS}
 )
 
 add_custom_command(
     OUTPUT "${FLAGON_BIN_OUT}"
-    COMMAND "${FLAGON_SWIFTC}" ${_swift_flags} ${FLAGON_SWIFT_SOURCES} -o "${FLAGON_BIN_OUT}"
-    DEPENDS ${FLAGON_SWIFT_SOURCES}
+    COMMAND "${FLAGON_SWIFTC}" ${_swift_flags} ${FLAGON_SWIFT_SOURCES} "${FLAGON_HTTP_LIB}" -o "${FLAGON_BIN_OUT}"
+    DEPENDS ${FLAGON_SWIFT_SOURCES} "${FLAGON_HTTP_LIB}" "${FLAGON_HTTP_INCLUDE_DIR}/flagon_http.h" "${FLAGON_HOST_CURL_STAMP}"
     COMMENT "Compiling Flagon Swift binary (Release)"
     VERBATIM
 )
