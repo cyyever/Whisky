@@ -49,18 +49,18 @@ struct PinView: View {
             guard !isLaunching else { return }
             program.run()
         } label: {
-            VStack(alignment: .center, spacing: 6) {
+            VStack(alignment: .center, spacing: 8) {
                 ZStack {
                     if isRunning {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .fill(FlagonTheme.runningIconFill(for: colorScheme))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .strokeBorder(gold.opacity(0.65), lineWidth: 1)
                             )
                             .shadow(
                                 color: gold.opacity(colorScheme == .dark ? 0.38 : 0.22),
-                                radius: 6,
+                                radius: 7,
                                 y: 1
                             )
                     }
@@ -69,22 +69,22 @@ struct PinView: View {
                             .resizable()
                             .interpolation(.high)
                             .aspectRatio(contentMode: .fit)
-                            .frame(width: 40, height: 40)
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .frame(width: 46, height: 46)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .scaleEffect(isLaunching ? 0.92 : 1.0)
                             .opacity(isLaunching ? 0.78 : 1.0)
                     } else {
                         Image(systemName: "app.dashed")
-                            .font(.system(size: 26, weight: .light))
+                            .font(.system(size: 30, weight: .light))
                             .foregroundStyle(isRunning ? gold : .secondary)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 46, height: 46)
                     }
                 }
-                .frame(width: 48, height: 48)
+                .frame(width: 56, height: 56)
 
-                VStack(alignment: .center, spacing: 1) {
+                VStack(alignment: .center, spacing: 2) {
                     Text(name)
-                        .font(FlagonTheme.titleFont(size: 14, weight: .semibold))
+                        .font(FlagonTheme.titleFont(size: 15, weight: .semibold))
                         .tracking(0.8)
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.center)
@@ -93,7 +93,7 @@ struct PinView: View {
 
                     if isLaunching {
                         Text(bottle.launchingStatus ?? String(localized: "launch.startingShort"))
-                            .font(FlagonTheme.captionFont(size: 11))
+                            .font(FlagonTheme.captionFont(size: 11.5))
                             .foregroundStyle(gold)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -103,37 +103,37 @@ struct PinView: View {
                 }
                 .animation(.easeInOut(duration: 0.22), value: bottle.launchingStatus)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: 104, maxHeight: 104, alignment: .center)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 132, maxHeight: 132, alignment: .center)
             .overlay(alignment: .topTrailing) {
                 if isLaunching {
                     Text("\(Int((bottle.launchingProgress * 100).rounded()))%")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundStyle(gold)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(FlagonTheme.cardFill(for: colorScheme).opacity(0.78))
+                                .fill(FlagonTheme.cardFill(for: colorScheme).opacity(0.82))
                         )
-                        .padding(.top, 6)
-                        .padding(.trailing, 7)
+                        .padding(.top, 8)
+                        .padding(.trailing, 9)
                 } else if isRunning {
                     Circle()
                         .fill(Color(red: 0.30, green: 0.82, blue: 0.52))
-                        .frame(width: 7, height: 7)
+                        .frame(width: 8, height: 8)
                         .shadow(color: Color(red: 0.30, green: 0.82, blue: 0.52).opacity(0.7), radius: 3)
-                        .padding(.top, 9)
-                        .padding(.trailing, 9)
+                        .padding(.top, 10)
+                        .padding(.trailing, 10)
                 }
             }
             .background(
                 ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(FlagonTheme.cardFill(for: colorScheme))
                     if isRunning {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(FlagonTheme.runningCardFill(for: colorScheme))
                             .transition(.opacity)
                     }
@@ -144,7 +144,7 @@ struct PinView: View {
                             mode: .cardBackground,
                             syncedStartDate: launchStartDate
                         )
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .transition(.opacity)
                     }
                 }
@@ -157,33 +157,33 @@ struct PinView: View {
                         mode: .cardForeground,
                         syncedStartDate: launchStartDate
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .transition(.opacity)
                 }
             }
             .overlay(
                 Group {
                     if isDropTargeted {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(gold, lineWidth: 2)
                     } else if isLaunching {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(gold.opacity(pulse ? 0.45 : 0.95), lineWidth: 1.45)
                     } else if isRunning {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(gold.opacity(isHovered ? 0.92 : 0.72), lineWidth: 1.25)
                     } else if isHovered {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(gold.opacity(0.60), lineWidth: 1.15)
                     } else {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(FlagonTheme.cardBorder(for: colorScheme), lineWidth: 0.85)
                     }
                 }
             )
             .overlay {
                 if isDropTargeted {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(FlagonTheme.cardFill(for: colorScheme).opacity(0.92))
                         .overlay {
                             Label("Run with \(name)", systemImage: "arrow.down.doc")
@@ -202,7 +202,7 @@ struct PinView: View {
                 radius: isLaunching ? (pulse ? 8 : 14) : (isHovered ? 12 : 4),
                 y: isLaunching ? 3 : (isHovered ? 5 : 2)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
         .scaleEffect(isHovered || isDropTargeted ? 1.01 : 1.0)

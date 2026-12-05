@@ -27,7 +27,7 @@ struct WhiskyApp: App {
     var body: some Scene {
         WindowGroup("Flagon") {
             ContentView(showSetup: $showSetup)
-                .frame(minWidth: 480, minHeight: 340)
+                .frame(minWidth: 520, minHeight: 380)
                 .tint(FlagonTheme.goldAccent)
                 .environmentObject(BottleVM.shared)
                 .onAppear {
@@ -38,7 +38,7 @@ struct WhiskyApp: App {
                     }
                 }
         }
-        .defaultSize(width: 680, height: 460)
+        .defaultSize(width: 740, height: 500)
         // Don't ask me how this works, it just does
         .handlesExternalEvents(matching: ["{same path of URL?}"])
         .commands {

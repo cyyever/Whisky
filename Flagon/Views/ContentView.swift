@@ -42,7 +42,7 @@ struct ContentView: View {
         pendingInstall != nil
     }
 
-    private let gridLayout = [GridItem(.adaptive(minimum: 112, maximum: 124), spacing: 14)]
+    private let gridLayout = [GridItem(.adaptive(minimum: 148, maximum: 168), spacing: 16)]
 
     private var gold: Color { FlagonTheme.gold(for: colorScheme) }
 
@@ -65,7 +65,7 @@ struct ContentView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 14) {
+                        LazyVGrid(columns: gridLayout, alignment: .leading, spacing: 16) {
                             ForEach(standaloneBottles) { bottle in
                                 StandaloneAppCard(bottle: bottle, path: $path)
                             }
@@ -196,22 +196,22 @@ struct ContentView: View {
             }
             .accessibilityIdentifier("bottle.chooseFile")
         } label: {
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 Image(systemName: "plus.circle")
-                    .font(.system(size: 22, weight: .light))
+                    .font(.system(size: 26, weight: .light))
                     .foregroundStyle(addCardHovered ? gold : .secondary)
                 Text("button.addProgram")
-                    .font(FlagonTheme.titleFont(size: 12.5, weight: .medium))
+                    .font(FlagonTheme.titleFont(size: 13.5, weight: .medium))
                     .tracking(0.8)
                     .foregroundStyle(addCardHovered ? .primary : .secondary)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: 104, maxHeight: 104)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 132, maxHeight: 132)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(
                         addCardHovered
                             ? gold.opacity(colorScheme == .dark ? 0.08 : 0.07)
@@ -219,13 +219,13 @@ struct ContentView: View {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(
                         addCardHovered ? gold.opacity(0.65) : FlagonTheme.trayBorder(for: colorScheme),
                         style: StrokeStyle(lineWidth: 1, dash: [5, 4])
                     )
             )
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -347,49 +347,49 @@ private struct PendingInstallCard: View {
     private var gold: Color { FlagonTheme.gold(for: colorScheme) }
 
     var body: some View {
-        VStack(alignment: .center, spacing: 6) {
+        VStack(alignment: .center, spacing: 8) {
             Image(systemName: symbol)
-                .font(.system(size: 24, weight: .light))
+                .font(.system(size: 28, weight: .light))
                 .foregroundStyle(gold.opacity(0.85))
-                .frame(width: 48, height: 48)
+                .frame(width: 56, height: 56)
                 .opacity(0.76)
 
-            VStack(alignment: .center, spacing: 1) {
+            VStack(alignment: .center, spacing: 2) {
                 Text(title)
-                    .font(FlagonTheme.titleFont(size: 14, weight: .semibold))
+                    .font(FlagonTheme.titleFont(size: 15, weight: .semibold))
                     .tracking(0.8)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 Text(status)
-                    .font(FlagonTheme.captionFont(size: 10.5))
+                    .font(FlagonTheme.captionFont(size: 11.5))
                     .foregroundStyle(gold)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, minHeight: 104, maxHeight: 104, alignment: .center)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, minHeight: 132, maxHeight: 132, alignment: .center)
         .overlay(alignment: .topTrailing) {
             if let progress {
                 Text("\(Int((progress * 100).rounded()))%")
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(gold)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(FlagonTheme.cardFill(for: colorScheme).opacity(0.80))
+                            .fill(FlagonTheme.cardFill(for: colorScheme).opacity(0.82))
                     )
-                    .padding(.top, 6)
-                    .padding(.trailing, 7)
+                    .padding(.top, 8)
+                    .padding(.trailing, 9)
             }
         }
         .background(
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(FlagonTheme.cardFill(for: colorScheme))
                 WinePourOverlay(
                     progress: progress,
@@ -397,7 +397,7 @@ private struct PendingInstallCard: View {
                     mode: .cardBackground,
                     syncedStartDate: startedAt
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
         )
         .overlay {
@@ -407,10 +407,10 @@ private struct PendingInstallCard: View {
                 mode: .cardForeground,
                 syncedStartDate: startedAt
             )
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(gold.opacity(pulse ? 0.45 : 0.95), lineWidth: 1.45)
         )
         .shadow(
