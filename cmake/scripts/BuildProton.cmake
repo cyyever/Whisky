@@ -245,6 +245,9 @@ flagon_run(
             --disable-windows.media.speech
             --disable-wmp
             --disable-wmplayer
+            --disable-opencl
+            --disable-qcap
+            --disable-kerberos
             --disable-wscript
             --disable-cscript
             --disable-winemenubuilder
