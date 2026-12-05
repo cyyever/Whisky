@@ -5,7 +5,7 @@ set -euo pipefail
 # A fresh, disposable prefix avoids touching a user's games or wineserver.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/../../scripts/lib/common.sh"
-source "$PROJECT_DIR/scripts/lib/mullion.sh"
+MULLION_STAGE="$PROJECT_DIR/vendor/mullion-install-x86_64"
 export PATH="/opt/homebrew/bin:/usr/bin:/bin"
 require_tools timeout
 if [ -x "$PROJECT_DIR/vendor/llvm-mingw23/bin/x86_64-w64-mingw32-clang" ]; then

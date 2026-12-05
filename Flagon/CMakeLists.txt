@@ -13,7 +13,8 @@ file(GLOB FLAGON_ICON_PNGS CONFIGURE_DEPENDS
 set(FLAGON_BIN_OUT         "${CMAKE_CURRENT_BINARY_DIR}/Flagon")
 set(FLAGON_APP_BUNDLE      "${CMAKE_BINARY_DIR}/Flagon.app")
 set(FLAGON_INFO_PLIST      "${CMAKE_CURRENT_BINARY_DIR}/Info.plist")
-set(FLAGON_ASSEMBLE_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/assemble-app.sh")
+set(FLAGON_ASSEMBLE_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/AssembleApp.cmake")
+set(FLAGON_INSTALL_SCRIPT  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallApp.cmake")
 
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Info.plist.in"
@@ -53,11 +54,12 @@ add_custom_command(
 
 add_custom_command(
     OUTPUT "${FLAGON_APP_BUNDLE}/Contents/MacOS/Flagon"
-    COMMAND /bin/bash "${FLAGON_ASSEMBLE_SCRIPT}"
-            "${CMAKE_SOURCE_DIR}"
-            "${FLAGON_BIN_OUT}"
-            "${FLAGON_INFO_PLIST}"
-            "${FLAGON_APP_BUNDLE}"
+    COMMAND "${CMAKE_COMMAND}"
+            "-DREPO_ROOT=${CMAKE_SOURCE_DIR}"
+            "-DBIN_PATH=${FLAGON_BIN_OUT}"
+            "-DINFO_PLIST_SRC=${FLAGON_INFO_PLIST}"
+            "-DAPP_BUNDLE=${FLAGON_APP_BUNDLE}"
+            -P "${FLAGON_ASSEMBLE_SCRIPT}"
     DEPENDS
         "${FLAGON_BIN_OUT}"
         "${FLAGON_INFO_PLIST}"
@@ -76,9 +78,8 @@ add_custom_target(app ALL
 )
 
 add_custom_target(install-app
-    COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/cmake/install-app.sh"
-            "${FLAGON_APP_BUNDLE}"
-    DEPENDS app
+    COMMAND "${CMAKE_COMMAND}" "-DAPP_BUNDLE=${FLAGON_APP_BUNDLE}" -P "${FLAGON_INSTALL_SCRIPT}"
+    DEPENDS app "${FLAGON_INSTALL_SCRIPT}"
     COMMENT "Installing Flagon.app to /Applications/Flagon.app"
     USES_TERMINAL
 )

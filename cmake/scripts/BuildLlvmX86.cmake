@@ -1,0 +1,75 @@
+# Cross-build LLVM 23 static libraries for Mullion's x86_64 Wine bridge.
+# Replaces scripts/build-llvm-x86.sh.
+
+include("${CMAKE_CURRENT_LIST_DIR}/Common.cmake")
+flagon_require_clang23_wrappers()
+
+set(_ver    "23.1.5")
+set(_sha    "fb50b1eac93ddeb3aa8dab4cfe324dff74f4a9c2bdee6160c9e36188f8d06a6e")
+set(_file   "llvm-project-${_ver}.src.tar.xz")
+set(_url    "https://github.com/llvm/llvm-project/releases/download/llvmorg-${_ver}/${_file}")
+set(_src    "${VENDOR_DIR}/llvm23-source/llvm-project-${_ver}.src")
+set(_build  "${VENDOR_DIR}/llvm23-build-x86_64")
+set(_prefix "${VENDOR_DIR}/llvm23-x86_64")
+
+flagon_download_verified("${_file}" "${_sha}" "${_url}")
+
+if(NOT EXISTS "${_src}/llvm/CMakeLists.txt")
+    file(MAKE_DIRECTORY "${VENDOR_DIR}/llvm23-source")
+    message(STATUS "Extracting ${_file}")
+    file(ARCHIVE_EXTRACT INPUT "${DOWNLOADS_DIR}/${_file}" DESTINATION "${VENDOR_DIR}/llvm23-source")
+endif()
+
+set(ENV{CCACHE_DISABLE} "1")
+message(STATUS "Configuring LLVM ${_ver} for x86_64 macOS (Clang 23)")
+flagon_run(
+    COMMAND "${CMAKE_COMMAND}"
+        -S "${_src}/llvm"
+        -B "${_build}"
+        -G Ninja
+        -DCMAKE_BUILD_TYPE=Release
+        "-DCMAKE_C_COMPILER=${CLANG23_BIN}/clang23-macos-x86_64"
+        "-DCMAKE_CXX_COMPILER=${CLANG23_BIN}/clangxx23-macos-x86_64"
+        -DCMAKE_CXX_STANDARD=26
+        "-DCMAKE_INSTALL_PREFIX=${_prefix}"
+        -DCMAKE_OSX_ARCHITECTURES=x86_64
+        "-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_DEPLOYMENT_TARGET}"
+        "-DCMAKE_C_FLAGS=${X86_64_ARCH_FLAGS}"
+        "-DCMAKE_CXX_FLAGS=${X86_64_ARCH_FLAGS}"
+        -DLLVM_HOST_TRIPLE=x86_64-apple-darwin
+        -DLLVM_DEFAULT_TARGET_TRIPLE=x86_64-apple-darwin
+        -DLLVM_TARGETS_TO_BUILD=X86
+        -DLLVM_ENABLE_PROJECTS=
+        -DLLVM_ENABLE_ASSERTIONS=ON
+        -DLLVM_ENABLE_RTTI=OFF
+        -DLLVM_ENABLE_ZLIB=OFF
+        -DLLVM_ENABLE_ZSTD=OFF
+        -DLLVM_ENABLE_LIBXML2=OFF
+        -DLLVM_ENABLE_TERMINFO=OFF
+        -DLLVM_BUILD_LLVM_DYLIB=OFF
+        -DLLVM_LINK_LLVM_DYLIB=OFF
+        -DLLVM_INCLUDE_TESTS=OFF
+        -DLLVM_BUILD_TESTS=OFF
+        -DLLVM_INCLUDE_BENCHMARKS=OFF
+        -DLLVM_INCLUDE_EXAMPLES=OFF
+        -DLLVM_BUILD_EXAMPLES=OFF
+        -DLLVM_BUILD_DOCS=OFF
+        -DLLVM_OPTIMIZED_TABLEGEN=ON
+)
+
+message(STATUS "Building LLVM ${_ver} static libraries with ${BUILD_JOBS} job(s)")
+flagon_run(
+    COMMAND ninja -C "${_build}" -j "${BUILD_JOBS}"
+            install-llvm-libraries install-llvm-headers install-llvm-config
+)
+
+execute_process(COMMAND "${_prefix}/bin/llvm-config" --version OUTPUT_VARIABLE _actual_ver OUTPUT_STRIP_TRAILING_WHITESPACE)
+execute_process(COMMAND "${_prefix}/bin/llvm-config" --host-target OUTPUT_VARIABLE _actual_tgt OUTPUT_STRIP_TRAILING_WHITESPACE)
+execute_process(COMMAND "${_prefix}/bin/llvm-config" --assertion-mode OUTPUT_VARIABLE _asserts OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT "${_actual_ver}" STREQUAL "${_ver}" OR NOT _actual_tgt MATCHES "^x86_64-" OR NOT "${_asserts}" STREQUAL "ON")
+    message(FATAL_ERROR "LLVM verification failed: version=${_actual_ver} target=${_actual_tgt} assertions=${_asserts}")
+endif()
+
+file(REMOVE_RECURSE "${_build}")
+file(TOUCH "${_prefix}/.built")
+message(STATUS "LLVM ${_actual_ver} installed for ${_actual_tgt} at ${_prefix}")

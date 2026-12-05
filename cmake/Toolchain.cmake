@@ -58,7 +58,6 @@ message(STATUS "Swift compiler:  ${FLAGON_SWIFTC}")
 find_program(FLAGON_PLUTIL   NAMES plutil   PATHS /usr/bin REQUIRED)
 find_program(FLAGON_CODESIGN NAMES codesign PATHS /usr/bin REQUIRED)
 find_program(FLAGON_AR       NAMES ar       PATHS /Library/Developer/CommandLineTools/usr/bin /usr/bin REQUIRED)
-find_program(FLAGON_JQ       NAMES jq       PATHS /opt/homebrew/bin /usr/bin REQUIRED)
 
 # --- Homebrew LLVM 23 (Clang 23 + libc++ C++26 headers, links system /usr/lib/libc++.1.dylib) ---
 find_program(FLAGON_CLANG23

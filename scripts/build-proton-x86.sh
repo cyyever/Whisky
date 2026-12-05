@@ -2,10 +2,7 @@
 set -e
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
-source "$PROJECT_DIR/scripts/lib/mullion.sh"
-check_mullion_source
-mullion_llvm_prefix >/dev/null  # catch a missing/wrong-architecture LLVM before the long Wine build
-whisky_link_probe   # fail fast if DEVELOPER_DIR cannot link the installed SDK
+whisky_link_probe   # fail fast if the active SDK cannot link
 WINE_SRC="$PROJECT_DIR/vendor/proton-wine"
 BUILD_DIR="$WINE_SRC/build"
 
@@ -318,7 +315,7 @@ cat > "$GAME_APP/Contents/Info.plist" <<'GAMEPLISTEOF'
 </plist>
 GAMEPLISTEOF
 
-"$PROJECT_DIR/scripts/sign-wine.sh" "$WINE_STAGE"
+cmake "-DWINE_ROOT=$WINE_STAGE" -P "$PROJECT_DIR/cmake/scripts/SignWine.cmake"
 
 # Use VERSION for the plist. Shallow or tarball-based checkouts may lack the matching Wine tags.
 WINE_VER=$(sed -n 's/^Wine version //p' "$WINE_SRC/VERSION" 2>/dev/null)

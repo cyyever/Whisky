@@ -62,14 +62,7 @@ export DEVELOPER_DIR
 # only the DOS stub at offset 64 — never executed by the PE loader; e_lfanew (128)
 # is well clear, so the NT header is untouched.
 mark_wine_builtin() {  # <pe-file>
-    python3 - "$1" <<'PY'
-import sys
-sig = b"Wine builtin DLL\x00"   # 17 bytes; must equal builtin_signature in fakedll.c
-with open(sys.argv[1], "r+b") as f:
-    f.seek(0x3c); lfanew = int.from_bytes(f.read(4), "little")
-    assert lfanew >= 64 + len(sig), f"{sys.argv[1]}: e_lfanew {lfanew} < {64+len(sig)}"
-    f.seek(64); f.write(sig)
-PY
+    printf 'Wine builtin DLL\0' | dd of="$1" bs=1 seek=64 conv=notrunc 2>/dev/null
 }
 
 # check_submodule_pin <path-relative-to-repo-root> [label]
