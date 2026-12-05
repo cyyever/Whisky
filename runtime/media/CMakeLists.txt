@@ -125,7 +125,7 @@ add_custom_command(
 )
 add_custom_command(
     OUTPUT "${_out}/wm_queue-san.o"
-    COMMAND "${FLAGON_ARM64_CXX}" ${_san_flags} "-I${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMAND "${FLAGON_HOST_CXX}" ${_san_flags} "-I${CMAKE_CURRENT_SOURCE_DIR}"
             -c "${CMAKE_CURRENT_SOURCE_DIR}/wm_queue.cpp" -o "${_out}/wm_queue-san.o"
     DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/wm_queue.cpp"
@@ -148,14 +148,14 @@ add_custom_command(
 )
 add_custom_command(
     OUTPUT "${_out}/test_wm_queue"
-    COMMAND "${FLAGON_ARM64_CXX}" ${_san_flags} "-I${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMAND "${FLAGON_HOST_CXX}" ${_san_flags} "-I${CMAKE_CURRENT_SOURCE_DIR}"
             "${CMAKE_CURRENT_SOURCE_DIR}/test_wm_queue.cpp"
             "${_out}/wm_queue-san.o" -o "${_out}/test_wm_queue"
     DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/test_wm_queue.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/wm_queue.h"
         "${_out}/wm_queue-san.o"
-    COMMENT "Linking runtime/media/build/test_wm_queue (native arm64 ASan+UBSan)"
+    COMMENT "Linking runtime/media/build/test_wm_queue (native host ASan+UBSan)"
     VERBATIM
 )
 add_custom_target(flagon-media-tests

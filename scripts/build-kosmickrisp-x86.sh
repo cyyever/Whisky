@@ -30,13 +30,18 @@ CLANG23_ARM_CXX="$CLANG23_MACOS_BIN/clangxx23-macos-arm64"
 # Cap ninja to whisky_ncpu (performance cores by default; WHISKY_BUILD_JOBS overrides).
 NINJA_JOBS=(-j "$(whisky_ncpu)")
 
-# This payload only needs the Vulkan-on-Metal driver. Media playback is
-# provided separately by Wine/GStreamer, not Mesa video drivers.
+# This payload only needs the KosmicKrisp Vulkan-on-Metal driver for macOS.
 minimal_options=(
     -Dc_std=gnu23
     -Dcpp_std=c++26
     -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled
-    -Dgbm=disabled -Dvideo-codecs= -Dvulkan-layers= -Dtools=
+    -Dgbm=disabled -Dglvnd=disabled -Dvideo-codecs= -Dvulkan-layers= -Dtools=
+    -Dxmlconfig=disabled -Dexpat=disabled -Ddisplay-info=disabled
+    -Dlibunwind=disabled -Dvalgrind=disabled -Dlmsensors=disabled
+    -Dxlib-lease=disabled -Dgallium-va=disabled -Dgallium-rusticl=false
+    -Dgallium-extra-hud=false -Dintel-rt=disabled -Dteflon=false
+    -Dperfetto=false -Dgpuvis=false -Dsysprof=false -Dhtml-docs=disabled
+    -Dandroid-libbacktrace=disabled -Dandroid-stub=false -Dselinux=false
     -Dbuild-tests=false
 )
 
@@ -155,7 +160,7 @@ export PKG_CONFIG_LIBDIR="$X86_DEPS/lib/pkgconfig:$X86_DEPS/share/pkgconfig"
 meson_args=( "$DRIVER_BUILD" "$MESA_SRC" --cross-file "$CROSS_FILE"
     -Dbuildtype=release -Dplatforms=macos
     -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= -Dopengl=false
-    -Dmesa-clc=system -Dspirv-tools=disabled -Dzstd=disabled "${minimal_options[@]}" )
+    -Dmesa-clc=system -Dllvm=disabled -Dspirv-tools=disabled -Dzstd=disabled "${minimal_options[@]}" )
 # meson records the cross-file's absolute path in meson-private/cmd_line.txt and
 # re-reads it on every regeneration -- including from `ninja`, before it can be
 # told a new one. So a build dir configured against a cross-file that has since
@@ -188,9 +193,7 @@ mkdir -p "$OUT_DIR"
 DYLIB="$DRIVER_BUILD/src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib"
 STAGE_DYLIB="$OUT_DIR/.libvulkan_kosmickrisp.dylib.$$"
 cp "$DYLIB" "$STAGE_DYLIB"
-if [ "${WHISKY_KK_DEBUG:-0}" != 1 ]; then
-    strip -x "$STAGE_DYLIB"
-fi
+strip -x "$STAGE_DYLIB"
 codesign --force --sign - --timestamp=none "$STAGE_DYLIB"
 if ! cmp -s "$STAGE_DYLIB" "$OUT_DIR/libvulkan_kosmickrisp.dylib"; then
     mv "$STAGE_DYLIB" "$OUT_DIR/libvulkan_kosmickrisp.dylib"
@@ -198,17 +201,9 @@ if ! cmp -s "$STAGE_DYLIB" "$OUT_DIR/libvulkan_kosmickrisp.dylib"; then
 else
     rm -f "$STAGE_DYLIB"
 fi
-# Homebrew does not always leave an unversioned python3 symlink in bin (this
-# machine has only python3.12 and python3.14), so resolve an interpreter
-# instead of hardcoding one. Any python3 will do --
-# this only reads one key out of one JSON file.
-PY=""
-for cand in /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.14 \
-            /opt/homebrew/bin/python3.12 /usr/bin/python3; do
-    [ -x "$cand" ] && { PY="$cand"; break; }
-done
-[ -n "$PY" ] || { echo "ERROR: no python3 found to read the ICD api_version" >&2; exit 1; }
-API_VERSION=$("$PY" -c "import json,glob; print(json.load(open(glob.glob('$DRIVER_BUILD/src/kosmickrisp/vulkan/*_icd.*.json')[0]))['ICD']['api_version'])")
+ICD_SRC="$(ls "$DRIVER_BUILD"/src/kosmickrisp/vulkan/*_icd.*.json | head -n 1)"
+API_VERSION="$(sed -n 's/.*"api_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ICD_SRC" | head -n 1)"
+[ -n "$API_VERSION" ] || { echo "ERROR: could not read ICD api_version from $ICD_SRC" >&2; exit 1; }
 cat > "$OUT_DIR/kosmickrisp_icd.x86_64.json" <<EOF
 {
     "ICD": {

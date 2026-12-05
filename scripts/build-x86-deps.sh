@@ -186,19 +186,25 @@ echo "=== nettle $NETTLE_VER ==="
 unpack "nettle-$NETTLE_VER.tar.gz" "$WORK_DIR/nettle"
 # nettle's x86_64 build is "fat" by default: AES-NI/SHA-NI paths are chosen by
 # cpuid at run time, so they follow whatever Rosetta reports.
-autotools_build "$WORK_DIR/nettle" --disable-documentation --disable-openssl --disable-tools
+autotools_build "$WORK_DIR/nettle" \
+    --disable-documentation --disable-openssl --disable-tools \
+    --disable-static --disable-gcov --disable-mini-gmp
 
 echo "=== GnuTLS $GNUTLS_VER ==="
 unpack "gnutls-$GNUTLS_VER.tar.xz" "$WORK_DIR/gnutls"
-# libtasn1 and libunistring go inside libgnutls; the rest is either a feature
-# Wine never asks of it (PKCS#11, IDN, TPM, compressed certificates, DANE) or a
-# tool/binding nobody here runs.
+# libtasn1 and libunistring go inside libgnutls; disable features neither macOS
+# nor FreeBSD Wine Schannel/bcrypt uses (keep DSA/RSA/ECDH/AES/3DES/TLS1.2-1.3/OCSP).
 autotools_build "$WORK_DIR/gnutls" \
     --with-included-libtasn1 --with-included-unistring \
     --without-p11-kit --without-idn --without-tpm --without-tpm2 \
     --without-brotli --without-zstd --without-zlib --without-leancrypto \
     --disable-nls --disable-doc --disable-manpages --disable-tools \
     --disable-tests --disable-cxx --disable-guile --disable-libdane \
+    --disable-srp-authentication --disable-psk-authentication \
+    --disable-anon-authentication --disable-dtls-srtp-support \
+    --disable-heartbeat-support --disable-gost --disable-padlock \
+    --disable-ssl3-support --disable-ssl2-support --disable-ktls \
+    --disable-valgrind-tests --disable-seccomp-tests --disable-code-coverage \
     --disable-openssl-compatibility --disable-full-test-suite
 
 echo "=== FreeType $FREETYPE_VER ==="
@@ -215,20 +221,35 @@ git -C "$PROJECT_DIR" submodule update --init --depth 1 vendor/sdl2
 # Build dir outside the submodule, so the parent repo does not report untracked
 # content in vendor/sdl2. Only winebus.sys loads SDL2 (for gamecontroller +
 # haptic); drop Cocoa/audio/render/video/GPU backends that Wine never calls.
+SDL_PLATFORM_FLAGS=()
+VK_WSI_FLAGS=(-DBUILD_WSI_DIRECTFB_SUPPORT=OFF)
+if [ "$(uname -s)" = "Darwin" ]; then
+    # macOS uses IOKit HID & VK_EXT_metal_surface; FreeBSD needs libusb/udev-devd & Wayland/XCB WSI.
+    SDL_PLATFORM_FLAGS+=(-DSDL_LIBUDEV=OFF -DSDL_HIDAPI_LIBUSB=OFF)
+    VK_WSI_FLAGS+=(-DBUILD_WSI_XCB_SUPPORT=OFF -DBUILD_WSI_XLIB_SUPPORT=OFF -DBUILD_WSI_WAYLAND_SUPPORT=OFF)
+fi
 cmake_build "$PROJECT_DIR/vendor/sdl2" "$WORK_DIR/sdl2-build" \
     -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL2_DISABLE_SDL2MAIN=ON \
     -DSDL_TEST=OFF -DSDL_TESTS=OFF -DSDL_INSTALL_TESTS=OFF \
     -DSDL_AUDIO=OFF -DSDL_VIDEO=OFF -DSDL_RENDER=OFF \
+    -DSDL_DISKAUDIO=OFF -DSDL_DUMMYAUDIO=OFF -DSDL_LIBSAMPLERATE=OFF \
+    -DSDL_ALSA=OFF -DSDL_JACK=OFF -DSDL_ESD=OFF -DSDL_PIPEWIRE=OFF \
+    -DSDL_PULSEAUDIO=OFF -DSDL_ARTS=OFF -DSDL_NAS=OFF -DSDL_SNDIO=OFF \
+    -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_RPI=OFF -DSDL_VIVANTE=OFF \
+    -DSDL_KMSDRM=OFF -DSDL_DIRECTFB=OFF -DSDL_DBUS=OFF -DSDL_IBUS=OFF \
+    -DSDL_SYSTEM_ICONV=OFF -DSDL_LIBICONV=OFF \
     -DSDL_POWER=OFF -DSDL_SENSOR=OFF -DSDL_LOCALE=OFF -DSDL_MISC=OFF \
-    -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_METAL=OFF -DSDL_VULKAN=OFF \
-    -DSDL_COCOA=OFF -DSDL_DUMMYVIDEO=OFF -DSDL_OFFSCREEN=OFF
+    -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_METAL=OFF -DSDL_RENDER_METAL=OFF \
+    -DSDL_VULKAN=OFF -DSDL_COCOA=OFF -DSDL_DUMMYVIDEO=OFF -DSDL_OFFSCREEN=OFF \
+    -DSDL_VIRTUAL_JOYSTICK=OFF "${SDL_PLATFORM_FLAGS[@]}"
 
 echo "=== Vulkan headers + loader ($VULKAN_VER) ==="
 unpack "Vulkan-Headers-$VULKAN_VER.tar.gz" "$WORK_DIR/vulkan-headers-src"
 cmake_build "$WORK_DIR/vulkan-headers-src" "$WORK_DIR/vulkan-headers-build"
 unpack "Vulkan-Loader-$VULKAN_VER.tar.gz" "$WORK_DIR/vulkan-loader-src"
 cmake_build "$WORK_DIR/vulkan-loader-src" "$WORK_DIR/vulkan-loader-build" \
-    -DVULKAN_HEADERS_INSTALL_DIR="$PREFIX" -DBUILD_TESTS=OFF
+    -DVULKAN_HEADERS_INSTALL_DIR="$PREFIX" -DBUILD_TESTS=OFF \
+    -DENABLE_WERROR=OFF "${VK_WSI_FLAGS[@]}"
 
 # Clean up unused x86_64 CLI tools, duplicate Vulkan framework, docs, and static test libs.
 rm -rf "$PREFIX/bin" "$PREFIX/loader" "$PREFIX/share/info" "$PREFIX/share/aclocal" "$PREFIX/share/licenses"

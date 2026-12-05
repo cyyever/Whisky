@@ -2,19 +2,28 @@
 
 include(CTest)
 
-add_test(
-    NAME flagon_media_unit
-    COMMAND /usr/bin/arch -x86_64 "${FLAGON_MEDIA_TEST_BIN}"
-)
+if(FLAGON_IS_MACOS)
+    add_test(
+        NAME flagon_media_unit
+        COMMAND /usr/bin/arch -x86_64 "${FLAGON_MEDIA_TEST_BIN}"
+    )
+else()
+    add_test(
+        NAME flagon_media_unit
+        COMMAND "${FLAGON_MEDIA_TEST_BIN}"
+    )
+endif()
 add_test(
     NAME flagon_wm_queue_unit
     COMMAND "${FLAGON_WMQUEUE_TEST_BIN}"
 )
-add_test(
-    NAME mullion_host_sanitizers
-    COMMAND /bin/bash "${CMAKE_SOURCE_DIR}/tests/mullion-host-sanitizers.sh"
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-)
+if(FLAGON_IS_MACOS)
+    add_test(
+        NAME mullion_host_sanitizers
+        COMMAND /bin/bash "${CMAKE_SOURCE_DIR}/tests/mullion-host-sanitizers.sh"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    )
+endif()
 
 add_custom_target(check
     COMMAND "${CMAKE_SOURCE_DIR}/tests/run-all.sh"

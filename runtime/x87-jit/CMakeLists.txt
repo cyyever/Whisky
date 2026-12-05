@@ -10,11 +10,11 @@ set(FLAGON_X87JIT_DLL      "${_out}/whisky_x87jit.dll" PARENT_SCOPE)
 set(_cxx26_host -std=c++26 -O2 -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
 set(_cxx26_i386 ${_cxx26_host} ${FLAGON_I386_ARCH_FLAGS} -ftrivial-auto-var-init=zero)
 
-# --- Host arm64 Clang 23 static library (for native tests/fuzzers) ---
+# --- Host static library (for native tests/fuzzers) ---
 foreach(_src decode block scan)
     add_custom_command(
         OUTPUT "${_out}/${_src}-host.o"
-        COMMAND "${FLAGON_ARM64_CXX}" ${_cxx26_host} "-I${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMAND "${FLAGON_HOST_CXX}" ${_cxx26_host} "-I${CMAKE_CURRENT_SOURCE_DIR}"
                 -c "${CMAKE_CURRENT_SOURCE_DIR}/${_src}.cpp" -o "${_out}/${_src}-host.o"
         DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/${_src}.cpp"

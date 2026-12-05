@@ -1,16 +1,11 @@
 # External / vendored dependency targets.
-# Built explicitly on demand (e.g., `cmake --build build/cmake --target ffmpeg`)
-# so script mtime bumps from git operations never silently wipe and rebuild
-# multi-minute cross-toolchains like vendor/llvm-mingw23 or vendor/x86-deps.
+# Platform-specific macOS targets (llvm-x86, kosmickrisp, proxychains) are gated
+# behind FLAGON_IS_MACOS so FreeBSD builds only what it needs.
 
 set(FLAGON_LLVM_MINGW_STAMP "${FLAGON_VENDOR_DIR}/llvm-mingw23/.built")
 set(FLAGON_X86_DEPS_STAMP   "${FLAGON_X86_DEPS}/.built")
-set(FLAGON_LLVM_X86_STAMP   "${FLAGON_VENDOR_DIR}/llvm23-x86_64/.built")
 set(FLAGON_FFMPEG_STAMP     "${FLAGON_FFMPEG_DIR}/lib/libavcodec.dylib")
-set(FLAGON_KK_STAMP         "${FLAGON_VENDOR_DIR}/kosmickrisp/libvulkan_kosmickrisp.dylib")
-set(FLAGON_VVL_STAMP        "${FLAGON_VENDOR_DIR}/vulkan-validation/.built")
-
-set(_cmake_scripts "${CMAKE_SOURCE_DIR}/cmake/scripts")
+set(_cmake_scripts          "${CMAKE_SOURCE_DIR}/cmake/scripts")
 
 add_custom_target(llvm-mingw
     COMMAND ${FLAGON_BUILD_ENV} "${FLAGON_SCRIPTS_DIR}/build-llvm-mingw.sh"
@@ -26,14 +21,6 @@ add_custom_target(x86-deps
     USES_TERMINAL
 )
 
-add_custom_target(llvm-x86
-    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
-            -P "${_cmake_scripts}/BuildLlvmX86.cmake"
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    COMMENT "Building LLVM 23 x86_64 static libraries (vendor/llvm23-x86_64)"
-    USES_TERMINAL
-)
-
 add_custom_target(ffmpeg
     COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
             -P "${_cmake_scripts}/BuildFfmpeg.cmake"
@@ -42,25 +29,39 @@ add_custom_target(ffmpeg
     USES_TERMINAL
 )
 
-add_custom_target(kosmickrisp
-    COMMAND ${FLAGON_BUILD_ENV} "${FLAGON_SCRIPTS_DIR}/build-kosmickrisp-x86.sh"
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    COMMENT "Building Mesa KosmicKrisp Vulkan-on-Metal driver"
-    USES_TERMINAL
-)
+if(FLAGON_IS_MACOS)
+    set(FLAGON_LLVM_X86_STAMP "${FLAGON_VENDOR_DIR}/llvm23-x86_64/.built")
+    set(FLAGON_KK_STAMP       "${FLAGON_VENDOR_DIR}/kosmickrisp/libvulkan_kosmickrisp.dylib")
+    set(FLAGON_VVL_STAMP      "${FLAGON_VENDOR_DIR}/vulkan-validation/.built")
 
-add_custom_target(vulkan-validation
-    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
-            -P "${_cmake_scripts}/BuildVulkanValidation.cmake"
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    COMMENT "Building x86_64 Khronos Vulkan Validation Layers"
-    USES_TERMINAL
-)
+    add_custom_target(llvm-x86
+        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+                -P "${_cmake_scripts}/BuildLlvmX86.cmake"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Building LLVM 23 x86_64 static libraries (vendor/llvm23-x86_64)"
+        USES_TERMINAL
+    )
 
-add_custom_target(proxychains
-    COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
-            -P "${_cmake_scripts}/BuildProxyChains.cmake"
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    COMMENT "Building x86_64 proxychains-ng"
-    USES_TERMINAL
-)
+    add_custom_target(kosmickrisp
+        COMMAND ${FLAGON_BUILD_ENV} "${FLAGON_SCRIPTS_DIR}/build-kosmickrisp-x86.sh"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Building Mesa KosmicKrisp Vulkan-on-Metal driver"
+        USES_TERMINAL
+    )
+
+    add_custom_target(vulkan-validation
+        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+                -P "${_cmake_scripts}/BuildVulkanValidation.cmake"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Building x86_64 Khronos Vulkan Validation Layers"
+        USES_TERMINAL
+    )
+
+    add_custom_target(proxychains
+        COMMAND ${FLAGON_BUILD_ENV} "${CMAKE_COMMAND}" "-DFLAGON_BUILD_JOBS=${FLAGON_BUILD_JOBS}"
+                -P "${_cmake_scripts}/BuildProxyChains.cmake"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Building x86_64 proxychains-ng"
+        USES_TERMINAL
+    )
+endif()

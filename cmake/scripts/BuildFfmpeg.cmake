@@ -2,7 +2,15 @@
 # Replaces scripts/build-ffmpeg-x86.sh.
 
 include("${CMAKE_CURRENT_LIST_DIR}/Common.cmake")
-flagon_require_clang23_wrappers()
+if(FLAGON_IS_MACOS)
+    flagon_require_clang23_wrappers()
+    set(_cc_base "${CLANG23_BIN}/clang23-macos-x86_64 ${X86_64_ARCH_FLAGS}")
+    set(_make_bin "/Library/Developer/CommandLineTools/usr/bin/make")
+else()
+    find_program(_cc_prog NAMES clang23 clang cc REQUIRED)
+    find_program(_make_bin NAMES gmake make REQUIRED)
+    set(_cc_base "${_cc_prog} ${X86_64_ARCH_FLAGS}")
+endif()
 
 set(_src   "${VENDOR_DIR}/ffmpeg")
 set(_tag   "n9.0.2")
@@ -28,7 +36,7 @@ endif()
 file(REMOVE_RECURSE "${_build}")
 file(MAKE_DIRECTORY "${_build}")
 
-set(_cc "${CLANG23_BIN}/clang23-macos-x86_64 ${X86_64_ARCH_FLAGS}")
+set(_cc "${_cc_base}")
 if(USE_CCACHE)
     set(_cc "ccache ${_cc}")
 endif()
@@ -81,6 +89,8 @@ flagon_run(
         --disable-avdevice
         --disable-avfilter
         --disable-network
+        --disable-autodetect
+        --enable-zlib
         --disable-everything
         --enable-protocol=file,pipe
         "--enable-decoder=${_dec_csv}"
@@ -91,8 +101,8 @@ flagon_run(
 )
 
 message(STATUS "Building FFmpeg with ${BUILD_JOBS} job(s)")
-flagon_run(COMMAND /Library/Developer/CommandLineTools/usr/bin/make "-j${BUILD_JOBS}" WORKING_DIRECTORY "${_build}")
+flagon_run(COMMAND "${_make_bin}" "-j${BUILD_JOBS}" WORKING_DIRECTORY "${_build}")
 file(REMOVE_RECURSE "${FFMPEG_DIR}")
-flagon_run(COMMAND /Library/Developer/CommandLineTools/usr/bin/make install WORKING_DIRECTORY "${_build}")
+flagon_run(COMMAND "${_make_bin}" install WORKING_DIRECTORY "${_build}")
 file(REMOVE_RECURSE "${FFMPEG_DIR}/share" "${_build}")
 message(STATUS "Installed pruned FFmpeg to ${FFMPEG_DIR}")

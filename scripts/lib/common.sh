@@ -412,6 +412,20 @@ wine_configure() {
     if whisky_ccache_on; then
         echo "=== Using ccache (WHISKY_CCACHE=0 to disable) ==="
     fi
+    local darwin_without_flags=()
+    if [ "$(uname -s)" = "Darwin" ]; then
+        # macOS uses CoreAudio, winemac.drv, CoreText, IOKit, and libSystem unwind.
+        # Kept enabled on FreeBSD (which needs OSS, Wayland/X11, Fontconfig, devd/udev, libunwind).
+        darwin_without_flags=(
+            --without-x
+            --without-wayland
+            --without-oss
+            --without-fontconfig
+            --without-dbus
+            --without-udev
+            --without-unwind
+        )
+    fi
     cd "$build_dir" || return 1
     arch -x86_64 env -i \
         HOME="$HOME" \
@@ -440,6 +454,7 @@ wine_configure() {
             `# All media demuxing, decoding, resampling, and color conversion` \
             `# run on native FFmpeg via dlls/winedmo (patches 0033-0037).` \
             --without-gstreamer \
+            "${darwin_without_flags[@]}" \
             "$@" \
             --disable-win16 \
             --disable-winebth.sys \
@@ -473,24 +488,24 @@ wine_configure() {
             --disable-odbcbcp \
             --disable-odbccp32 \
             --disable-odbccu32 \
-            --without-x \
-            --without-wayland \
             --without-opencl \
             --without-alsa \
-            --without-oss \
             --without-pulse \
-            --without-dbus \
             --without-inotify \
-            --without-udev \
             --without-capi \
             --without-sane \
             --without-netapi \
-            --without-fontconfig \
             --without-cups \
             --without-krb5 \
             --without-gssapi \
             --without-pcap \
-            --without-pcsclite
+            --without-pcsclite \
+            --without-gettext \
+            --without-gettextpo \
+            --without-gcrypt \
+            --without-hwloc \
+            --without-piper \
+            --without-vosk
     printf '%s\n' "$flags_sig" > "$flags_stamp"
 }
 
